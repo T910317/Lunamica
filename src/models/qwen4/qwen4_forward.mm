@@ -1340,7 +1340,17 @@ const float* Qwen4Model::forward(const int* tokens, int n_tokens, int* out_argma
             const int R = I.ane->rows();
             const int max_sub = std::max(1, chunk / R);
             const int max_c = std::min(chunk, max_sub * R);
-            const int triple = std::min(rem, 3 * max_c);
+            // Only this initial, server-selected text forward can shorten one
+            // triple. Use whole ANE packs and retain all original causal phases.
+            int triple = std::min(rem, 3 * max_c);
+            if (done == 0 && stats && stats->night_first_rows > 0 &&
+                R == 256 && max_c == 2048 && I.prefill_cancel_fn) {
+                const int first = stats->night_first_rows;
+                if (first >= 1536 && first <= 3072 && first % R == 0 && first < triple) {
+                    triple = first;
+                    stats->night_used_rows = first;
+                }
+            }
             const int total_sub = (triple + R - 1) / R;
             const int s0 = std::min(max_sub, (total_sub + 2) / 3);
             const int s1 = std::min(max_sub, (total_sub - s0 + 1) / 2);

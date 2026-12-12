@@ -159,9 +159,21 @@ int night_shared_cut(ServerState& st, const std::vector<int>& tokens, int start,
 
 // Only inspect the queue at a native, already completed chunk boundary. Never
 // split before a real, useful common prefix or if N-1 is sufficient for all peers.
-int night_late_cut(ServerState& st, const std::vector<int>& ids, int position) {
+int night_first_size(const char* value) {
+    if (!value) return 2304;
+    for (int n : {1536, 1792, 2048, 2304, 2560, 3072})
+        if (std::to_string(n) == value) return n;
+    return 0; // unknown value disables the optimization
+}
+
+bool night_recent_batch(int previous, int current, int64_t age_ms) {
+    return previous > 0 && std::abs(previous - current) <= 512 &&
+           age_ms >= 0 && age_ms < 10000;
+}
+
+int night_late_cut(ServerState& st, const std::vector<int>& ids, int position, int window = 6144) {
     const int end = int(ids.size()) - 1;
-    if (position <= 0 || end - position < 256 || end - position > 6144 ||
+    if (position <= 0 || end - position < 256 || end - position > window ||
         st.urgent_requests.load(std::memory_order_relaxed) == 0) return 0;
     const int cut = night_shared_cut(st, ids, position, false);
     return cut > position && cut < end ? cut : 0;
@@ -1635,6 +1647,14 @@ bool GenerationRequest::run_locked() {
                             const bool can_yield = night_yield && !turn.guest && tail_len >= 4096 &&
                                 st.model.info().arch == "qwen4" && !st.disk_cache.enabled();
                             const bool both = use_late && can_yield && night_enabled("MM_NIGHT_BOTH");
+                            const bool fast = both && night_enabled("MM_NIGHT_FAST");
+                            const bool waiting = fast && st.urgent_requests.load(std::memory_order_acquire) > 0;
+                            const auto fast_begin = fast ? SteadyClock::now() : SteadyClock::time_point{};
+                            const bool recent = fast && night_recent_batch(st.night_batch_size, int(prompt_ids.size()),
+                                std::chrono::duration_cast<std::chrono::milliseconds>(fast_begin - st.night_batch_at).count());
+                            if (waiting || recent)
+                                tail_stats.night_first_rows = night_first_size(std::getenv("MM_NIGHT_FAST_ROWS"));
+                            bool first_observed = false;
                             bool yield_now = false;
                             if (use_late || can_yield) {
                                 // Ask the model to commit a partial prefix through its
@@ -1643,10 +1663,29 @@ bool GenerationRequest::run_locked() {
                                 st.model.set_prefill_cancel_check([&]() {
                                     if (check_prefill_cancel()) return true;
                                     const int pos = st.model.position();
-                                    if (use_late) branch = night_late_cut(st, prompt_ids, pos);
+                                    // A first span of 2048 in an 8286-token tail leaves 6238.
+                                    // The next native triple could otherwise pass the shared branch.
+                                    const bool first_fast = tail_stats.night_used_rows > 0 &&
+                                        pos - cur_pos == tail_stats.night_used_rows;
+                                    const int window = first_fast && tail_len - 1 <= 9216 ? 9216 : 6144;
+                                    if (use_late) branch = night_late_cut(st, prompt_ids, pos, window);
                                     yield_now = (!branch || both) && can_yield && pos > cur_pos &&
                                         int(prompt_ids.size()) - 1 - pos >= 512 &&
                                         st.night_short_waiting.load(std::memory_order_relaxed) > 0;
+                                    if (fast && !first_observed) {
+                                        first_observed = true;
+                                        if (night_enabled("MM_NIGHT_TRACE")) {
+                                            const double ms = std::chrono::duration<double, std::milli>(
+                                                SteadyClock::now() - fast_begin).count();
+                                            std::fprintf(stderr,
+                                                "[night-fast] {\"prompt\":%zu,\"base\":%d,\"waiting\":%d,\"recent\":%d,"
+                                                "\"asked\":%d,\"used\":%d,\"span\":%d,\"checkpoint\":%d,"
+                                                "\"yield\":%d,\"branch\":%d,\"ms\":%.3f}\n",
+                                                prompt_ids.size(), cur_pos, int(waiting), int(recent),
+                                                tail_stats.night_first_rows, tail_stats.night_used_rows,
+                                                pos - cur_pos, pos, int(yield_now), branch, ms);
+                                        }
+                                    }
                                     return branch != 0 || yield_now;
                                 });
                             }
@@ -1678,6 +1717,10 @@ bool GenerationRequest::run_locked() {
                                 if (!st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
                                     std::vector<int> prefix(prompt_ids.begin(), prompt_ids.begin() + branch);
                                     late_saved = st.model.save_ram_snapshot(prefix, req_image_hashes, 2);
+                                    if (fast && late_saved) {
+                                        st.night_batch_at = SteadyClock::now();
+                                        st.night_batch_size = int(prompt_ids.size());
+                                    }
                                     if (night_enabled("MM_NIGHT_TRACE"))
                                         std::fprintf(stderr, "[night] progress=%d branch=%d tokens=%zu saved=%d\n",
                                                      checkpoint, branch, prompt_ids.size(), int(late_saved));

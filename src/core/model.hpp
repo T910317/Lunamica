@@ -48,6 +48,10 @@ struct StepStats {
     int mtp_accepted = 0;
     int mtp_drafted = 0;
     int pld_hits = 0;
+    // Per-forward request and actual first ANE span. Never inherited by a
+    // resumed prefill, a nested short request, or a subsequent decode.
+    int night_first_rows = 0;
+    int night_used_rows = 0;
 };
 
 class Model {

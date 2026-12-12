@@ -1,6 +1,7 @@
 // ServerState: shared model lock, multimodal image metadata LRU cache, inflight body budget, and prefix cache handle.
 #pragma once
 #include <condition_variable>
+#include <chrono>
 
 #include "prefix_cache.hpp"
 #include "server.hpp"
@@ -80,6 +81,10 @@ struct ServerState {
     std::condition_variable night_cv;
     bool night_invite = false;
     bool night_done = false;
+    // A successful shared branch is a short-lived scheduling hint, not a cache key.
+    // Protected by infer_mtx. No prompt data or request references retained.
+    std::chrono::steady_clock::time_point night_batch_at{};
+    int night_batch_size = 0;
     // Experimental text-only prefix rendezvous. Never acquire infer_mtx under prefix_mtx.
     std::mutex prefix_mtx;
     std::condition_variable prefix_ready;
