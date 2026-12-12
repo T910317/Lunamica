@@ -47,6 +47,65 @@ namespace {
 
 using namespace server_detail;
 
+bool night_enabled(const char* key) {
+    const char* v = std::getenv(key);
+    return v && std::strcmp(v, "1") == 0;
+}
+
+// Track only tokenized text requests waiting for infer_mtx. No KV or logits are
+// shared here. The original state bank still checks the full token prefix on every restore.
+class PrefixWaiter {
+    ServerState& st;
+    const std::vector<int>* ids;
+public:
+    PrefixWaiter(ServerState& s, const std::vector<int>& t, bool enabled)
+      : st(s), ids(enabled && t.size() >= 512 ? &t : nullptr) {
+        if (!ids) return;
+        std::lock_guard<std::mutex> lk(st.prefix_mtx);
+        st.prefix_pending.push_back(ids);
+        st.prefix_ready.notify_one();
+    }
+    PrefixWaiter(const PrefixWaiter&) = delete;
+    PrefixWaiter& operator=(const PrefixWaiter&) = delete;
+    void leave() {
+        if (!ids) return;
+        std::lock_guard<std::mutex> lk(st.prefix_mtx);
+        auto& q = st.prefix_pending;
+        auto it = std::find(q.begin(), q.end(), ids);
+        if (it != q.end()) q.erase(it);
+        ids = nullptr;
+    }
+    ~PrefixWaiter() { leave(); }
+};
+
+// Find a true branch shared with at least one queued request. Score each
+// possible cut by reusable work across the whole group, not just its length.
+int night_shared_cut(ServerState& st, const std::vector<int>& tokens, int start) {
+    if (int(tokens.size()) - start < 512) return 0;
+    std::vector<int> candidates;
+    {
+        std::unique_lock<std::mutex> lk(st.prefix_mtx);
+        st.prefix_ready.wait_for(lk, std::chrono::milliseconds(8),
+                                 [&] { return !st.prefix_pending.empty(); });
+        for (const auto* other : st.prefix_pending) {
+            // A strict prefix is needed to produce logits on all branches.
+            const int end = int(std::min(tokens.size(), other->size())) - 1;
+            if (end - start < 256) continue;
+            auto diff = std::mismatch(tokens.begin(), tokens.begin() + end, other->begin());
+            int n = int(diff.first - tokens.begin());
+            if (n - start >= 256) candidates.push_back(n);
+        }
+    }
+    std::sort(candidates.begin(), candidates.end());
+    size_t best_work = 0;
+    int cut = 0;
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        size_t work = size_t(candidates[i] - start) * (candidates.size() - i);
+        if (work > best_work) { cut = candidates[i]; best_work = work; }
+    }
+    return cut;
+}
+
 struct PrefixRestoreResult {
     int start_idx = 0;
     size_t reused_images = 0;
@@ -1151,8 +1210,13 @@ bool GenerationRequest::run_locked() {
         ~UrgentWaitGuard() { release(); }
     } urgent_guard(st.urgent_requests);
 
+    const bool night_text = pre_tokenized && pending_images.empty();
+    const bool night_shared = night_text && night_enabled("MM_NIGHT_SHARED");
+    const bool night_replay = night_text && night_enabled("MM_NIGHT_REPLAY");
+    PrefixWaiter waiter(st, pre_prompt_ids, night_shared);
     // infer_mtx serializes all model, vision and state access across connections.
     std::unique_lock<std::mutex> infer_lk(st.infer_mtx);
+    waiter.leave(); // pre_prompt_ids is about to be moved
     urgent_guard.release();
     struct ReqEndGuard {
         ServerState& st;
@@ -1302,6 +1366,17 @@ bool GenerationRequest::run_locked() {
                         merged_cuts = std::move(trimmed);
                     }
 
+                    // Do not disturb caller-specified cache_control points.
+                    const int prev_cut = merged_cuts.empty() ? start_idx : merged_cuts.back().pos;
+                    const int shared_cut = night_shared && merged_cuts.size() < 4
+                        ? night_shared_cut(st, prompt_ids, prev_cut) : 0;
+                    if (shared_cut > prev_cut) {
+                        merged_cuts.push_back(PrefillCut{shared_cut, false, 2, false});
+                        if (night_enabled("MM_NIGHT_TRACE")) {
+                            std::fprintf(stderr, "[night] shared_cut=%d tokens=%zu\n",
+                                         shared_cut, prompt_ids.size());
+                        }
+                    }
                     const int img_tok = st.model.image_token_id();
 
                     auto salvage_prefill_prefix = [&](int done_pos) {
@@ -1461,7 +1536,8 @@ bool GenerationRequest::run_locked() {
                             } else {
                                 if (static_cast<int>(prompt_ids.size() - 1) == st.model.position()) {
                                     std::vector<int> pre_toks(prompt_ids.begin(), prompt_ids.end() - 1);
-                                    (void)st.model.save_ram_snapshot(pre_toks, req_image_hashes, /*pin_priority=*/1);
+                                    (void)st.model.save_ram_snapshot(pre_toks, req_image_hashes,
+                                        night_replay && !shared_cut ? 2 : 1);
                                     if (st.disk_cache.enabled() && tail_len >= st.cfg.min_disk_cache_tokens) {
                                         (void)st.disk_cache.save(st.model, pre_toks, req_image_hashes,
                                                                  /*min_advance_tokens=*/512, /*skip_if_busy=*/true);

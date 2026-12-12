@@ -1,4 +1,7 @@
 #include "qwen4_impl.hpp"
+#include <cstdlib>
+#include <cstring>
+#include <cstdio>
 
 namespace mi {
 
@@ -526,6 +529,11 @@ bool Qwen4Model::save_ram_snapshot(const std::vector<int>& tokens, const std::ve
         I.ram_snapshots, max_slots_by_budget, [](const Impl::RamSnapshot& s) { return s.valid; });
 
     Impl::RamSnapshot& slot = I.ram_snapshots[target_idx];
+    if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && std::strcmp(v,"1") == 0) {
+        std::fprintf(stderr, "[night] slots=%zu bytes=%zu target=%zu old=%d old_priority=%d new=%d priority=%d\n",
+                     max_slots_by_budget, slot_bytes, target_idx, slot.valid ? slot.position : -1,
+                     slot.valid ? int(slot.pin_priority) : -1, I.pos, pin_priority);
+    }
     if (slot.save_cb != nil) {
         [(id<MTLCommandBuffer>)slot.save_cb waitUntilCompleted];
         slot.save_cb = nil;

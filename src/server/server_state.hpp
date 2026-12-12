@@ -1,5 +1,6 @@
 // ServerState: shared model lock, multimodal image metadata LRU cache, inflight body budget, and prefix cache handle.
 #pragma once
+#include <condition_variable>
 
 #include "prefix_cache.hpp"
 #include "server.hpp"
@@ -73,6 +74,10 @@ struct ServerState {
     std::string model_id;
     PrefixCacheManager disk_cache;
     std::mutex infer_mtx;
+    // Experimental text-only prefix rendezvous. Never acquire infer_mtx under prefix_mtx.
+    std::mutex prefix_mtx;
+    std::condition_variable prefix_ready;
+    std::vector<const std::vector<int>*> prefix_pending;
     std::mutex tok_cache_mtx;
     std::vector<Tokenizer::PrefixCacheEntry> tok_cache;
     uint64_t tok_cache_tick = 0;
