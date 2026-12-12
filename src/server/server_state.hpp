@@ -74,6 +74,12 @@ struct ServerState {
     std::string model_id;
     PrefixCacheManager disk_cache;
     std::mutex infer_mtx;
+    // Only the count is read before taking infer_mtx. All other fields
+    // belong to the model lock, including the condition variable predicate.
+    std::atomic<int> night_short_waiting{0};
+    std::condition_variable night_cv;
+    bool night_invite = false;
+    bool night_done = false;
     // Experimental text-only prefix rendezvous. Never acquire infer_mtx under prefix_mtx.
     std::mutex prefix_mtx;
     std::condition_variable prefix_ready;

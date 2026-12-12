@@ -52,6 +52,57 @@ bool night_enabled(const char* key) {
     return v && std::strcmp(v, "1") == 0;
 }
 
+// No thread owns another request's pointer. A single permit lives entirely
+// under infer_mtx. The guest owns that same lock until its turn guard retires.
+// The suspended request closes the permit before restarting its own work.
+struct NightShortWait {
+    ServerState& st;
+    bool pending;
+    NightShortWait(ServerState& s, bool candidate) : st(s), pending(candidate) {
+        if (pending) st.night_short_waiting.fetch_add(1, std::memory_order_relaxed);
+    }
+    void retire() {
+        if (pending) st.night_short_waiting.fetch_sub(1, std::memory_order_relaxed);
+        pending = false;
+    }
+    ~NightShortWait() { retire(); }
+};
+
+struct NightTurn {
+    ServerState& st;
+    bool guest = false;
+    NightTurn(ServerState& s, std::unique_lock<std::mutex>& lk, NightShortWait& ticket) : st(s) {
+        if (st.night_invite) {
+            st.night_cv.wait(lk, [&] { return !st.night_invite || (ticket.pending && !st.night_done); });
+            guest = st.night_invite;
+        }
+        ticket.retire();
+    }
+    ~NightTurn() {
+        if (guest) {
+            st.night_done = true;
+            st.night_cv.notify_all();
+        }
+    }
+};
+
+bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk) {
+    if (st.night_invite || !st.night_short_waiting.load(std::memory_order_relaxed)) return false;
+    st.urgent_requests.fetch_add(1, std::memory_order_acq_rel); // suppress prewarm/idle work
+    struct Close {
+        ServerState& st;
+        ~Close() {
+            st.night_invite = st.night_done = false;
+            st.urgent_requests.fetch_sub(1, std::memory_order_acq_rel);
+            st.night_cv.notify_all();
+        }
+    } close{st};
+    st.night_invite = true;
+    // A lost waiter cannot strand the owner. A running guest still holds
+    // infer_mtx, so even a timeout cannot resume the model concurrently.
+    return st.night_cv.wait_for(lk, std::chrono::seconds(2), [&] { return st.night_done; });
+}
+
 // Track only tokenized text requests waiting for infer_mtx. No KV or logits are
 // shared here. The original state bank still checks the full token prefix on every restore.
 class PrefixWaiter {
@@ -303,10 +354,11 @@ PrefixRestoreResult restore_prefix_state(
     const std::vector<int>& prompt_ids,
     const std::vector<uint64_t>& req_image_hashes,
     bool allow_exact_match,
-    bool& model_dirty
+    bool& model_dirty,
+    size_t live_floor = 0
 ) {
     PrefixRestoreResult out{};
-    const bool live_synced = !st.state_tokens.empty() &&
+    const bool live_synced = !st.state_tokens.empty() && st.state_tokens.size() >= live_floor &&
                              st.state_tokens.size() == static_cast<size_t>(st.model.position());
 
     if (allow_exact_match && live_synced &&
@@ -1262,9 +1314,13 @@ bool GenerationRequest::run_locked() {
     const bool night_shared = night_text && night_enabled("MM_NIGHT_SHARED");
     const bool night_replay = night_text && night_enabled("MM_NIGHT_REPLAY");
     const bool night_late = night_text && night_enabled("MM_NIGHT_LATE");
+    const bool night_yield = night_text && tools_json.empty() && night_enabled("MM_NIGHT_YIELD");
+    NightShortWait short_ticket(st, night_yield && pre_prompt_ids.size() <= 512 &&
+                                     max_tokens > 0 && max_tokens <= 64);
     PrefixWaiter waiter(st, pre_prompt_ids, night_shared || night_late);
     // infer_mtx serializes all model, vision and state access across connections.
     std::unique_lock<std::mutex> infer_lk(st.infer_mtx);
+    NightTurn turn(st, infer_lk, short_ticket);
     waiter.leave(); // pre_prompt_ids is about to be moved
     urgent_guard.release();
     struct ReqEndGuard {
@@ -1576,14 +1632,21 @@ bool GenerationRequest::run_locked() {
                             // prefills one.
                             StepStats tail_stats{};
                             int branch = 0;
-                            if (use_late) {
+                            const bool can_yield = night_yield && !turn.guest && tail_len >= 4096 &&
+                                st.model.info().arch == "qwen4" && !st.disk_cache.enabled();
+                            bool yield_now = false;
+                            if (use_late || can_yield) {
                                 // Ask the model to commit a partial prefix through its
                                 // existing cancellation path, never take a live snapshot
                                 // in the callback. Waiter pointers remain under prefix_mtx.
                                 st.model.set_prefill_cancel_check([&]() {
                                     if (check_prefill_cancel()) return true;
-                                    branch = night_late_cut(st, prompt_ids, st.model.position());
-                                    return branch != 0;
+                                    const int pos = st.model.position();
+                                    if (use_late) branch = night_late_cut(st, prompt_ids, pos);
+                                    yield_now = !branch && can_yield && pos > cur_pos &&
+                                        int(prompt_ids.size()) - 1 - pos >= 512 &&
+                                        st.night_short_waiting.load(std::memory_order_relaxed) > 0;
+                                    return branch != 0 || yield_now;
                                 });
                             }
                             run_prefill_segment(
@@ -1596,7 +1659,64 @@ bool GenerationRequest::run_locked() {
                                 &tail_stats
                             );
                             pf_stats.gpu_ms += tail_stats.gpu_ms;
-                            if (use_late) st.model.set_prefill_cancel_check(check_prefill_cancel);
+                            if (use_late || can_yield) st.model.set_prefill_cancel_check(check_prefill_cancel);
+                            if (yield_now && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
+                                // Qwen4 has now committed the completed chunks, truncated
+                                // page tables, and clamped the DFlash ring. No live logits.
+                                const int checkpoint = st.model.position();
+                                const int end = int(prompt_ids.size()) - 1;
+                                if (checkpoint <= cur_pos || checkpoint >= end || !req_image_hashes.empty())
+                                    throw std::runtime_error("night: invalid yield boundary");
+                                st.state_tokens.assign(prompt_ids.begin(), prompt_ids.begin() + checkpoint);
+                                st.state_image_hashes.clear();
+                                st.cached_position.store(checkpoint, std::memory_order_relaxed);
+                                auto before = SteadyClock::now();
+                                const bool saved = st.model.save_ram_snapshot(st.state_tokens, st.state_image_hashes, 2);
+                                const bool trace = night_enabled("MM_NIGHT_TRACE");
+                                int resume = checkpoint;
+                                bool handed = false;
+                                const char* source = "retained";
+                                if (saved) {
+                                    st.model.set_prefill_cancel_check({});
+                                    st.model.set_max_spec_tokens(0);
+                                    model_dirty = false;
+                                    handed = night_handoff(st, infer_lk);
+                                    // Never salvage from another request's live state.
+                                    if (check_prefill_cancel()) {
+                                        prefill_aborted = true;
+                                    } else {
+                                        // Cap the exact-token probe at checkpoint+1 so the next
+                                        // forward always has work. Prefer RAM over shorter live.
+                                        std::vector<int> probe(prompt_ids.begin(), prompt_ids.begin() + checkpoint + 1);
+                                        auto restored = restore_prefix_state(st, probe, req_image_hashes,
+                                            false, model_dirty, size_t(checkpoint));
+                                        resume = restored.start_idx;
+                                        source = restored.src;
+                                        if (resume < 0 || resume > checkpoint || st.model.position() != resume ||
+                                            st.state_tokens.size() != size_t(resume) || !st.state_image_hashes.empty() ||
+                                            !std::equal(st.state_tokens.begin(), st.state_tokens.end(), prompt_ids.begin()))
+                                            throw std::runtime_error("night: yield restore mismatch");
+                                        st.model.set_prefill_cancel_check(check_prefill_cancel);
+                                    }
+                                }
+                                if (trace) {
+                                    const double ms = std::chrono::duration<double, std::milli>(SteadyClock::now()-before).count();
+                                    std::fprintf(stderr, "[night-yield] {\"prompt\":%zu,\"checkpoint\":%d,\"saved\":%d,"
+                                        "\"handed\":%d,\"aborted\":%d,\"resume\":%d,\"source\":\"%s\",\"ms\":%.3f}\n",
+                                        prompt_ids.size(), checkpoint, int(saved), int(handed), int(prefill_aborted),
+                                        prefill_aborted ? -1 : resume, prefill_aborted ? "aborted" : source, ms);
+                                }
+                                if (!prefill_aborted) {
+                                    // Recompute any missing prefix if the snapshot was evicted.
+                                    // Only the ordinary cancellation callback is now active.
+                                    StepStats step{};
+                                    run_prefill_segment(st.model, prompt_ids.data() + resume, end - resume,
+                                                        new_images, 0, 0, nullptr, &step);
+                                    pf_stats.gpu_ms += step.gpu_ms;
+                                    if (!st.model.was_prefill_cancelled() && st.model.position() != end)
+                                        throw std::runtime_error("night: incomplete yield resumption");
+                                }
+                            }
                             if (branch && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
                                 const int checkpoint = st.model.position();
                                 const int end = int(prompt_ids.size()) - 1;

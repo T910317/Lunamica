@@ -1377,7 +1377,9 @@ const float* Qwen4Model::forward(const int* tokens, int n_tokens, int* out_argma
         // If it stops partway through the last window, never expose those stale
         // rows to an earlier branch. The target model still owns its full KV.
         const char* late = std::getenv("MM_NIGHT_LATE");
-        if (I.df.on && late && late[0] == '1' && !late[1] && I.df.prefill_keep_from > old_pos) {
+        const char* yield = std::getenv("MM_NIGHT_YIELD");
+        if (I.df.on && ((late && late[0] == '1' && !late[1]) || (yield && yield[0] == '1' && !yield[1])) &&
+            I.df.prefill_keep_from > old_pos) {
             I.df.ring_valid_from = std::max(I.df.ring_valid_from, std::min(I.pos, I.df.prefill_keep_from));
         }
         if (I.df.on && I.df.kv_len < I.pos) {
