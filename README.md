@@ -1,163 +1,57 @@
-# mometal
+# Lunamica · 月雲母
 
-[![CI](https://github.com/tinjakr/mometal/actions/workflows/ci.yml/badge.svg)](https://github.com/tinjakr/mometal/actions/workflows/ci.yml)
-![Platform](https://img.shields.io/badge/macOS-15%2B%20Apple%20Silicon%20(M1%E2%80%93M5)-black)
-![Language](https://img.shields.io/badge/C%2B%2B20%20%2F%20Metal%20%2F%20ANE-blue)
-![License](https://img.shields.io/badge/license-MIT-green)
+**Apple Silicon 上的多請求推理實驗框架**　·　`v0.1.0-alpha`
 
-A zero-dependency C++20, Objective-C++, Metal, and Apple Neural Engine (ANE) inference engine for Apple Silicon.
+Lunamica 是 [MoMetal](https://github.com/tinjakr/mometal) 的衍生專案。當多個 Agent 讀取同一份長文件、輪流追問，又有短請求插進來時，我們希望減少重複預填，也讓短請求少等一點。
 
-`mometal` pairs **Apple Neural Engine prompt prefill** with **load-time-generated Metal GPU decode kernels**, **lossless DFlash 2 speculative decoding**, and **paged Radix KV prefix caching** — serving both **OpenAI** and **Anthropic** HTTP APIs in a single native binary with sub-second startup.
+Rust 負責啟動、設定與四項執行中決策。C++、Objective-C++、Metal 和 Core ML 保留上游的推理能力。這一版以 Qwen4-35B-A3B 4-bit 做實驗，仍有單一模型鎖。請先在獨立服務測試。
 
----
+[建置](#建置) · [實測紀錄](docs/research/README.md) · [架構](ARCHITECTURE.md) · [重現實驗](benchmarks/lunamica/README.md) · [路線圖](ROADMAP.md) · [授權範圍](NOTICE.md)
 
-## Highlights
+## 建置
 
-- **Fast out of the box on Qwen4-35B-A3B (4-bit, KV8, M4 Max):** up to **`235 tok/s`** greedy (`315 tok/s` high-accept coding), **`227 tok/s`** sampled (`T=0.7`), **`2,606 tok/s`** ANE prefill, and **`144 tok/s`** sampled with `--loop T=3` (72 effective layers) — with **100% lossless** distribution (`eval-ppl = 2.7444`, GPU-vs-ANE `KL = 7.3e-9`).
-- **Heterogeneous ANE + GPU execution:** Runs bulk prefill projections on Apple's Neural Engine overlapped with Metal GPU attention and MoE compute (`IOSurface ↔ MTLBuffer`, `MTLSharedEvent`). Works with macOS SIP enabled; optional experimental single-copy ANE-Share eliminates duplicate weights on Qwen3.8.
-- **Lossless speculative decoding:** Block-8 DFlash 2 with Bayes-optimal dynamic verify horizon (`DynHorizon`), GPU sampled candidate compaction, adaptive 1-bit BitScreen full-vocabulary head, SuffixCache / Wide-DAG prompt lookup, and 1-layer MTP fallback.
-- **Zero runtime dependencies:** Pure C++20 / Objective-C++ against Apple system frameworks (`Metal`, `Foundation`, `CoreML`, `IOSurface`, `ImageIO`). No Python, no MLX, no external JSON/HTTP libraries, `< 0.8 s` cold start.
-- **Drop-in OpenAI, Anthropic & Open WebUI server:** `/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/messages/prewarm`, streaming `reasoning_content`, tool calls, vision, RAM COW snapshots (`0.8–2.9 ms` restore), and checksummed `MICACHE3` disk prefix caching.
-
----
-
-## Benchmarks (Apple M4 Max, 48 GiB, KV8)
-
-### Qwen4-35B-A3B (`mlx-community/Qwen4-35B-A3B-4bit` + `RadixArk/Qwen4-35B-A3B-Dflash2`)
-
-| Workload | Mode | Throughput | Quality / Notes |
-|---|---|---:|---|
-| Plain `M=1` Decode (no drafter) | `--no-loop`, greedy | **`161–168 tok/s`** | `5.75 ms` min/tok |
-| C++ Code — Greedy (`T=0`) | `--no-loop`, DFlash 2 | **`231–235 tok/s`** | `2.63 tok/rnd`, bit-exact |
-| C++ Code — Sampled (`T=0.7, p=0.95`) | `--no-loop`, DFlash 2 | **`225–227 tok/s`** | Exact target distribution |
-| C++ Code — Instruct (`T=0.7, p=0.8, pp=1.5`) | `--no-loop`, DFlash 2 | **`197 tok/s`** | Penalized GPU verify |
-| Prose (`mometal bench`, 256p/256g) | `--no-loop`, DFlash 2 | **`213 tok/s`** | `2.37 tok/rnd` |
-| Python LRU (high-accept coding) | `--no-loop`, DFlash 2 | **`304–315 tok/s`** | `4.96 tok/rnd` |
-| Full 248k Vocab (`DF_VOCAB=0`) | `--no-loop`, BitScreen | **`233 / 225 tok/s`** | Zero full-vocab penalty |
-| Looped `T=3` (72 visits), Sampled (`T=0.7`) | `--loop auto`, DFlash 2 | **`144 tok/s`** | `2.83 tok/rnd` (`158–182` greedy LRU) |
-| 4k / 16k Prefill (3-Slot ANE) | `--no-loop`, FP16 ANE | **`2,606 / 2,482 tok/s`** | `mean_kl = 7.25e-9`, `100%` top-1 |
-| 4k / 16k Prefill (Loop-Aware ANE) | `--loop T=3`, FP16 ANE | **`1,348–1,499 / 1,365 tok/s`** | `mean_kl = 7.29e-9`, `100%` top-1 |
-
-See [`docs/benchmarks.md`](docs/benchmarks.md) for the complete Qwen4 breakdown, quality checks, and the reproducible Qwen3.8-27B head-to-head comparison against `mlx-lm` and `Splash`.
-
----
-
-## Quickstart
-
-Requires **macOS 15.0+** on **Apple Silicon (M1–M5)**, Xcode Command Line Tools, and CMake `>= 3.24`.
-
-### 1. Build
+使用 Apple Silicon Mac、macOS 15 以上、Xcode Command Line Tools、CMake 3.24 以上、Rust stable 和 Python 3.10 以上。完整檢查還需要 rustfmt 與 Clippy。Rust workspace 沒有外部 crate 依賴。建置過程不會下載權重。
 
 ```bash
-git clone https://github.com/tinjakr/mometal.git
-cd mometal
-make          # Release build with ThinLTO into build/mometal
-make test     # Run the 20-test CPU + Metal GPU suite
+git clone https://github.com/T910317/Lunamica.git
+cd Lunamica
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target lunamica --parallel 4
+./build/lunamica --version
+./build/lunamica --help
 ```
 
-Optional system install (`mometal` + precompiled shaders into `/usr/local`):
+執行完整的免模型檢查，會另外建置測試程式。
 
 ```bash
-make install
+bash scripts/check-lunamica.sh
+python3 scripts/check-patches.py
 ```
 
-### 2. Download a 4-bit MLX checkpoint
+## 試跑
+
+準備本機的相容權重。以下範例只監聽本機，請選未使用的連接埠。保留同目錄的 `lunamica` 與 `mometal` 兩個執行檔。Metal 著色器及其他資源依上游規則載入，請保留原始碼目錄。
 
 ```bash
-# Flagship Qwen4-35B-A3B + DFlash 2 drafter (auto-discovered from HF cache)
-hf download mlx-community/Qwen4-35B-A3B-4bit
-hf download RadixArk/Qwen4-35B-A3B-Dflash2
-
-# Optional: recurrent-depth loop adapter (T=2 / T=3)
-hf download sliderforthewin/Looped-Qwen4-35B-A3B
+# MODEL 指向本機 mlx-community/Qwen4-35B-A3B-4bit 目錄
+./build/lunamica --profile v5b serve "${MODEL:?set MODEL}" \
+  --host 127.0.0.1 --port 8089 --no-loop --kv-bits 8 --effort none
 ```
 
-### 3. Run or Serve
+| 設定 | 適合用途 | 行為 |
+|---|---|---|
+| `v5b` | 一般實驗，預設 | 共用前綴、長文暫停再續跑、自適應推測解碼 |
+| `dual8` | 短題常在相似長度的第二批提早抵達 | 額外評估 2,304 與 6,144 的檢查點，晚到可能變慢 |
+| `off` | 關閉研究功能 | 保留相同執行檔，供功能開關對照 |
 
-`mometal` resolves local paths, locally cached HuggingFace `org/repo` IDs, and built-in aliases (`qwen4`, `qwen3.8`):
+`off` 和真正的原版分開量測。完整的 GPU＋ANE、DFlash2 與固定權重實驗需要另外指定相容的 Core ML 套件及草稿，參閱[測量方法](benchmarks/lunamica/README.md)。一般啟動範例沒有保證啟用 ANE。
 
-```bash
-# Start the OpenAI + Anthropic HTTP server on :8089 (auto-discovers DFlash 2 + ANE)
-./build/mometal serve qwen4 \
-  --cache-dir ~/.cache/mometal-prefix \
-  --port 8089
+## 目前限制
 
-# With T=3 recurrent-depth looping (72 effective layers + Loop-Aware ANE)
-./build/mometal serve qwen4 --loop --port 8089
+- 研究版只驗證特定模型與設定。請勿把 4-bit 結果套到 6-bit、其他硬體或其他模型。
+- 長文快速重播與正確取值須分開評估。工具必要模式、JSON Schema、繁中混語與多路公平性都有待驗證。
+- 請以 [Lunamica 實測](docs/research/README.md) 判斷本專案進度。原有 [MoMetal 文件](docs/architecture.md)、[模型指南](docs/qwen4.md)、[API 參考](docs/configuration.md) 及 [上游跑分](docs/benchmarks.md) 保留原作者的說明，部分行為可能不同。
 
-# With exact FP32 runtime output editing (no weight rewrite)
-./build/mometal serve qwen4 --edit ~/models/edit.safetensors
+## 授權
 
-# Interactive terminal chat, one-shot prompt, or benchmark
-./build/mometal chat  qwen4 --temp 0.7 --top-p 0.95
-./build/mometal run   qwen4 -p "Write a C++20 SPSC ring buffer." --temp 0.7
-./build/mometal bench qwen4 --prompt-tokens 4096 --gen-tokens 256
-```
-
----
-
-## Using with Open WebUI & API Clients
-
-### Open WebUI
-
-Start `mometal serve` (binding `0.0.0.0` if Open WebUI runs in Docker):
-
-```bash
-./build/mometal serve qwen4 --host 0.0.0.0 --port 8089 --temp 0.7 --top-p 0.95
-```
-
-Connect Open WebUI to `http://127.0.0.1:8089/v1` (native `uvx open-webui serve`) or `http://host.docker.internal:8089/v1` (Docker) with any dummy API key (`local`). Thinking blocks stream via `delta.reasoning_content` and can be switched per chat or per model preset with `reasoning_effort` (`none`, `low`, `high`, `xhigh`).
-
-### curl (OpenAI & Anthropic APIs)
-
-```bash
-# OpenAI chat completions (with reasoning effort)
-curl http://127.0.0.1:8089/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{"model":"Qwen4-35B-A3B-4bit","reasoning_effort":"low","messages":[{"role":"user","content":"Explain Radix KV caching."}]}'
-
-# Anthropic Messages API
-curl http://127.0.0.1:8089/v1/messages \
-  -H "Content-Type: application/json" \
-  -d '{"model":"Qwen4-35B-A3B-4bit","max_tokens":256,"messages":[{"role":"user","content":"Hello!"}]}'
-```
-
----
-
-## Supported Models
-
-| Family | Architecture | Default Acceleration | Max Context |
-|---|---|---|---|
-| **Qwen4-35B-A3B** (`qwen4`) | 40L hybrid (30 GDN + 10 QSA), 256-expert MoE, HC=4, 3-gram PLE | 3-slot CoreML ANE + DFlash 2 + `DynHorizon` + Loop `T=3` + `--edit` | 1M (paged Radix KV8/4/16) |
-| **Qwen3.5 / Qwen3.8** (`qwen3.8`) | Dense hybrid linear/full-attention + Vision encoder | CoreML ANE or single-copy ANE-Share + DFlash 2 + optional Quest | 128k+ (paged Radix KV8/4/16) |
-| **Inkling 2 Mini** | Dense hybrid + NVFP4 activation rounding | Metal 3.0/4.0 + MTP-3 | 128k |
-
----
-
-## Project Layout & Documentation
-
-```text
-mometal/
-├── src/
-│   ├── cli/        # CLI entry point, HF cache/alias resolution
-│   ├── server/     # OpenAI & Anthropic HTTP server, SSE, prewarm
-│   ├── core/       # Metal runtime, tokenizer, sampler, Radix KV, MICACHE3, vision
-│   ├── ane/        # CoreML ANE prefill, single-copy ANE-Share, NEON pack builder
-│   ├── kgen/       # Load-time shape-specialized Metal kernel generators
-│   └── models/     # qwen4/, qwen38/, inkling2/, dflash.mm
-├── shaders/        # Offline-compiled Metal 3.0 / 3.1 / 4.0 shaders
-├── tests/          # 20-test ctest regression & numerical-parity suite
-├── benchmarks/     # Reproducible head-to-head and Quest quality harnesses
-└── docs/           # Architecture, Qwen4, ANE-Share, benchmarks, configuration
-```
-
-- [Architecture Overview](docs/architecture.md)
-- [Qwen4-35B-A3B Guide](docs/qwen4.md) (QSA, GDN, DFlash 2, `DynHorizon`, Loop `T=3`, `--edit`, RAM sizing)
-- [ANE Prefill & Single-Copy ANE-Share](docs/ane-share.md) (SIP-safe CoreML, `model.hwx` sharing, M1–M5 `nf4`/`hf4`/`lut4`)
-- [Full Benchmarks & Head-to-Head](docs/benchmarks.md) (Qwen4 full matrix & Qwen3.8 vs `mlx-lm` / `Splash`)
-- [CLI, HTTP API & Environment Reference](docs/configuration.md)
-- [Contributing](CONTRIBUTING.md)
-
-## License
-
-See [licensing and provenance](NOTICE.md) for MoMetal MIT and Lunamica PolyForm Noncommercial terms.
+Lunamica 新增部分採用 [PolyForm Noncommercial 1.0.0](LICENSE)。上游 MoMetal 原有部分保留 [MIT](LICENSES/MoMetal-MIT.txt)。請先閱讀 [NOTICE](NOTICE.md)。倉庫公開供檢視及依授權使用，沒有附帶模型權重。
