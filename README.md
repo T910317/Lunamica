@@ -8,6 +8,8 @@ Rust 負責啟動、設定與四項執行中決策。C++、Objective-C++、Metal
 
 [建置](#建置) · [實測紀錄](docs/research/README.md) · [架構](ARCHITECTURE.md) · [重現實驗](benchmarks/lunamica/README.md) · [路線圖](ROADMAP.md) · [授權範圍](NOTICE.md)
 
+在 M4 Max 的五輪合成測試中，八路共用長前綴時，首批完成時間中位數從上游的 23.718 秒降到 4.140 秒。四路獨立輸入沒有加速。原有 C++ 實驗版也能達到相近的共用前綴成績。[查看測試條件與逐輪數據](docs/research/README.md)
+
 ## 建置
 
 使用 Apple Silicon Mac、macOS 15 以上、Xcode Command Line Tools、CMake 3.24 以上、Rust stable 和 Python 3.10 以上。完整檢查還需要 rustfmt 與 Clippy。Rust workspace 沒有外部 crate 依賴。建置過程不會下載權重。
