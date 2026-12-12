@@ -1634,6 +1634,7 @@ bool GenerationRequest::run_locked() {
                             int branch = 0;
                             const bool can_yield = night_yield && !turn.guest && tail_len >= 4096 &&
                                 st.model.info().arch == "qwen4" && !st.disk_cache.enabled();
+                            const bool both = use_late && can_yield && night_enabled("MM_NIGHT_BOTH");
                             bool yield_now = false;
                             if (use_late || can_yield) {
                                 // Ask the model to commit a partial prefix through its
@@ -1643,7 +1644,7 @@ bool GenerationRequest::run_locked() {
                                     if (check_prefill_cancel()) return true;
                                     const int pos = st.model.position();
                                     if (use_late) branch = night_late_cut(st, prompt_ids, pos);
-                                    yield_now = !branch && can_yield && pos > cur_pos &&
+                                    yield_now = (!branch || both) && can_yield && pos > cur_pos &&
                                         int(prompt_ids.size()) - 1 - pos >= 512 &&
                                         st.night_short_waiting.load(std::memory_order_relaxed) > 0;
                                     return branch != 0 || yield_now;
@@ -1660,6 +1661,34 @@ bool GenerationRequest::run_locked() {
                             );
                             pf_stats.gpu_ms += tail_stats.gpu_ms;
                             if (use_late || can_yield) st.model.set_prefill_cancel_check(check_prefill_cancel);
+                            auto finish_branch = [&](int checkpoint, int resume) {
+                                const int end = int(prompt_ids.size()) - 1;
+                                if (checkpoint <= cur_pos || checkpoint >= branch || branch >= end ||
+                                    resume < 0 || resume > checkpoint || st.model.position() != resume)
+                                    throw std::runtime_error("night: invalid partial prefill boundary");
+                                auto advance = [&](int from, int to) {
+                                    StepStats step{};
+                                    run_prefill_segment(st.model, prompt_ids.data() + from, to - from,
+                                                        new_images, 0, 0, nullptr, &step);
+                                    pf_stats.gpu_ms += step.gpu_ms;
+                                    if (!st.model.was_prefill_cancelled() && st.model.position() != to)
+                                        throw std::runtime_error("night: incomplete resumed prefill");
+                                };
+                                advance(resume, branch);
+                                if (!st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
+                                    std::vector<int> prefix(prompt_ids.begin(), prompt_ids.begin() + branch);
+                                    late_saved = st.model.save_ram_snapshot(prefix, req_image_hashes, 2);
+                                    if (night_enabled("MM_NIGHT_TRACE"))
+                                        std::fprintf(stderr, "[night] progress=%d branch=%d tokens=%zu saved=%d\n",
+                                                     checkpoint, branch, prompt_ids.size(), int(late_saved));
+                                    advance(branch, end);
+                                } else if (!st.model.was_prefill_cancelled()) {
+                                    // A client/shutdown cancellation after advancing cannot
+                                    // fall through and generate from a partial prompt.
+                                    salvage_prefill_prefix(st.model.position());
+                                    prefill_aborted = true;
+                                }
+                            };
                             if (yield_now && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
                                 // Qwen4 has now committed the completed chunks, truncated
                                 // page tables, and clamped the DFlash ring. No live logits.
@@ -1706,7 +1735,28 @@ bool GenerationRequest::run_locked() {
                                         prompt_ids.size(), checkpoint, int(saved), int(handed), int(prefill_aborted),
                                         prefill_aborted ? -1 : resume, prefill_aborted ? "aborted" : source, ms);
                                 }
-                                if (!prefill_aborted) {
+                                if (!prefill_aborted && both) {
+                                    // A peer can be queued before the last 6144 tokens or
+                                    // while our guest runs. Recheck once, under prefix_mtx.
+                                    // A preselected cut remains valid even if its peer left.
+                                    if (!branch) {
+                                        const int cut = night_shared_cut(st, prompt_ids, checkpoint, false);
+                                        if (cut > checkpoint && cut < end) branch = cut;
+                                    }
+                                    if (trace) std::fprintf(stderr,
+                                        "[night-both] checkpoint=%d resume=%d branch=%d\n",
+                                        checkpoint, resume, branch);
+                                }
+                                if (!prefill_aborted && branch) {
+                                    // The guest has relinquished the lock and our own state
+                                    // has been validated. Do not rely on the guest's flag.
+                                    if (check_prefill_cancel()) {
+                                        salvage_prefill_prefix(resume);
+                                        prefill_aborted = true;
+                                    } else {
+                                        finish_branch(checkpoint, resume);
+                                    }
+                                } else if (!prefill_aborted) {
                                     // Recompute any missing prefix if the snapshot was evicted.
                                     // Only the ordinary cancellation callback is now active.
                                     StepStats step{};
@@ -1716,34 +1766,9 @@ bool GenerationRequest::run_locked() {
                                     if (!st.model.was_prefill_cancelled() && st.model.position() != end)
                                         throw std::runtime_error("night: incomplete yield resumption");
                                 }
-                            }
-                            if (branch && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
+                            } else if (!yield_now && branch && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
                                 const int checkpoint = st.model.position();
-                                const int end = int(prompt_ids.size()) - 1;
-                                if (checkpoint <= cur_pos || checkpoint >= branch || branch >= end)
-                                    throw std::runtime_error("night: invalid partial prefill boundary");
-                                auto advance = [&](int from, int to) {
-                                    StepStats step{};
-                                    run_prefill_segment(st.model, prompt_ids.data() + from, to - from,
-                                                        new_images, 0, 0, nullptr, &step);
-                                    pf_stats.gpu_ms += step.gpu_ms;
-                                    if (!st.model.was_prefill_cancelled() && st.model.position() != to)
-                                        throw std::runtime_error("night: incomplete resumed prefill");
-                                };
-                                advance(checkpoint, branch);
-                                if (!st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
-                                    std::vector<int> prefix(prompt_ids.begin(), prompt_ids.begin() + branch);
-                                    late_saved = st.model.save_ram_snapshot(prefix, req_image_hashes, 2);
-                                    if (night_enabled("MM_NIGHT_TRACE"))
-                                        std::fprintf(stderr, "[night] progress=%d branch=%d tokens=%zu saved=%d\n",
-                                                     checkpoint, branch, prompt_ids.size(), int(late_saved));
-                                    advance(branch, end);
-                                } else if (!st.model.was_prefill_cancelled()) {
-                                    // A client/shutdown cancellation after advancing cannot
-                                    // fall through and generate from a partial prompt.
-                                    salvage_prefill_prefix(st.model.position());
-                                    prefill_aborted = true;
-                                }
+                                finish_branch(checkpoint, checkpoint);
                             }
                             if (prefill_aborted) {
                                 // Already salvaged above.
