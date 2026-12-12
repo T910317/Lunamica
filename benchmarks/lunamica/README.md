@@ -2,6 +2,15 @@
 
 Uses Python 3.10+ and the standard library. Never point this workload at production. The client expects a dedicated loopback server on port 52942 with the model alias below. The launcher does not stop any existing services. Use a clean process per variant per iteration. Set MODEL, DRAFT and ANE to local model, draft and compatible precompiled Core ML directories. No weights are included.
 
+Before starting a server, check for other inference processes and shared memory consumers.
+
+```bash
+mkdir -p artifacts
+python3 scripts/preflight.py --require-empty-lms > artifacts/before.json
+```
+
+The optional gate fails when LM Studio reports loaded models, its status is unknown, or process inspection fails. Omit the flag for inventory only on machines without LM Studio. Review the local output manually. It includes process names, identifiers, CPU snapshots, listening ports and counts of likely model files. A listening port does not establish that a model is active. Open files do not capture all GPU allocations. Inspect long-lived MLX or speech services separately. Keep the inventory private. Recheck at the end and annotate any competing jobs during each run. The script never unloads or stops services.
+
 | Tag | Build | Policy |
 |---|---|---|
 | A | Unmodified MoMetal at afdfa90d736e86aa61b08210e5989818dd958982 | No MM_NIGHT flags |

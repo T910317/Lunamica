@@ -7,6 +7,10 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 cargo test --workspace --locked --offline
 python3 -m unittest discover -s benchmarks/lunamica
+python3 -m unittest discover -s scripts -p test_preflight.py
+for sample in docs/research/abc*/ ; do
+    python3 benchmarks/lunamica/report.py "$sample" | diff -u "$sample/summary.json" -
+done
 cmake -S . -B "$output" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLUNAMICA_RUST=ON
 cmake --build "$output" --parallel "${JOBS:-4}" --target lunamica test_lunamica test_luna_layout test_host_core test_host_speculation test_v2_invariants
 ctest --test-dir "$output" --output-on-failure --no-tests=error -R '^(test_host_core|test_host_speculation|test_v2_invariants|python_syntax|lunamica_.*)$'
