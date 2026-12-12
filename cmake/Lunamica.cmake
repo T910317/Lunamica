@@ -1,0 +1,33 @@
+option(LUNAMICA_RUST "Use Rust policy functions and build the Lunamica launcher" ON)
+if(NOT LUNAMICA_RUST)
+    return()
+endif()
+find_program(LUNA_CARGO cargo REQUIRED)
+set(LUNA_TARGET "${CMAKE_CURRENT_BINARY_DIR}/cargo")
+set(LUNA_LIB "${LUNA_TARGET}/release/liblunamica_policy.a")
+set(LUNA_CLI "${LUNA_TARGET}/release/lunamica")
+file(GLOB_RECURSE LUNA_SOURCES CONFIGURE_DEPENDS "crates/*.rs" "crates/*/Cargo.toml")
+add_custom_command(
+    OUTPUT "${LUNA_LIB}" "${LUNA_CLI}"
+    COMMAND "${LUNA_CARGO}" build --release --workspace --offline --locked --target-dir "${LUNA_TARGET}"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    DEPENDS Cargo.toml Cargo.lock ${LUNA_SOURCES}
+    VERBATIM
+)
+add_custom_target(luna_rust DEPENDS "${LUNA_LIB}" "${LUNA_CLI}")
+add_dependencies(mometal_host luna_rust)
+target_compile_definitions(mometal_host PRIVATE LUNAMICA_RUST=1)
+target_link_libraries(mometal_host PUBLIC "${LUNA_LIB}")
+add_custom_target(lunamica ALL
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${LUNA_CLI}" "$<TARGET_FILE_DIR:mometal>/lunamica"
+    DEPENDS mometal luna_rust
+    VERBATIM
+)
+if(BUILD_TESTING)
+    add_executable(test_lunamica tests/lunamica_policy.cpp)
+    add_dependencies(test_lunamica luna_rust)
+    target_include_directories(test_lunamica PRIVATE src/server)
+    target_link_libraries(test_lunamica PRIVATE "${LUNA_LIB}")
+    add_test(NAME lunamica_policy COMMAND test_lunamica)
+    add_test(NAME lunamica_cli COMMAND "$<TARGET_FILE_DIR:mometal>/lunamica" --version)
+endif()

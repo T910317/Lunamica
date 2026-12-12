@@ -1,4 +1,7 @@
 #include "server.hpp"
+#ifdef LUNAMICA_RUST
+#include "lunamica_policy.h"
+#endif
 #include "api_schemas.hpp"
 #include "http_codec.hpp"
 #include "json.hpp"
@@ -174,9 +177,13 @@ bool night_recent_batch(int previous, int current, int64_t age_ms) {
 // Require an actual large, shared branch after the second checkpoint. The
 // remaining span must still qualify for a triple in the original forward.
 int night_second_span(int first, int end, int cut) {
+#ifdef LUNAMICA_RUST
+    return luna_second_v1(first, end, cut);
+#else
     if (first < 1536 || first > 3072 || first % 256 != 0 ||
         end - first <= 4096 || cut < 6144 + 512 || cut >= end) return 0;
     return 6144 - first;
+#endif
 }
 
 int night_late_cut(ServerState& st, const std::vector<int>& ids, int position, int window = 6144) {
@@ -203,12 +210,16 @@ struct NightAuto {
         drafted+=k; accepted+=a; produced+=n; spec_us+=us;
         // An isolated scheduler stall cannot dominate a whole observation window.
         clipped_us+=std::min<int64_t>(us,20000);
+#ifdef LUNAMICA_RUST
+        bypass = luna_bypass_v1(enabled, remaining, rounds, drafted, accepted, produced, clipped_us);
+#else
         if (!enabled || remaining<32 || rounds%8!=0 || drafted<8) return false;
         const bool early = rounds==8;
         const bool poor = 100*accepted <= (early ? 35 : 40)*drafted;
         const bool slow = clipped_us >= int64_t(early ? 7500 : 6650)*produced;
         const bool low_yield = 2*produced <= (early ? 3 : 4)*rounds;
         bypass = poor && slow && low_yield;
+#endif
         return bypass;
     }
     void report(uint64_t id) const {
@@ -1335,8 +1346,12 @@ bool GenerationRequest::run_locked() {
     const bool night_replay = night_text && night_enabled("MM_NIGHT_REPLAY");
     const bool night_late = night_text && night_enabled("MM_NIGHT_LATE");
     const bool night_yield = night_text && tools_json.empty() && night_enabled("MM_NIGHT_YIELD");
+#ifdef LUNAMICA_RUST
+    NightShortWait short_ticket(st, luna_short_v1(night_yield, pre_prompt_ids.size(), max_tokens));
+#else
     NightShortWait short_ticket(st, night_yield && pre_prompt_ids.size() <= 512 &&
                                      max_tokens > 0 && max_tokens <= 64);
+#endif
     PrefixWaiter waiter(st, pre_prompt_ids, night_shared || night_late);
     // infer_mtx serializes all model, vision and state access across connections.
     std::unique_lock<std::mutex> infer_lk(st.infer_mtx);
@@ -1658,10 +1673,19 @@ bool GenerationRequest::run_locked() {
                             const bool fast = both && night_enabled("MM_NIGHT_FAST");
                             const bool waiting = fast && st.urgent_requests.load(std::memory_order_acquire) > 0;
                             const auto fast_begin = fast ? SteadyClock::now() : SteadyClock::time_point{};
-                            const bool recent = fast && night_recent_batch(st.night_batch_size, int(prompt_ids.size()),
-                                std::chrono::duration_cast<std::chrono::milliseconds>(fast_begin - st.night_batch_at).count());
+                            const auto age_ms = fast ? std::chrono::duration_cast<std::chrono::milliseconds>(
+                                fast_begin - st.night_batch_at).count() : 0;
+                            const bool recent = fast && night_recent_batch(st.night_batch_size, int(prompt_ids.size()), age_ms);
+#ifdef LUNAMICA_RUST
+                            // Keep the historical "recent" field for telemetry. Rust selects the actual span.
+                            if (fast)
+                                tail_stats.night_first_rows = luna_first_v1(
+                                    waiting, st.night_batch_size, int(prompt_ids.size()), age_ms,
+                                    night_first_size(std::getenv("MM_NIGHT_FAST_ROWS")));
+#else
                             if (waiting || recent)
                                 tail_stats.night_first_rows = night_first_size(std::getenv("MM_NIGHT_FAST_ROWS"));
+#endif
                             const bool second = fast && night_enabled("MM_NIGHT_SECOND");
                             int parked_branch = 0;
                             bool bad_second = false;

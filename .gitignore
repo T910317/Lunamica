@@ -10,3 +10,20 @@ compile_commands.json
 benchmark-report.html
 benchmarks/out/
 benchmarks/engines/
+
+# Lunamica local-only data
+/target/
+/out/
+/artifacts/
+/models/
+/.local/
+.env
+.env.*
+*.safetensors
+*.gguf
+*.mlpackage/
+*.mlmodelc/
+*.mlmodel
+*.bundle
+*.pem
+*.key

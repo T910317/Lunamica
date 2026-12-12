@@ -503,3 +503,5 @@ if(BUILD_TESTING)
         set_tests_properties(python_syntax PROPERTIES ENVIRONMENT "PYTHONPYCACHEPREFIX=${CMAKE_CURRENT_BINARY_DIR}/pycache")
     endif()
 endif()
+
+include(cmake/Lunamica.cmake)
