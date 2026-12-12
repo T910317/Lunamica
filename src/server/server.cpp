@@ -120,6 +120,8 @@ int night_late_cut(ServerState& st, const std::vector<int>& ids, int position) {
 // only the original plain one-token path is selected for subsequent steps.
 struct NightAuto {
     bool enabled=false, eligible=false, trace=false, bypass=false;
+    bool sampled=false;
+    double temperature=0, presence=0, repeat=1;
     int rounds=0, drafted=0, accepted=0, produced=0, plain_steps=0;
     int64_t spec_us=0, clipped_us=0, plain_us=0;
 
@@ -142,9 +144,11 @@ struct NightAuto {
         if (!trace) return;
         std::fprintf(stderr,
             "[night-auto] {\"req\":%llu,\"enabled\":%d,\"eligible\":%d,\"fallback\":%d,"
+            "\"sampled\":%d,\"temperature\":%.6g,\"presence\":%.6g,\"repeat\":%.6g,"
             "\"rounds\":%d,\"drafted\":%d,\"accepted\":%d,\"produced\":%d,"
             "\"spec_us\":%lld,\"clipped_us\":%lld,\"plain_steps\":%d,\"plain_us\":%lld}\n",
             static_cast<unsigned long long>(id), int(enabled), int(eligible), int(bypass),
+            int(sampled), temperature, presence, repeat,
             rounds, drafted, accepted, produced, static_cast<long long>(spec_us),
             static_cast<long long>(clipped_us), plain_steps, static_cast<long long>(plain_us));
     }
@@ -2232,8 +2236,13 @@ bool GenerationRequest::run_locked() {
                         NightAuto automatic;
                         automatic.enabled = night_enabled("MM_NIGHT_AUTO");
                         automatic.trace = night_enabled("MM_NIGHT_TRACE") || automatic.enabled;
-                        automatic.eligible = automatic.trace && night_text && sampler.is_greedy() &&
-                            tools_json.empty() && st.model.info().arch == "qwen4" && st.model.has_dflash();
+                        automatic.sampled = !sampler.is_greedy();
+                        automatic.temperature = sampler.config().temperature;
+                        automatic.presence = sampler.config().presence_penalty;
+                        automatic.repeat = sampler.config().repeat_penalty;
+                        automatic.eligible = automatic.trace && night_text && tools_json.empty() &&
+                            st.model.info().arch == "qwen4" && st.model.has_dflash() &&
+                            (!automatic.sampled || st.model.supports_mtp_sampled());
                         std::vector<int> mtp_batch;
                         const int spec_max_batch = std::max(8, st.model.mtp_depth() + 1);
                         bool aborted_by_shutdown = false;
@@ -2342,7 +2351,11 @@ bool GenerationRequest::run_locked() {
                                 st.model.set_max_spec_tokens(rem_toks);
                                 mtp_batch.clear();
                                 StepStats ms{};
+                                const bool measure = automatic.eligible && automatic.rounds < 32;
+                                const auto tick = measure ? SteadyClock::now() : SteadyClock::time_point{};
                                 st.model.forward_mtp_sampled(next_tok, sampler, mtp_batch, &ms);
+                                const auto elapsed_us = measure ?
+                                    std::chrono::duration_cast<std::chrono::microseconds>(SteadyClock::now()-tick).count() : 0;
                                 mtp_acc += ms.mtp_accepted;
                                 mtp_dft += ms.mtp_drafted;
                                 pld_hits += ms.pld_hits;
@@ -2360,6 +2373,14 @@ bool GenerationRequest::run_locked() {
                                 if (!flush_sse()) keep_going = false;
                                 if (mtp_batch.empty()) break;
                                 next_tok = mtp_batch.back();
+                                // The verifier already observed all accepted drafts. The bonus
+                                // is observed once by the outer loop on the next iteration.
+                                if (measure && keep_going && !hit_stop &&
+                                    int(st.state_tokens.size()) == st.model.position() &&
+                                    ms.tokens_processed == int(mtp_batch.size()) &&
+                                    automatic.observe(ms.mtp_drafted, ms.mtp_accepted,
+                                        int(mtp_batch.size()), elapsed_us, eff_max_tokens-gen_count))
+                                    st.model.set_max_spec_tokens(0);
                             } else if (sampler.is_greedy()) {
                                 st.state_tokens.push_back(next_tok);
                                 const auto single_tick = automatic.bypass ?
@@ -2374,8 +2395,15 @@ bool GenerationRequest::run_locked() {
                                 keep_going = emit_tok(next_tok, emitted_n);
                             } else {
                                 st.state_tokens.push_back(next_tok);
+                                const auto single_tick = automatic.bypass ?
+                                    SteadyClock::now() : SteadyClock::time_point{};
                                 const float* lg = st.model.forward(&next_tok, 1);
                                 next_tok = sampler.sample(lg, st.model.info().vocab_size);
+                                if (automatic.bypass) {
+                                    ++automatic.plain_steps;
+                                    automatic.plain_us += std::chrono::duration_cast<std::chrono::microseconds>(
+                                        SteadyClock::now()-single_tick).count();
+                                }
                                 bool emitted_n = false;
                                 keep_going = emit_tok(next_tok, emitted_n);
                             }
