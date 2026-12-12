@@ -22,6 +22,7 @@
 #include "qwen4_parts.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
@@ -77,6 +78,12 @@ constexpr uint32_t kTiled64MinRows = 128;   // M at or above this: the tiled pat
                                             // real activations, about the same at 128 where most items are small)
 constexpr uint32_t kSharedEarlyRows = 512;  // M at or above this: the shared expert runs alongside the router and the sort
 
+// Each expert with t rows contributes floor((t+31)/64) big items and
+// at most one small item. Every big item covers at least 33 rows.
+inline uint32_t night_big_bound(uint32_t slots, uint32_t experts) {
+    return std::min(slots / 33u, (slots + 31u * experts) / 64u);
+}
+
 // The whole block; Moe::Impl holds one. Public so tests can read the intermediate buffers.
 struct Core {
     id<MTLDevice> dev = nil;
@@ -100,6 +107,9 @@ struct Core {
     id<MTLBuffer> sg = nil;       // float [M], sigmoid(shared_expert_gate x)
     id<MTLBuffer> sorted = nil;   // uint [M * (K + 1)] slot ids bucketed by expert (prefill)
     id<MTLBuffer> items = nil;    // uint4 [max_items] (expert, first sorted position, rows, 0) (prefill)
+    id<MTLComputePipelineState> grid_sort = nil;
+    uint32_t night_grid = 0;
+    bool grid_trace = false;
     id<MTLBuffer> nitems = nil;   // uint [2] item counts of the sort's lists (prefill)
     id<MTLBuffer> counts = nil;   // uint [2 * (E + 1)] rows and first sorted position per expert, shared last (prefill)
     id<MTLBuffer> mid = nil;      // half [M * (K + 1), I] SwiGLU outputs (decode: slot order; prefill: sorted order)
@@ -188,6 +198,23 @@ struct Core {
                 pso[MOE_SORT64] = mk_tfc("tfc_moe_sort_bm64_tg512", false, false);
             }
             pso[MOE_REDUCE] = mk_tfc("tfc_moe_reduce", false, false);
+            const char* mode = std::getenv("MM_NIGHT_GRID");
+            const char* trace = std::getenv("MM_NIGHT_TRACE");
+            grid_trace = trace && trace[0] == '1' && !trace[1];
+            night_grid = mode && (mode[0] == '1' || mode[0] == '2') && !mode[1] ?
+                         static_cast<uint32_t>(mode[0] - '0') : 0u;
+            if (night_grid == 1u) {
+                try {
+                    grid_sort = mk_tfc(sort_tg == 512u ? "tfc_moe_sort_bm64_tg512_indirect" :
+                                                          "tfc_moe_sort_bm64_indirect", false, false);
+                    expect(grid_sort != nil && grid_sort.maxTotalThreadsPerThreadgroup >= sort_tg,
+                           "indirect sort threadgroup limit");
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr, "[night-grid] indirect unavailable, using original dispatch: %s\n", e.what());
+                    grid_sort = nil;
+                    night_grid = 0u;
+                }
+            }
 
             for (int r = 0; r < MOE_COUNT; ++r) {
                 const NSUInteger need = (r == MOE_SORT || r == MOE_SORT8 || r == MOE_SORT64) ? sort_tg
@@ -236,7 +263,8 @@ struct Core {
         sg = buf(R * 4);
         sorted = buf(slots_n * 4);
         items = buf(static_cast<size_t>(max_items) * 16);
-        nitems = buf(16);
+        // Two counts at offset 0 plus four 16-byte aligned dispatch records at 16..79.
+        nitems = buf(night_grid == 1u ? 80u : 16u);
         counts = buf(2 * (d.E + 1) * 4);
         mid = buf(slots_n * d.I * 2);
         slots = buf(slots_n * d.D * 2);
@@ -443,7 +471,8 @@ struct Core {
         barrier();
 
         // Bucket sort (64-row items + 1..32-row small items; MOE_SORT64 excludes the shared expert).
-        [enc setComputePipelineState:pso[MOE_SORT64]];
+        const bool indirect = night_grid == 1u;
+        [enc setComputePipelineState:(indirect ? grid_sort : pso[MOE_SORT64])];
         b(idx, 0); b(sorted, 1); b(items, 2); b(nitems, 3); b(counts, 4);
         [enc setBytes:&rt length:4 atIndex:5];
         [enc setBuffer:items offset:small_items * 16 atIndex:6];
@@ -451,16 +480,34 @@ struct Core {
         barrier();
 
         // Routed gate/up (64-row + 32-row small list).
-        const uint32_t n_items = moe_max_items(shape, M, MOE_BM64);
+        static_assert(MOE_BM64 == 64 && MOE_GU_BN == 64 && MOE_DN_BN == 128);
+        const uint32_t n_items = night_grid == 2u ? night_big_bound(M * d.K, d.E) :
+                                                   moe_max_items(shape, M, MOE_BM64);
+        const uint32_t n_small = night_grid == 2u ? d.E : d.E + 1u;
+        if (grid_trace) {
+            grid_trace = false;
+            std::fprintf(stderr, "[night-grid] {\"active\":%u,\"tg\":%u,\"M\":%u,\"K\":%u,"
+                                 "\"E\":%u,\"D\":%u,\"I\":%u,\"direct_big\":%u,\"direct_small\":%u}\n",
+                         night_grid, sort_tg, M, d.K, d.E, d.D, d.I,
+                         indirect ? 0u : n_items, indirect ? 0u : n_small);
+        }
+        auto grid = [&](NSUInteger offset, uint32_t x_groups, uint32_t y_groups) {
+            if (indirect) {
+                [enc dispatchThreadgroupsWithIndirectBuffer:nitems indirectBufferOffset:offset
+                                      threadsPerThreadgroup:t128];
+            } else {
+                [enc dispatchThreadgroups:MTLSizeMake(x_groups, y_groups, 1) threadsPerThreadgroup:t128];
+            }
+        };
         pick(MOE_GUT64_A16, gu_al);
         q4(w.gate, 0); q4(w.up, 3); q4(w.sh_gate, 6); q4(w.sh_up, 9);
         [enc setBuffer:(id<MTLBuffer>)x offset:0 atIndex:12]; b(sorted, 13); b(items, 14); b(nitems, 15); b(mid, 16);
         [enc setBytes:&rt length:4 atIndex:17];
-        [enc dispatchThreadgroups:MTLSizeMake(d.I / 32, n_items, 1) threadsPerThreadgroup:t128];
+        grid(16, d.I / 32, n_items);
         pick(MOE_GUT_A16, gu_al);
         [enc setBuffer:items offset:small_items * 16 atIndex:14];
         [enc setBuffer:nitems offset:4 atIndex:15];
-        [enc dispatchThreadgroups:MTLSizeMake(d.I / MOE_GU_BN, d.E + 1, 1) threadsPerThreadgroup:t128];
+        grid(32, d.I / MOE_GU_BN, n_small);
         barrier();
 
         // Routed down (64-row + 32-row small list -> slots[0..M*K)).
@@ -468,11 +515,11 @@ struct Core {
         q4(w.down, 0); q4(w.sh_down, 3);
         b(mid, 6); b(sorted, 7); b(items, 8); b(nitems, 9); b(slots, 10);
         [enc setBytes:&rt length:4 atIndex:11];
-        [enc dispatchThreadgroups:MTLSizeMake(d.D / 64, n_items, 1) threadsPerThreadgroup:t128];
+        grid(48, d.D / 64, n_items);
         pick(MOE_DNT_A16, dn_al);
         [enc setBuffer:items offset:small_items * 16 atIndex:8];
         [enc setBuffer:nitems offset:4 atIndex:9];
-        [enc dispatchThreadgroups:MTLSizeMake(d.D / MOE_DN_BN, d.E + 1, 1) threadsPerThreadgroup:t128];
+        grid(64, d.D / MOE_DN_BN, n_small);
     }
 
     void encode_reduce(id<MTLComputeCommandEncoder> enc, id y, uint32_t M) {

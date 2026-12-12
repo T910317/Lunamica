@@ -339,7 +339,7 @@ template [[host_name("tfc_moe_sort_bm32")]]       kernel void tfc_moe_sort_impl<
 template [[host_name("tfc_moe_sort_bm8_tg512")]]  kernel void tfc_moe_sort_impl<8u,  512u> (const device uint*, device uint*, device uint4*, device uint*, device uint*, constant TfcMoeRt&, uint, uint, uint);
 template [[host_name("tfc_moe_sort_bm32_tg512")]] kernel void tfc_moe_sort_impl<32u, 512u> (const device uint*, device uint*, device uint4*, device uint*, device uint*, constant TfcMoeRt&, uint, uint, uint);
 
-template <uint TG>
+template <uint TG, bool INDIRECT>
 kernel void tfc_moe_sort_bm64_impl(
     const device uint* IDX [[buffer(0)]],
     device uint*  SORTED   [[buffer(1)]],
@@ -403,7 +403,18 @@ kernel void tfc_moe_sort_bm64_impl(
         if (chs != 0u) ITEMS_S[ioffs] = uint4(tid, off + (tot / BM) * BM, tot % BM, 0u);
         if (tid == E) NIT[1] = ioffs + chs;
         if (tid < E) s_off[tid] = off;
-        else NIT[0] = ioff + ch;
+        else {
+            NIT[0] = ioff + ch;
+            if (INDIRECT) {
+                // Exact same totals as NIT[0:2], written by the same lane.
+                // Metal reads three uints per record. One guarded group for an empty list.
+                const uint big = ioff + ch, small = ioffs + chs;
+                NIT[4]  = big   ? FC_MOE_I / 32u  : 1u; NIT[5]  = max(1u, big);   NIT[6]  = 1u;
+                NIT[8]  = small ? FC_MOE_I / 64u  : 1u; NIT[9]  = max(1u, small); NIT[10] = 1u;
+                NIT[12] = big   ? FC_MOE_D / 64u  : 1u; NIT[13] = max(1u, big);   NIT[14] = 1u;
+                NIT[16] = small ? FC_MOE_D / 128u : 1u; NIT[17] = max(1u, small); NIT[18] = 1u;
+            }
+        }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     uint pos = s_off[e];
@@ -419,8 +430,10 @@ kernel void tfc_moe_sort_bm64_impl(
     for (uint i = tid; i < M; i += TG) SORTED[S + i] = S + i;
 }
 
-template [[host_name("tfc_moe_sort_bm64")]]       kernel void tfc_moe_sort_bm64_impl<1024u>(const device uint*, device uint*, device uint4*, device uint*, device uint*, constant TfcMoeRt&, device uint4*, uint, uint, uint);
-template [[host_name("tfc_moe_sort_bm64_tg512")]] kernel void tfc_moe_sort_bm64_impl<512u> (const device uint*, device uint*, device uint4*, device uint*, device uint*, constant TfcMoeRt&, device uint4*, uint, uint, uint);
+template [[host_name("tfc_moe_sort_bm64")]]       kernel void tfc_moe_sort_bm64_impl<1024u, false>(const device uint*, device uint*, device uint4*, device uint*, device uint*, constant TfcMoeRt&, device uint4*, uint, uint, uint);
+template [[host_name("tfc_moe_sort_bm64_tg512")]] kernel void tfc_moe_sort_bm64_impl<512u, false> (const device uint*, device uint*, device uint4*, device uint*, device uint*, constant TfcMoeRt&, device uint4*, uint, uint, uint);
+template [[host_name("tfc_moe_sort_bm64_indirect")]]       kernel void tfc_moe_sort_bm64_impl<1024u, true>(const device uint*, device uint*, device uint4*, device uint*, device uint*, constant TfcMoeRt&, device uint4*, uint, uint, uint);
+template [[host_name("tfc_moe_sort_bm64_tg512_indirect")]] kernel void tfc_moe_sort_bm64_impl<512u, true> (const device uint*, device uint*, device uint4*, device uint*, device uint*, constant TfcMoeRt&, device uint4*, uint, uint, uint);
 
 // ============================================================================
 // 4. Decode Path (GU1 & DN1)
