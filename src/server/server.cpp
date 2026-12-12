@@ -116,6 +116,40 @@ int night_late_cut(ServerState& st, const std::vector<int>& ids, int position) {
     return cut > position && cut < end ? cut : 0;
 }
 
+// No shared controller or model-mode changes. On a slow, low-yield request,
+// only the original plain one-token path is selected for subsequent steps.
+struct NightAuto {
+    bool enabled=false, eligible=false, trace=false, bypass=false;
+    int rounds=0, drafted=0, accepted=0, produced=0, plain_steps=0;
+    int64_t spec_us=0, clipped_us=0, plain_us=0;
+
+    bool observe(int k, int a, int n, int64_t us, int remaining) {
+        if (!eligible || bypass || rounds>=32 || k<=0 || a<0 || a>k ||
+            n!=a+1 || us<=0) return false;
+        ++rounds;
+        drafted+=k; accepted+=a; produced+=n; spec_us+=us;
+        // An isolated scheduler stall cannot dominate a whole observation window.
+        clipped_us+=std::min<int64_t>(us,20000);
+        if (!enabled || remaining<32 || rounds%8!=0 || drafted<8) return false;
+        const bool early = rounds==8;
+        const bool poor = 100*accepted <= (early ? 35 : 40)*drafted;
+        const bool slow = clipped_us >= int64_t(early ? 7500 : 6650)*produced;
+        const bool low_yield = 2*produced <= (early ? 3 : 4)*rounds;
+        bypass = poor && slow && low_yield;
+        return bypass;
+    }
+    void report(uint64_t id) const {
+        if (!trace) return;
+        std::fprintf(stderr,
+            "[night-auto] {\"req\":%llu,\"enabled\":%d,\"eligible\":%d,\"fallback\":%d,"
+            "\"rounds\":%d,\"drafted\":%d,\"accepted\":%d,\"produced\":%d,"
+            "\"spec_us\":%lld,\"clipped_us\":%lld,\"plain_steps\":%d,\"plain_us\":%lld}\n",
+            static_cast<unsigned long long>(id), int(enabled), int(eligible), int(bypass),
+            rounds, drafted, accepted, produced, static_cast<long long>(spec_us),
+            static_cast<long long>(clipped_us), plain_steps, static_cast<long long>(plain_us));
+    }
+};
+
 struct PrefixRestoreResult {
     int start_idx = 0;
     size_t reused_images = 0;
@@ -2195,6 +2229,11 @@ bool GenerationRequest::run_locked() {
                             conn_ok = false;
                         }
                         bool keep_going = (conn_ok && eff_max_tokens > 0) ? emit_tok(next_tok, first_emitted) : false;
+                        NightAuto automatic;
+                        automatic.enabled = night_enabled("MM_NIGHT_AUTO");
+                        automatic.trace = night_enabled("MM_NIGHT_TRACE") || automatic.enabled;
+                        automatic.eligible = automatic.trace && night_text && sampler.is_greedy() &&
+                            tools_json.empty() && st.model.info().arch == "qwen4" && st.model.has_dflash();
                         std::vector<int> mtp_batch;
                         const int spec_max_batch = std::max(8, st.model.mtp_depth() + 1);
                         bool aborted_by_shutdown = false;
@@ -2263,12 +2302,16 @@ bool GenerationRequest::run_locked() {
                             const int rem_toks = eff_max_tokens - gen_count;
                             // Limit a speculative step to the tokens left, so it does not advance model.position()
                             // past max_tokens and leave the model state out of step with state_tokens.
-                            const bool allow_spec = is_inkling ? (rem_toks >= spec_max_batch) : (rem_toks >= 2);
+                            const bool allow_spec = !automatic.bypass && (is_inkling ? (rem_toks >= spec_max_batch) : (rem_toks >= 2));
                             if (allow_spec && sampler.is_greedy() && st.model.has_mtp()) {
                                 st.model.set_max_spec_tokens(rem_toks);
                                 mtp_batch.clear();
                                 StepStats ms{};
+                                const bool measure = automatic.eligible && automatic.rounds < 32;
+                                const auto tick = measure ? SteadyClock::now() : SteadyClock::time_point{};
                                 st.model.forward_mtp_greedy(next_tok, mtp_batch, &ms);
+                                const auto elapsed_us = measure ?
+                                    std::chrono::duration_cast<std::chrono::microseconds>(SteadyClock::now()-tick).count() : 0;
                                 mtp_acc += ms.mtp_accepted;
                                 mtp_dft += ms.mtp_drafted;
                                 pld_hits += ms.pld_hits;
@@ -2288,6 +2331,13 @@ bool GenerationRequest::run_locked() {
                                 if (!flush_sse()) keep_going = false;
                                 if (mtp_batch.empty()) break;
                                 next_tok = mtp_batch.back();
+                                // Change only after every token in the batch has been handled.
+                                if (measure && keep_going && !hit_stop &&
+                                    int(st.state_tokens.size()) == st.model.position() &&
+                                    ms.tokens_processed == int(mtp_batch.size()) &&
+                                    automatic.observe(ms.mtp_drafted, ms.mtp_accepted,
+                                        int(mtp_batch.size()), elapsed_us, eff_max_tokens-gen_count))
+                                    st.model.set_max_spec_tokens(0);
                             } else if (allow_spec && !sampler.is_greedy() && st.model.supports_mtp_sampled()) {
                                 st.model.set_max_spec_tokens(rem_toks);
                                 mtp_batch.clear();
@@ -2312,7 +2362,14 @@ bool GenerationRequest::run_locked() {
                                 next_tok = mtp_batch.back();
                             } else if (sampler.is_greedy()) {
                                 st.state_tokens.push_back(next_tok);
+                                const auto single_tick = automatic.bypass ?
+                                    SteadyClock::now() : SteadyClock::time_point{};
                                 next_tok = st.model.forward_greedy(next_tok);
+                                if (automatic.bypass) {
+                                    ++automatic.plain_steps;
+                                    automatic.plain_us += std::chrono::duration_cast<std::chrono::microseconds>(
+                                        SteadyClock::now()-single_tick).count();
+                                }
                                 bool emitted_n = false;
                                 keep_going = emit_tok(next_tok, emitted_n);
                             } else {
@@ -2364,6 +2421,7 @@ bool GenerationRequest::run_locked() {
                         }
 
                         auto t_dec1 = std::chrono::steady_clock::now();
+                        automatic.report(rseq);
                         double dec_s = std::chrono::duration<double>(t_dec1 - t_dec0).count();
                         double dec_tps = (gen_count > 1 && dec_s > 0.0) ? ((gen_count - 1) / dec_s) : 0.0;
                         std::fprintf(stderr, "[req] prompt=%zu (cached=%d[%s], rest=%.1fms, vis=%.1fms, imgs=%zu) gen=%d tools=%zu ttft=%.1fms decode=%.1f tok/s",
