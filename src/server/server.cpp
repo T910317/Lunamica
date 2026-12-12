@@ -80,13 +80,14 @@ public:
 
 // Find a true branch shared with at least one queued request. Score each
 // possible cut by reusable work across the whole group, not just its length.
-int night_shared_cut(ServerState& st, const std::vector<int>& tokens, int start) {
+int night_shared_cut(ServerState& st, const std::vector<int>& tokens, int start, bool* had_peer = nullptr) {
     if (int(tokens.size()) - start < 512) return 0;
     std::vector<int> candidates;
     {
         std::unique_lock<std::mutex> lk(st.prefix_mtx);
         st.prefix_ready.wait_for(lk, std::chrono::milliseconds(8),
                                  [&] { return !st.prefix_pending.empty(); });
+        if (had_peer) *had_peer = !st.prefix_pending.empty();
         for (const auto* other : st.prefix_pending) {
             // A strict prefix is needed to produce logits on all branches.
             const int end = int(std::min(tokens.size(), other->size())) - 1;
@@ -104,6 +105,14 @@ int night_shared_cut(ServerState& st, const std::vector<int>& tokens, int start)
         if (work > best_work) { cut = candidates[i]; best_work = work; }
     }
     return cut;
+}
+
+// Keep an aligned, strict prefix instead of N-1 for an isolated long text prompt.
+// No extra slot: a successful capture substitutes for the usual prompt checkpoint.
+// Retain the normal pin priority so that system/explicit cache entries outrank it.
+int night_anchor_cut(int n, int previous, bool enabled, bool peer, bool disk) {
+    if (!enabled || peer || disk || previous < 0 || n - previous < 1536) return 0;
+    return ((n - 128) / 256) * 256;
 }
 
 struct PrefixRestoreResult {
@@ -1368,8 +1377,16 @@ bool GenerationRequest::run_locked() {
 
                     // Do not disturb caller-specified cache_control points.
                     const int prev_cut = merged_cuts.empty() ? start_idx : merged_cuts.back().pos;
+                    bool had_peer = false;
                     const int shared_cut = night_shared && merged_cuts.size() < 4
-                        ? night_shared_cut(st, prompt_ids, prev_cut) : 0;
+                        ? night_shared_cut(st, prompt_ids, prev_cut, &had_peer) : 0;
+                    const int anchor = night_anchor_cut(int(prompt_ids.size()), prev_cut,
+                        night_text && night_enabled("MM_NIGHT_ANCHOR") && !shared_cut &&
+                        merged_cuts.size() < 4, had_peer, st.disk_cache.enabled());
+                    bool anchor_saved = false;
+                    if (anchor) {
+                        merged_cuts.push_back(PrefillCut{anchor, false, 1, false});
+                    }
                     if (shared_cut > prev_cut) {
                         merged_cuts.push_back(PrefillCut{shared_cut, false, 2, false});
                         if (night_enabled("MM_NIGHT_TRACE")) {
@@ -1494,6 +1511,13 @@ bool GenerationRequest::run_locked() {
                         const size_t n_hashes = std::min(req_image_hashes.size(), reused_images + img_cursor);
                         std::vector<uint64_t> seg_hashes(req_image_hashes.begin(), req_image_hashes.begin() + n_hashes);
                         bool cut_ram_saved = st.model.save_ram_snapshot(seg_toks, seg_hashes, cut.pin_priority);
+                        if (anchor && cut.pos == anchor) {
+                            anchor_saved = cut_ram_saved;
+                            if (night_enabled("MM_NIGHT_TRACE")) {
+                                std::fprintf(stderr, "[night] anchor=%d tokens=%zu saved=%d\n",
+                                             anchor, prompt_ids.size(), int(anchor_saved));
+                            }
+                        }
                         bool cut_disk_saved = false;
                         if (cut.save_disk) {
                             cut_disk_saved = st.disk_cache.save(st.model, seg_toks, seg_hashes,
@@ -1514,7 +1538,7 @@ bool GenerationRequest::run_locked() {
                         const int tail_len = static_cast<int>(prompt_ids.size()) - cur_pos;
                         const bool last_tok_is_img = (img_tok >= 0 && !prompt_ids.empty() && prompt_ids.back() == img_tok);
                         const size_t rem_imgs = (img_cursor < new_images.size()) ? (new_images.size() - img_cursor) : 0;
-                        if (tail_len >= 256 && prompt_ids.size() >= 256 && !last_tok_is_img) {
+                        if (!anchor_saved && tail_len >= 256 && prompt_ids.size() >= 256 && !last_tok_is_img) {
                             // Split a long tail into [cur_pos, N-1) and the final token, and snapshot the state
                             // at N-1. restore_best_ram_snapshot() and disk_cache.try_restore() need a state
                             // shorter than the prompt, so a replay of the same prompt restores N-1 tokens and
@@ -1588,7 +1612,7 @@ bool GenerationRequest::run_locked() {
                         // (c) RAM snapshot after prefill and before generation (pin_priority=1): a follow-up whose
                         // assistant turn tokenizes differently from what was generated can roll back to here.
                         // Skipped when the N-1 snapshot was saved above, to save a slot.
-                        if (!saved_n_minus_1 && st.state_tokens.size() >= 32 &&
+                        if (!anchor_saved && !saved_n_minus_1 && st.state_tokens.size() >= 32 &&
                             static_cast<int>(st.state_tokens.size()) == st.model.position()) {
                             st.model.save_ram_snapshot(st.state_tokens, st.state_image_hashes, /*pin_priority=*/1);
                         }
