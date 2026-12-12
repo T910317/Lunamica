@@ -160,4 +160,4 @@ mometal/
 
 ## License
 
-Released under the [MIT License](LICENSE).
+See [licensing and provenance](NOTICE.md) for MoMetal MIT and Lunamica PolyForm Noncommercial terms.
