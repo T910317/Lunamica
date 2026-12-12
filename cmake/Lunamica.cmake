@@ -31,3 +31,19 @@ if(BUILD_TESTING)
     add_test(NAME lunamica_policy COMMAND test_lunamica)
     add_test(NAME lunamica_cli COMMAND "$<TARGET_FILE_DIR:mometal>/lunamica" --version)
 endif()
+if(BUILD_TESTING AND Python3_Interpreter_FOUND)
+    set(LUNA_LAYOUT "${CMAKE_CURRENT_BINARY_DIR}/lunamica_layout.cpp")
+    add_custom_command(
+        OUTPUT "${LUNA_LAYOUT}"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/generate_layout.py" "${LUNA_LAYOUT}"
+        DEPENDS tests/generate_layout.py src/server/server.cpp src/models/qwen4/qwen4_forward.mm
+        VERBATIM
+    )
+    add_executable(test_luna_layout "${LUNA_LAYOUT}")
+    add_dependencies(test_luna_layout luna_rust)
+    target_compile_options(test_luna_layout PRIVATE -UNDEBUG)
+    target_include_directories(test_luna_layout PRIVATE src/server)
+    target_compile_definitions(test_luna_layout PRIVATE LUNAMICA_RUST=1)
+    target_link_libraries(test_luna_layout PRIVATE "${LUNA_LIB}")
+    add_test(NAME lunamica_layout COMMAND test_luna_layout)
+endif()

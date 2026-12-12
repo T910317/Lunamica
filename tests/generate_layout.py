@@ -1,0 +1,109 @@
+"""Exercise the actual native callbacks in a deterministic CPU-only fixture."""
+
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+
+server = (root / "src/server/server.cpp").read_text()
+forward = (root / "src/models/qwen4/qwen4_forward.mm").read_text()
+policy = server[
+    server.index("int night_first_size(") : server.index("int night_late_cut(")
+]
+span = forward[
+    forward.index(
+        "            const int max_sub = std::max(1, chunk / R);",
+        forward.index("const float* Qwen4Model::forward("),
+    ) : forward.index("            I.run_triple(tokens + done,")
+]
+cb = server[
+    server.index(
+        "                                    if (check_prefill_cancel()) return true;\n                                    const int pos = st.model.position();"
+    ) : server.index(
+        "                                    return branch != 0 || yield_now;"
+    )
+    + len("                                    return branch != 0 || yield_now;")
+]
+Path(sys.argv[1]).write_text(
+    r"""
+#include "lunamica_policy.h"
+#include <algorithm>
+#include <cassert>
+#include <cstdio>
+#include <string>
+#include <cstdint>
+#include <cstdlib>
+#include <vector>
+#include <atomic>
+#include <chrono>
+"""
+    + policy
+    + r"""
+using SteadyClock = std::chrono::steady_clock;
+struct Stats {int night_first_rows=0,night_used_rows=0,night_second_rows=0;};
+struct Impl {bool prefill_cancel_fn=true;};
+struct State {
+    struct Model { int p; int position(){return p;} } model;
+    std::atomic<int> night_short_waiting{0};
+};
+bool night_enabled(const char*) {return false;}
+int plan(int rem, int done, Stats* stats){
+    constexpr int chunk=2048,R=256;
+    Impl I;
+"""
+    + span
+    + r"""
+    assert(M0>0 && M1>0 && M2>0 && M0<=chunk && M1<=chunk && M2<=chunk);
+    assert(M0+M1+M2==triple);
+    return triple;
+}
+void test(int first,int base,int arrival,int cut,bool second){
+    State st; Stats tail_stats{first,0,0};
+    const int cur_pos=base,tail_len=8287;
+    const bool waiting=false,recent=true,fast=true, both=true,use_late=true,can_yield=true;
+    int parked_branch=0,branch=0,queries=0;
+    bool bad_second=false,yield_now=false,first_observed=false,cancel=false;
+    auto fast_begin=SteadyClock::now();
+    std::vector<int> prompt_ids(base+tail_len);
+    auto check_prefill_cancel=[&](){return cancel;};
+    auto night_late_cut=[&](State&,const std::vector<int>&,int,int){++queries;return cut?base+cut:0;};
+    auto poll=[&]()->bool{
+"""
+    + cb
+    + r"""
+    };
+    int one=plan(tail_len-1,0,&tail_stats);
+    st.model.p=base+one; assert(one==first);
+    st.night_short_waiting=arrival==1;
+    bool stop=poll();
+    assert(queries==1 && !bad_second);
+    if(!second || arrival==1 || cut<6656){
+        assert(!parked_branch && !tail_stats.night_second_rows);
+        assert(yield_now==(arrival==1));
+        assert(stop==(cut>0 || arrival==1)); return;
+    }
+    assert(!stop && !yield_now && parked_branch==base+cut && !branch);
+    int two=plan(tail_len-1-one,one,&tail_stats);
+    assert(two+one==6144);
+    st.model.p+=two; st.night_short_waiting=arrival==2;
+    cancel=arrival==3;
+    if(arrival==4) ++st.model.p;
+    assert(poll() && queries==1);
+    assert(bad_second==(arrival==4));
+    if(cancel || bad_second){assert(!branch && !yield_now);return;}
+    assert(branch==base+cut && !parked_branch && yield_now==(arrival==2));
+    assert(plan(8192,6144,&tail_stats)==6144);
+}
+int main(){
+    int cases=0;
+    for(int first:{1536,1792,2048,2304,2560,3072})
+    for(int base:{0,333,4096}) for(int arrival=0;arrival<5;++arrival)
+    for(int cut:{0,6000,6144,6655,6656,8217}) for(bool enabled:{false,true}){
+        test(first,base,arrival,cut,enabled);++cases;
+    }
+    assert(!night_second_span(3072,7168,7000));
+    assert(!night_second_span(2048,8286,8286));
+    std::printf("PASS %d actual callback/shape combinations, off, first/late/no short, cancellation, bad boundary, near branch, nonzero base, one search and one extra span\n",cases);
+}
+"""
+)
