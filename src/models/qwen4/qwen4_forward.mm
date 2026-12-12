@@ -1373,6 +1373,13 @@ const float* Qwen4Model::forward(const int* tokens, int n_tokens, int* out_argma
         I.dump.call_done = static_cast<uint32_t>(done);
     }
     if (I.prefill_cancelled) {
+        // A long prefill may have skipped the DFlash history before keep_from.
+        // If it stops partway through the last window, never expose those stale
+        // rows to an earlier branch. The target model still owns its full KV.
+        const char* late = std::getenv("MM_NIGHT_LATE");
+        if (I.df.on && late && late[0] == '1' && !late[1] && I.df.prefill_keep_from > old_pos) {
+            I.df.ring_valid_from = std::max(I.df.ring_valid_from, std::min(I.pos, I.df.prefill_keep_from));
+        }
         if (I.df.on && I.df.kv_len < I.pos) {
             I.df.kv_len = I.pos;
             I.df.ring_valid_from = I.pos;
