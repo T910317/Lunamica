@@ -1,9 +1,8 @@
-# mometal
+# Lunamica · Metal dispatch experiment
 
-[![CI](https://github.com/tinjakr/mometal/actions/workflows/ci.yml/badge.svg)](https://github.com/tinjakr/mometal/actions/workflows/ci.yml)
-![Platform](https://img.shields.io/badge/macOS-15%2B%20Apple%20Silicon%20(M1%E2%80%93M5)-black)
-![Language](https://img.shields.io/badge/C%2B%2B20%20%2F%20Metal%20%2F%20ANE-blue)
-![License](https://img.shields.io/badge/license-MIT-green)
+This branch preserves the historical v6 experiment. It did not clear the 5% improvement threshold. It is separate from the default runtime. See the [main branch](https://github.com/T910317/Lunamica) for the active implementation and [licensing notes](NOTICE.md) for the scope of the two licenses.
+
+## Upstream usage notes
 
 A zero-dependency C++20, Objective-C++, Metal, and Apple Neural Engine (ANE) inference engine for Apple Silicon.
 
