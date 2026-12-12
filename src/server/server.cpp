@@ -171,6 +171,14 @@ bool night_recent_batch(int previous, int current, int64_t age_ms) {
            age_ms >= 0 && age_ms < 10000;
 }
 
+// Require an actual large, shared branch after the second checkpoint. The
+// remaining span must still qualify for a triple in the original forward.
+int night_second_span(int first, int end, int cut) {
+    if (first < 1536 || first > 3072 || first % 256 != 0 ||
+        end - first <= 4096 || cut < 6144 + 512 || cut >= end) return 0;
+    return 6144 - first;
+}
+
 int night_late_cut(ServerState& st, const std::vector<int>& ids, int position, int window = 6144) {
     const int end = int(ids.size()) - 1;
     if (position <= 0 || end - position < 256 || end - position > window ||
@@ -1654,6 +1662,9 @@ bool GenerationRequest::run_locked() {
                                 std::chrono::duration_cast<std::chrono::milliseconds>(fast_begin - st.night_batch_at).count());
                             if (waiting || recent)
                                 tail_stats.night_first_rows = night_first_size(std::getenv("MM_NIGHT_FAST_ROWS"));
+                            const bool second = fast && night_enabled("MM_NIGHT_SECOND");
+                            int parked_branch = 0;
+                            bool bad_second = false;
                             bool first_observed = false;
                             bool yield_now = false;
                             if (use_late || can_yield) {
@@ -1668,7 +1679,17 @@ bool GenerationRequest::run_locked() {
                                     const bool first_fast = tail_stats.night_used_rows > 0 &&
                                         pos - cur_pos == tail_stats.night_used_rows;
                                     const int window = first_fast && tail_len - 1 <= 9216 ? 9216 : 6144;
-                                    if (use_late) branch = night_late_cut(st, prompt_ids, pos, window);
+                                    const bool second_check = parked_branch != 0;
+                                    if (second_check) {
+                                        if (pos - cur_pos != 6144 || pos >= parked_branch) {
+                                            bad_second = true;
+                                            return true;
+                                        }
+                                        branch = parked_branch;
+                                        parked_branch = 0;
+                                    } else if (use_late) {
+                                        branch = night_late_cut(st, prompt_ids, pos, window);
+                                    }
                                     yield_now = (!branch || both) && can_yield && pos > cur_pos &&
                                         int(prompt_ids.size()) - 1 - pos >= 512 &&
                                         st.night_short_waiting.load(std::memory_order_relaxed) > 0;
@@ -1686,6 +1707,26 @@ bool GenerationRequest::run_locked() {
                                                 pos - cur_pos, pos, int(yield_now), branch, ms);
                                         }
                                     }
+                                    if (second && first_fast && !yield_now && branch > pos) {
+                                        tail_stats.night_second_rows = night_second_span(
+                                            pos - cur_pos, tail_len - 1, branch - cur_pos);
+                                        if (tail_stats.night_second_rows > 0) {
+                                            // Hold only an integer. A genuine cancellation before
+                                            // the second check cannot enter finish_branch.
+                                            parked_branch = branch;
+                                            branch = 0;
+                                            return false;
+                                        }
+                                    }
+                                    if (second_check && night_enabled("MM_NIGHT_TRACE")) {
+                                        const double ms = std::chrono::duration<double, std::milli>(
+                                            SteadyClock::now() - fast_begin).count();
+                                        std::fprintf(stderr, "[night-second] {\"prompt\":%zu,\"base\":%d,"
+                                            "\"first\":%d,\"span\":%d,\"checkpoint\":%d,\"branch\":%d,"
+                                            "\"yield\":%d,\"ms\":%.3f}\n",
+                                            prompt_ids.size(), cur_pos, tail_stats.night_used_rows,
+                                            pos - cur_pos - tail_stats.night_used_rows, pos, branch, int(yield_now), ms);
+                                    }
                                     return branch != 0 || yield_now;
                                 });
                             }
@@ -1700,6 +1741,8 @@ bool GenerationRequest::run_locked() {
                             );
                             pf_stats.gpu_ms += tail_stats.gpu_ms;
                             if (use_late || can_yield) st.model.set_prefill_cancel_check(check_prefill_cancel);
+                            if (bad_second || (parked_branch && !st.model.was_prefill_cancelled()))
+                                throw std::runtime_error("night: missing second checkpoint");
                             auto finish_branch = [&](int checkpoint, int resume) {
                                 const int end = int(prompt_ids.size()) - 1;
                                 if (checkpoint <= cur_pos || checkpoint >= branch || branch >= end ||

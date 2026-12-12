@@ -1350,6 +1350,14 @@ const float* Qwen4Model::forward(const int* tokens, int n_tokens, int* out_argma
                     triple = first;
                     stats->night_used_rows = first;
                 }
+            } else if (done > 0 && stats && done == stats->night_used_rows &&
+                       stats->night_second_rows > 0 && R == 256 && max_c == 2048 &&
+                       I.prefill_cancel_fn) {
+                // One additional native boundary only. Continue the same forward:
+                // no intermediate KV publication, new forward or callback swap.
+                const int second = stats->night_second_rows;
+                if (second == 6144 - done && second % R == 0 && second < triple)
+                    triple = second;
             }
             const int total_sub = (triple + R - 1) / R;
             const int s0 = std::min(max_sub, (total_sub + 2) / 3);
