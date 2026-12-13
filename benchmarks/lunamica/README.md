@@ -110,3 +110,26 @@ using `--confirm-isolated --engine-log PATH`. A cache miss with correct
 replay still fails the exact restoration check. Markdown around the
 digits fails the formatting check. Inspect all checks in the JSON report.
 The program exits nonzero if any check fails.
+
+### HT06 paired long prefill
+
+Run `python3 -B benchmarks/lunamica/prefill_limit.py` to check the reduced
+synthetic traces offline. Run `python3 -B -m unittest discover -s benchmarks/lunamica`
+for the counterexamples. Neither command starts a server. Reconstruct the
+payloads with `prefill_limit.workload()`. The fixture contains synthetic
+text and tool arguments only. It never executes a tool.
+
+For a matched live pair use two successive, isolated starts of the same HT05
+interactive configuration with the HT06 binary. Keep the original mixed
+weights, adapter, KV8 and 196608 limit. Set `LUNAMICA_Q8_PREFILL=0` then
+`1`, leaving profiling off. Send the first request at time zero and the
+nine guests at offsets in `ARRIVALS` using separate connections. Wait for
+all ten completions before testing overflow and recovery in order. Record
+elapsed seconds on a shared monotonic clock. Measure the first content
+or tool delta separately from headers and SSE comments. A nonstreaming
+request only has a completion time. Keep the exact untrimmed reply and
+the original tool argument string. Each body hash uses SHA-256 over
+`json.dumps(payload, sort_keys=True).encode()`. The checker rejects missing
+requests, arrivals outside 150 ms of schedule and late starts after the
+host completes. It withholds effective input rate for cache hits or failed
+answers. That rate includes the pauses spent serving guests.
