@@ -14,6 +14,21 @@ int main() {
         }
         ++checks;
     };
+    for (int mode : {0, 1, 2, 3, 255})
+    for (uint64_t n : {0ull, 1ull, 42ull, 512ull, 513ull, ~0ull})
+    for (int k : {INT32_MIN, -1, 0, 1, 64, 65, 288, 384, 385, 1500, 1501, INT32_MAX}) {
+        const bool want = n && n <= 512 && ((mode == 1 && k > 64 && k <= 1500) ||
+                                            (mode == 2 && k > 0 && k <= 384));
+        check(luna_interactive_v1(mode, n, k) == want);
+        check(mi::server_detail::interactive_cpp(mode, n, k) == want);
+    }
+    for (int mode : {0, 1, 2, 255})
+    for (int n : {INT32_MIN, -1, 0, 1, 111, 112, 113, INT32_MAX})
+    for (int64_t elapsed : {-1LL, 0LL, 1999999LL, 2000000LL, 9999999999LL}) {
+        const bool want = mode == 1 && n > 0 && (elapsed >= 2000000 || n >= 112);
+        check(luna_park_v1(mode, n, elapsed) == want);
+        check(mi::server_detail::park_cpp(mode, n, elapsed) == want);
+    }
     for (int used : {INT32_MIN, -1, 0, 1, 6, 7, 8, 9, INT32_MAX})
     for (int64_t elapsed : {-1LL, 0LL, 1LL, 2499999LL, 2500000LL, 2500001LL, 9999999999LL}) {
         const bool want = used >= 0 && used < 8 && elapsed >= 0 && elapsed < 2500000;

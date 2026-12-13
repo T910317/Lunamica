@@ -156,6 +156,7 @@ struct AsyncSseWriter {
     std::deque<std::string> queue;
     size_t queued_bytes = 0;
     bool closing = false;
+    bool parked = false;
     std::atomic<bool> broken{false};
     std::thread worker;
 
@@ -167,9 +168,21 @@ struct AsyncSseWriter {
                 std::string chunk;
                 {
                     std::unique_lock<std::mutex> lk(mtx);
-                    cv.wait(lk, [&]() {
+                    const auto ready = [&]() {
                         return !queue.empty() || closing || broken.load(std::memory_order_relaxed);
-                    });
+                    };
+                    cv.wait(lk, [&] { return parked || ready(); });
+                    if (parked && !ready() && !cv.wait_for(lk, std::chrono::seconds(1),
+                                                         [&] { return !parked || ready(); })) {
+                        // Heartbeats contain no parser output. Only the writer touches the socket.
+                        lk.unlock();
+                        constexpr std::string_view ping = ": keep-alive\n\n";
+                        if (!send_all_timeout(fd, ping.data(), ping.size(), 5000)) {
+                            broken.store(true, std::memory_order_release);
+                            break;
+                        }
+                        continue;
+                    }
                     if (broken.load(std::memory_order_relaxed)) break;
                     if (queue.empty()) {
                         if (closing) break;
@@ -189,6 +202,14 @@ struct AsyncSseWriter {
                 }
             }
         });
+    }
+
+    void set_parked(bool value) {
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            parked = value;
+        }
+        cv.notify_one();
     }
 
     bool enqueue(std::string data) {

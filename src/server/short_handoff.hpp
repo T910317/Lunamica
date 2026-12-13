@@ -8,6 +8,32 @@
 
 namespace mi::server_detail {
 
+inline bool interactive_cpp(uint8_t mode, uint64_t prompt, int64_t limit) {
+    if (prompt == 0 || prompt > 512) return false;
+    if (mode == 1) return limit >= 65 && limit <= 1500;
+    return mode == 2 && limit >= 1 && limit <= 384;
+}
+
+inline bool interactive_candidate(uint8_t mode, uint64_t prompt, int64_t limit) {
+#ifdef LUNAMICA_RUST
+    return luna_interactive_v1(mode, prompt, limit);
+#else
+    return interactive_cpp(mode, prompt, limit);
+#endif
+}
+
+inline bool park_cpp(uint8_t guest, int generated, int64_t elapsed_us) {
+    return guest == 1 && generated > 0 && (generated >= 112 || elapsed_us >= 2000000);
+}
+
+inline bool park_guest(bool guest, int generated, int64_t elapsed_us) {
+#ifdef LUNAMICA_RUST
+    return luna_park_v1(guest, generated, elapsed_us);
+#else
+    return park_cpp(guest, generated, elapsed_us);
+#endif
+}
+
 inline int short3_budget_cpp(int waiting) {
     return std::clamp(waiting, 0, 3);
 }

@@ -75,11 +75,13 @@ struct ServerState {
     std::string model_id;
     PrefixCacheManager disk_cache;
     std::mutex infer_mtx;
-    // Only the count is read before taking infer_mtx. All other fields
+    // Only the counts are read before taking infer_mtx. All other fields
     // belong to the model lock, including the condition variable predicate.
     std::atomic<int> night_short_waiting{0};
+    std::atomic<int> night_priority_waiting{0};
     std::condition_variable night_cv;
     bool night_invite = false;
+    bool night_interactive = false;
     bool night_done = false;
     // A successful shared branch is a short-lived scheduling hint, not a cache key.
     // Protected by infer_mtx. No prompt data or request references retained.

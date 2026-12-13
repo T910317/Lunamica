@@ -63,11 +63,16 @@ bool night_enabled(const char* key) {
 struct NightShortWait {
     ServerState& st;
     bool pending;
-    NightShortWait(ServerState& s, bool candidate) : st(s), pending(candidate) {
-        if (pending) st.night_short_waiting.fetch_add(1, std::memory_order_relaxed);
+    const bool interactive;
+    NightShortWait(ServerState& s, bool candidate, bool extra)
+        : st(s), pending(candidate || extra), interactive(!candidate && extra) {
+        if (candidate) st.night_priority_waiting.fetch_add(1, std::memory_order_relaxed);
+        if (pending) st.night_short_waiting.fetch_add(1, std::memory_order_release);
     }
     void retire() {
-        if (pending) st.night_short_waiting.fetch_sub(1, std::memory_order_relaxed);
+        if (!pending) return;
+        st.night_short_waiting.fetch_sub(1, std::memory_order_relaxed);
+        if (!interactive) st.night_priority_waiting.fetch_sub(1, std::memory_order_relaxed);
         pending = false;
     }
     ~NightShortWait() { retire(); }
@@ -76,12 +81,29 @@ struct NightShortWait {
 struct NightTurn {
     ServerState& st;
     bool guest = false;
+    bool interactive = false;
+    SteadyClock::time_point started{};
     NightTurn(ServerState& s, std::unique_lock<std::mutex>& lk, NightShortWait& ticket) : st(s) {
         if (st.night_invite) {
-            st.night_cv.wait(lk, [&] { return !st.night_invite || (ticket.pending && !st.night_done); });
+            st.night_cv.wait(lk, [&] {
+                return !st.night_invite ||
+                    (ticket.pending && !st.night_done && ticket.interactive == st.night_interactive);
+            });
             guest = st.night_invite;
+            interactive = guest && ticket.interactive;
+            if (interactive) started = SteadyClock::now();
         }
         ticket.retire();
+    }
+    // Retire this permit once. Wake the prefill owner, then compete for the
+    // ordinary lock, never for a second invitation. No waiter owns a KV pointer.
+    void park(std::unique_lock<std::mutex>& lk) {
+        if (!interactive || !guest || !st.night_invite || !st.night_interactive || st.night_done)
+            throw std::logic_error("interactive: invalid handoff");
+        guest = interactive = false;
+        st.night_done = true;
+        st.night_cv.notify_all();
+        st.night_cv.wait(lk, [&] { return !st.night_invite; });
     }
     ~NightTurn() {
         if (guest) {
@@ -92,16 +114,17 @@ struct NightTurn {
 };
 
 bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk) {
-    if (st.night_invite || !st.night_short_waiting.load(std::memory_order_relaxed)) return false;
+    if (st.night_invite || !st.night_short_waiting.load(std::memory_order_acquire)) return false;
     st.urgent_requests.fetch_add(1, std::memory_order_acq_rel); // suppress prewarm/idle work
     struct Close {
         ServerState& st;
         ~Close() {
-            st.night_invite = st.night_done = false;
+            st.night_invite = st.night_done = st.night_interactive = false;
             st.urgent_requests.fetch_sub(1, std::memory_order_acq_rel);
             st.night_cv.notify_all();
         }
     } close{st};
+    st.night_interactive = st.night_priority_waiting.load(std::memory_order_relaxed) == 0;
     st.night_invite = true;
     // A lost waiter cannot strand the owner. A running guest still holds
     // infer_mtx, so even a timeout cannot resume the model concurrently.
@@ -1391,15 +1414,24 @@ bool GenerationRequest::run_locked() {
     const bool night_late = night_text && night_enabled("MM_NIGHT_LATE");
     const bool night_yield = night_text && tools_json.empty() && night_enabled("MM_NIGHT_YIELD");
 #ifdef LUNAMICA_RUST
-    NightShortWait short_ticket(st, luna_short_v1(night_yield, pre_prompt_ids.size(), max_tokens));
+    const bool priority = luna_short_v1(night_yield, pre_prompt_ids.size(), max_tokens);
 #else
-    NightShortWait short_ticket(st, night_yield && pre_prompt_ids.size() <= 512 &&
-                                     max_tokens > 0 && max_tokens <= 64);
+    const bool priority = night_yield && pre_prompt_ids.size() <= 512 && max_tokens > 0 && max_tokens <= 64;
 #endif
+    const bool resumable = !priority && night_text && night_enabled("LUNAMICA_INTERACTIVE") &&
+        night_enabled("MM_NIGHT_YIELD") && night_enabled("LUNAMICA_REPEAT_YIELD") &&
+        night_enabled("LUNAMICA_LATE_SHORT8") && api_mode == ApiMode::OPENAI_CHAT &&
+        !thinking_enabled && st.model.info().arch == "qwen4" && !st.model.has_mtp() &&
+        !st.disk_cache.enabled() && (tools_json.empty() || q4_tools.required) &&
+        interactive_candidate(tools_json.empty() ? 1 : 2, pre_prompt_ids.size(), max_tokens);
+    NightShortWait short_ticket(st, priority, resumable);
     PrefixWaiter waiter(st, pre_prompt_ids, night_shared || night_late);
     // infer_mtx serializes all model, vision and state access across connections.
     std::unique_lock<std::mutex> infer_lk(st.infer_mtx);
     NightTurn turn(st, infer_lk, short_ticket);
+    if (turn.interactive && night_enabled("MM_NIGHT_TRACE"))
+        std::fprintf(stderr, "[interactive] start prompt=%zu limit=%d tools=%zu\n",
+                     pre_prompt_ids.size(), max_tokens, tools_json.size());
     waiter.leave(); // pre_prompt_ids is about to be moved
     urgent_guard.release();
     struct ReqEndGuard {
@@ -2661,6 +2693,76 @@ bool GenerationRequest::run_locked() {
                             if (is_client_disconnected(fd, detect_fin) || (stream && !sse_writer.ok())) {
                                 conn_ok = false;
                                 break;
+                            }
+                            if (turn.interactive && park_guest(true, gen_count,
+                                    std::chrono::duration_cast<std::chrono::microseconds>(
+                                        SteadyClock::now() - turn.started).count())) {
+                                // Non-speculative decode is exactly one sampled token ahead of KV.
+                                // Leave next_tok, the sampler, UTF-8/tool parser, and writer on this
+                                // request's stack. Never replay a byte or resample a committed token.
+                                const auto expected = st.state_tokens;
+                                if (expected.size() != prompt_ids.size() + size_t(gen_count - 1) ||
+                                    !std::equal(prompt_ids.begin(), prompt_ids.end(), expected.begin()) ||
+                                    !st.state_image_hashes.empty() || int(expected.size()) != st.model.position())
+                                    throw std::runtime_error("interactive: inconsistent decode boundary");
+                                st.model.set_prefill_cancel_check({});
+                                st.model.set_max_spec_tokens(0);
+                                const bool saved = st.model.save_ram_snapshot(expected, {}, 1);
+                                st.cached_position.store(st.model.position(), std::memory_order_relaxed);
+                                if (night_enabled("MM_NIGHT_TRACE"))
+                                    std::fprintf(stderr, "[interactive] park gen=%d pos=%zu saved=%d\n",
+                                                 gen_count, expected.size(), int(saved));
+                                model_dirty = false;
+                                {
+                                    UrgentWaitGuard resume_guard(st.urgent_requests);
+                                    if (stream) sse_writer.set_parked(true);
+                                    turn.park(infer_lk);
+                                    if (stream) sse_writer.set_parked(false);
+                                }
+                                // The host or another request may now own the live prefix. Do not
+                                // flush the guest's buffers or save the host's KV as guest state.
+                                if (is_client_disconnected(fd, detect_fin) || (stream && !sse_writer.ok()))
+                                    return false;
+                                if (g_shutdown_requested.load(std::memory_order_relaxed)) {
+                                    has_deferred_error = true;
+                                    deferred_err_status = 503;
+                                    deferred_err_status_text = "Service Unavailable";
+                                    deferred_err_anth_type = "overloaded_error";
+                                    deferred_err_msg = "Server shutting down";
+                                    return true;
+                                }
+                                model_dirty = true;
+                                const auto p = restore_prefix_state(st, expected, {}, true, model_dirty);
+                                if (p.start_idx < 0 || size_t(p.start_idx) > expected.size() ||
+                                    st.model.position() != p.start_idx || !st.state_image_hashes.empty() ||
+                                    st.state_tokens.size() != size_t(p.start_idx) ||
+                                    !std::equal(st.state_tokens.begin(), st.state_tokens.end(), expected.begin()))
+                                    throw std::runtime_error("interactive: restore mismatch");
+                                // RAM capture is best-effort. Rebuild a missing prompt in bulk,
+                                // then feed only the missing committed decode IDs one at a time.
+                                size_t i = size_t(p.start_idx);
+                                if (i < prompt_ids.size()) {
+                                    st.model.forward(expected.data() + i, int(prompt_ids.size() - i));
+                                    i = prompt_ids.size();
+                                }
+                                for (; i < expected.size(); ++i) {
+                                    if (check_prefill_cancel()) break;
+                                    st.model.forward(expected.data() + i, 1);
+                                }
+                                if (st.model.position() != int(i))
+                                    throw std::runtime_error("interactive: replay mismatch");
+                                st.state_tokens.assign(expected.begin(), expected.begin() + i);
+                                st.cached_position.store(st.model.position(), std::memory_order_relaxed);
+                                if (i != expected.size()) {
+                                    model_dirty = false;
+                                    if (!conn_ok) return false;
+                                    aborted_by_shutdown = true;
+                                    break;
+                                }
+                                if (night_enabled("MM_NIGHT_TRACE"))
+                                    std::fprintf(stderr, "[interactive] resume gen=%d pos=%zu restored=%d via=%s\n",
+                                                 gen_count, expected.size(), p.start_idx, p.src);
+                                continue;
                             }
                             // A forced tool turn can hold complete SSE frames after the
                             // parser has drained. Probe with a comment, never those frames.

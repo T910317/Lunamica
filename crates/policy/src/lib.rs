@@ -6,6 +6,27 @@ pub extern "C" fn luna_short_v1(eligible: u8, prompt: u64, limit: i64) -> u8 {
     u8::from(eligible == 1 && prompt <= 512 && (1..=64).contains(&limit))
 }
 
+/// A separate, resumable class. Mode 1 is text, mode 2 a tool request.
+/// Neither can take a permit reserved for an existing short request.
+#[no_mangle]
+pub extern "C" fn luna_interactive_v1(mode: u8, prompt: u64, limit: i64) -> u8 {
+    u8::from(
+        (1..=512).contains(&prompt)
+            && match mode {
+                1 => (65..=1500).contains(&limit),
+                2 => (1..=384).contains(&limit),
+                _ => false,
+            },
+    )
+}
+
+/// Stop borrowing the model at the next committed token boundary. This
+/// does not change the generation limit or the client's finish reason.
+#[no_mangle]
+pub extern "C" fn luna_park_v1(guest: u8, generated: i32, elapsed_us: i64) -> u8 {
+    u8::from(guest == 1 && generated > 0 && (generated >= 112 || elapsed_us >= 2_000_000))
+}
+
 /// Only called for the opt-in short3 experiment, once per saved prefix.
 #[no_mangle]
 pub extern "C" fn luna_short3_v1(waiting: i32) -> i32 {
@@ -111,6 +132,26 @@ pub extern "C" fn luna_bypass_v1(
 mod tests {
     use super::*;
     #[test]
+    fn interactive_boundaries() {
+        for (mode, prompt, limit, want) in [
+            (0, 40, 384, 0),
+            (1, 0, 384, 0),
+            (1, 42, 64, 0),
+            (1, 42, 65, 1),
+            (1, 512, 384, 1),
+            (1, 66, 1500, 1),
+            (1, 66, 1501, 0),
+            (2, 359, 288, 1),
+            (2, 512, 384, 1),
+            (2, 384, 385, 0),
+            (2, 513, 288, 0),
+            (2, 1, 0, 0),
+            (3, 256, 288, 0),
+        ] {
+            assert_eq!(luna_interactive_v1(mode, prompt, limit), want);
+        }
+    }
+    #[test]
     fn admission_limits() {
         for (e, n, k, want) in [
             (1, 512, 64, 1),
@@ -122,6 +163,19 @@ mod tests {
             (1, u64::MAX, 1, 0),
         ] {
             assert_eq!(luna_short_v1(e, n, k), want);
+        }
+    }
+    #[test]
+    fn park_only_inside_a_live_invitation() {
+        for (guest, tokens, elapsed, want) in [
+            (0, 1500, 9_000_000, 0),
+            (1, 111, 1_999_999, 0),
+            (1, 112, 1, 1),
+            (1, 1, 2_000_000, 1),
+            (1, 0, 2_000_000, 0),
+            (2, 112, 2_000_000, 0),
+        ] {
+            assert_eq!(luna_park_v1(guest, tokens, elapsed), want);
         }
     }
     #[test]

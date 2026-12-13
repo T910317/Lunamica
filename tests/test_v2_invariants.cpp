@@ -7,6 +7,7 @@
 
 #include "ane_policy.hpp"
 #include "api_schemas.hpp"
+#include "http_codec.hpp"
 #include "attn_params.hpp"
 #include "memory_governor.hpp"
 #include "mometal_abi.h"
@@ -1232,6 +1233,32 @@ void test_qwen4_chat_tools() {
           "none_does_not_inject_instructions_or_leave_previous_selection");
 }
 
+void test_paused_decode_stream() {
+    int fd[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fd)) {
+        check(false, "paused_stream_socketpair");
+        return;
+    }
+    mi::server_detail::AsyncSseWriter writer;
+    writer.start(fd[0]);
+    writer.set_parked(true);
+    pollfd read_end{fd[1], POLLIN, 0};
+    check(::poll(&read_end, 1, 3000) == 1, "paused_stream_heartbeat_arrives");
+    writer.set_parked(false);
+    check(writer.enqueue("data: [DONE]\n\n"), "paused_stream_resume");
+    writer.finish();
+    ::close(fd[0]);
+    std::string wire;
+    char chunk[128];
+    for (ssize_t count; (count = ::read(fd[1], chunk, sizeof(chunk))) > 0;)
+        wire.append(chunk, size_t(count));
+    ::close(fd[1]);
+    const std::string ping = ": keep-alive\n\n";
+    check(wire.starts_with(ping), "paused_stream_comment_only");
+    while (wire.starts_with(ping)) wire.erase(0, ping.size());
+    check(wire == "data: [DONE]\n\n", "paused_stream_single_done");
+}
+
 void test_wave8b_pure_cpp_http_keepalive_and_tool_choice() {
     // Minimal CPU-only mock Model to exercise pure-C++20 server.cpp Keep-Alive & tool_choice on CI without Metal.
     class StubModel final : public mi::Model {
@@ -1532,6 +1559,7 @@ int main() {
     test_32slab_mask_invariant();
     test_wave5a_state_radix_and_io();
     test_wave8a_pure_cpp_text_and_fsm();
+    test_paused_decode_stream();
     test_wave8b_pure_cpp_http_keepalive_and_tool_choice();
     test_lfm3_chat_template_and_fsm();
     std::printf("test_v2_invariants: %d passed, %d failed\n", g_pass, g_fail);
