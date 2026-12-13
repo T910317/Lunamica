@@ -34,7 +34,8 @@ class Adapter:
         self.model = model
         self.action = action
         self.stride = stride
-        self.prose = {room: tuple(words) for room, words in (prose or {}).items()}
+        self.prose = {room: tuple(words) for room, words in (prose or {}).items()
+                      if words is not None}
 
     def prepare(self, books, payload):
         request = self._prepare(books, payload)
@@ -56,8 +57,9 @@ class Adapter:
                                           *tail(source, stride=self.stride)])
         if history[-1]['content'] != self.action:
             terms = self.prose.get(payload['contentId'])
-            if terms is not None:
-                request['lunamica_prose'] = dict(latin_penalty=6, keep=list(terms))
+            if terms is not None and 'lunamica_prose' not in request:
+                key = 'schema_keep' if len(terms) > 64 else 'keep'
+                request['lunamica_prose'] = {'latin_penalty': 6, key: list(terms)}
             return Prepared(json.dumps(request))
 
         system = request['messages'][0]['content']

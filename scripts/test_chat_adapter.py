@@ -36,6 +36,23 @@ class TestAdapter(unittest.TestCase):
         self.assertNotIn('lunamica_prose',self.req('b','再見').view())
         self.assertEqual(self.a.post('純文字','/infer',v)['reply'],'純文字')
 
+    def test_large_room(self):
+        for n in (64, 65, 128):
+            terms = ['name' + str(i) for i in range(n)]
+            self.a.prose['a'] = tuple(terms)
+            mode = self.req(ask='讀取').view()['lunamica_prose']
+            key = 'keep' if n == 64 else 'schema_keep'
+            self.assertEqual(mode, {key:terms, 'latin_penalty':6})
+        self.assertNotIn('lunamica_prose', self.req('b','讀取').view())
+
+    def test_skipped_room_and_preserved_explicit_policy(self):
+        def configured(*args):
+            return dict(prepare(*args), lunamica_prose={'latin_penalty':0})
+        self.a._prepare = configured
+        self.assertEqual(self.req(ask='讀取').view()['lunamica_prose'], {'latin_penalty':0})
+        self.a = Adapter(prepare, None, None, model='lab', action='menu', prose={'a':None})
+        self.assertNotIn('lunamica_prose', self.req(ask='讀取').view())
+
     def test_request_scope(self):
         a=self.req()
         b=self.req('b',last='乙')

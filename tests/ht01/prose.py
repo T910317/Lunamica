@@ -57,6 +57,15 @@ def exercise(port, _):
     one("adjusted-greedy", "777", lunamica_prose=mode)
     one("zero", "AAA", lunamica_prose={"latin_penalty": 0})
     one("preserve", "AAA", lunamica_prose={**mode, "keep": ["A-17"]})
+    one("schema-final", "AAA", lunamica_prose={**mode, "schema_keep": ["K"]*127 + ["A"]})
+    one("schema-limit", "AAA", lunamica_prose={**mode, "schema_keep": ["A"*32]*128})
+    one("schema-no-exemption", "777", lunamica_prose={**mode, "schema_keep": ["K"]*128})
+    for i, bad in enumerate(({"schema_keep": ["A"]*129},
+                             {"schema_keep": ["A"*32]*127 + ["A"*33]},
+                             {"schema_keep": ["漢"*22]}, {"schema_keep": [""]},
+                             {"schema_keep": ["A"], "keep": ["B"]},
+                             {"schema_keep": True}, {"schema_keep": [True]})):
+        one("schema-invalid-" + str(i), None, lunamica_prose={**mode, **bad})
     one("stream", "777", stream=True, lunamica_prose=mode, temperature=0.6, top_k=1)
     one("after", "AAA")
     for i, bad in enumerate((None, 1, {}, {"latin_penalty": -1}, {"latin_penalty": 21},
