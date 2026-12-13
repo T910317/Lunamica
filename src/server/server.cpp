@@ -1888,8 +1888,16 @@ bool GenerationRequest::run_locked() {
                                     model_dirty = false;
                                     if (night_enabled("LUNAMICA_SHORT3")) {
                                         const int waiting = st.night_short_waiting.load(std::memory_order_relaxed);
-                                        const int served = short3_handoffs(waiting, prefill_aborted,
-                                            check_prefill_cancel, [&] { return night_handoff(st, infer_lk); });
+                                        const auto handoff = [&] { return night_handoff(st, infer_lk); };
+                                        const auto start = SteadyClock::now();
+                                        const bool extend = night_enabled("LUNAMICA_EXTRA_SHORT");
+                                        const int served = extend
+                                            ? bounded_handoffs(waiting, prefill_aborted, check_prefill_cancel,
+                                                handoff, [&] {
+                                                    return std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                        SteadyClock::now() - start).count();
+                                                })
+                                            : short3_handoffs(waiting, prefill_aborted, check_prefill_cancel, handoff);
                                         handed = served > 0;
                                         if (trace) std::fprintf(stderr,
                                             "[night-short3] waiting=%d served=%d\n", waiting, served);

@@ -12,6 +12,12 @@ pub extern "C" fn luna_short3_v1(waiting: i32) -> i32 {
     waiting.clamp(0, 3)
 }
 
+/// Extra starts only. The first three retain the original scheduling policy.
+#[no_mangle]
+pub extern "C" fn luna_extra_short_v1(waiting: i32, served: i32, elapsed_ms: i64) -> u8 {
+    u8::from((3..7).contains(&served) && served < waiting && (0..1500).contains(&elapsed_ms))
+}
+
 /// The caller checks whether yielding is possible and parses the configured row count.
 #[no_mangle]
 pub extern "C" fn luna_first_v1(
@@ -92,6 +98,23 @@ mod tests {
             (1, u64::MAX, 1, 0),
         ] {
             assert_eq!(luna_short_v1(e, n, k), want);
+        }
+    }
+    #[test]
+    fn extra_short_boundaries() {
+        for (n, served, ms, want) in [
+            (7, 3, 0, 1),
+            (4, 3, 1499, 1),
+            (8, 6, 1499, 1),
+            (7, 7, 10, 0),
+            (9, 7, 0, 0),
+            (7, 3, 1500, 0),
+            (7, 2, 0, 0),
+            (3, 3, 0, 0),
+            (7, 3, -1, 0),
+            (i32::MIN, i32::MAX, i64::MAX, 0),
+        ] {
+            assert_eq!(luna_extra_short_v1(n, served, ms), want);
         }
     }
     #[test]

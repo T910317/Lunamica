@@ -40,6 +40,30 @@ int main() {
         }
     }
 
+    for (int n : {INT32_MIN, -1, 0, 1, 3, 4, 7, 8, INT32_MAX})
+    for (int served : {-1, 0, 2, 3, 4, 5, 6, 7, INT32_MAX})
+    for (int ms : {-1, 0, 1499, 1500, INT32_MAX}) {
+        const bool want = served >= 3 && served < 7 && n > served && ms >= 0 && ms < 1500;
+        check(luna_extra_short_v1(n, served, ms) == want);
+        check(mi::server_detail::extra_short_cpp(n, served, ms) == want);
+    }
+    for (int n : {-1, 0, 2, 3, 4, 7, 9})
+    for (int slow : {0, 180, 400, 512})
+    for (int cancel : {0, 2, 3, 4, 7})
+    for (int fail : {0, 2, 3, 5, 7}) {
+        int calls = 0, now = 0, queue = n;
+        bool aborted = false;
+        int count = mi::server_detail::bounded_handoffs(queue, aborted,
+            [&] { return calls == cancel; },
+            [&] { queue = 100; now += slow; return calls++ != fail; },
+            [&] { return now; });
+        int budget = std::clamp(n, 0, 7);
+        if (slow == 400) budget = std::min(budget, 4);
+        if (slow == 512) budget = std::min(budget, 3);
+        check(count == std::min({budget, cancel, fail}));
+        check(aborted == (cancel < budget && cancel <= fail));
+        check(calls == count + (fail < budget && fail < cancel));
+    }
     for (int prev : {0, 512, 8192})
     for (int size : {512, 7679, 7680, 8192, 8704, 8705})
     for (int age : {-1, 0, 9999, 10000})
