@@ -5,12 +5,15 @@
 
 #include "qwen4_parts.hpp"
 #include "ht_hc_bf16.hpp"
+#include "ht_hc_tile.hpp"
 #include "mometal_fc.h"
 #include "compute_pass.hpp"
 #include "metal_bind.hpp"
 #include "metal_ctx.hpp"
 
 #include <algorithm>
+#include <cstring>
+#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <stdexcept>
@@ -171,6 +174,11 @@ struct HyperConn::Impl {
 
     std::once_flag bf16_init;
     id<MTLComputePipelineState> bf16_down = nil, bf16_up = nil;
+    id<MTLComputePipelineState> tile_down = nil, tile_up = nil;
+    bool reported_tile = false;
+#ifdef HT_HC_STANDALONE
+    bool dispatched_tile = false;
+#endif
 
     void dispatch(id<MTLComputeCommandEncoder> enc, int role, bool aligned, uint32_t M) const {
         const HcGrid g = hc_grid(role, shape, tune, M);
@@ -202,11 +210,23 @@ struct HyperConn::Impl {
                   id<MTLBuffer> inj, uint32_t M, id<MTLBuffer> y_inj) {
         // Avoid compiling the BF16 kernels when only Q4 weights are used.
         std::call_once(bf16_init, [&] {
-            const char* tag = "ht_hc_bf16";
-            id lib = mi::MetalContext::compile_source_cached(dev, tag, ht_hc_bf16_source);
+            const char* enabled = std::getenv("LUNAMICA_HC_TILE");
+            const bool tile = enabled && !std::strcmp(enabled,"1") &&
+                d.HC == 4 && d.D == 2048 && d.R == 256;
+            const char* tag = tile ? "ht_hc_tile" : "ht_hc_bf16";
+            std::string source = ht_hc_bf16_source;
+            if (tile) source += ht_hc_tile_source;
+            id lib = mi::MetalContext::compile_source_cached(dev, tag, source);
             const auto hints = mi::PipelineHints::immutable_buffers(1u, true);
             bf16_down = mi::MetalContext::pipeline_cached(dev, tag, lib, "ht_hc_down", hints);
             bf16_up = mi::MetalContext::pipeline_cached(dev, tag, lib, "ht_hc_up", hints);
+            if (tile) {
+                tile_down = mi::MetalContext::pipeline_cached(dev, tag, lib, "ht_hc_tile_down", hints);
+                tile_up = mi::MetalContext::pipeline_cached(dev, tag, lib, "ht_hc_tile_up", hints);
+                for (auto p : {tile_down, tile_up})
+                    if (p.threadExecutionWidth != 32 || p.maxTotalThreadsPerThreadgroup < 128)
+                        throw std::runtime_error("HyperConn tile requires 4 SIMD groups of 32 threads");
+            }
             for (auto p : {bf16_down, bf16_up}) {
                 if (p.threadExecutionWidth != 32 || p.maxTotalThreadsPerThreadgroup < 256)
                     throw std::runtime_error("HyperConn BF16 requires 8 SIMD groups of 32 threads");
@@ -221,6 +241,29 @@ struct HyperConn::Impl {
         pass.barrier();
 
         const uint32_t dims[] = {d.D, d.HC, d.R, M};
+#ifdef HT_HC_STANDALONE
+        dispatched_tile = false;
+#endif
+        if (M >= 32 && tile_down && tile_up) {
+            if (!reported_tile) {
+                std::fprintf(stderr, "[qwen4] BF16 HC tile M=%u D=%u HC=%u R=%u\n", M, d.D, d.HC, d.R);
+                reported_tile = true;
+            }
+            const auto threads = MTLSizeMake(128,1,1);
+            pass.set_pipeline(tile_down);
+            pass.bind_buffers({w.down.w, n, a, inj});
+            pass.set_bytes(dims,4);
+            pass.set_bytes(w.down.out,5);
+            pass.dispatch(MTLSizeMake((w.down.out+31)/32,(M+31)/32,1),threads);
+            pass.barrier();
+            pass.set_pipeline(tile_up);
+            pass.bind_buffers({w.up.w, a, n, x});
+            pass.dispatch(MTLSizeMake(d.D/32,(M+31)/32,1),threads);
+#ifdef HT_HC_STANDALONE
+            dispatched_tile = true;
+#endif
+            return;
+        }
         const uint32_t groups = (M + 3u) / 4u;
         const MTLSize threads = MTLSizeMake(256, 1, 1);
         pass.set_pipeline(bf16_down);
@@ -322,6 +365,8 @@ HyperConn::HyperConn() : impl_(std::make_unique<Impl>()) {}
 HyperConn::~HyperConn() = default;
 
 void HyperConn::init(id<MTLDevice> dev, const Dims& d) {
+    // Reset the lazy BF16 pipelines and their once_flag on reinitialization.
+    if (impl_->dev != nil) impl_ = std::make_unique<Impl>();
     Impl& I = *impl_;
     I.d = d;
     I.dev = dev;
@@ -422,6 +467,10 @@ void HyperConn::encode_tile(id<MTLComputeCommandEncoder> enc, id e, id h, uint32
     [enc setBytes:&M length:sizeof(uint32_t) atIndex:2];
     I.dispatch(enc, HC_TILE, false, M);
 }
+
+#ifdef HT_HC_STANDALONE
+bool HyperConn::using_ht_tile() const { return impl_->dispatched_tile; }
+#endif
 
 void HyperConn::encode_mix(id<MTLComputeCommandEncoder> enc, const HcWeights& w, id h, id x, id inject, uint32_t M) {
     impl_->mix(enc, w, (id<MTLBuffer>)h, (id<MTLBuffer>)x, (id<MTLBuffer>)inject, M, true);

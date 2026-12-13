@@ -88,6 +88,9 @@ class HyperConn {
 public:
     HyperConn();
     ~HyperConn();
+#ifdef HT_HC_STANDALONE
+    bool using_ht_tile() const;
+#endif
     void init(id<MTLDevice> dev, const Dims& d);
     // h[m, s, :] = e[m, :] for every stream s (the embedding tiled HC times); e float32 [M, D].
     void encode_tile(id<MTLComputeCommandEncoder> enc, id e, id h, uint32_t M);

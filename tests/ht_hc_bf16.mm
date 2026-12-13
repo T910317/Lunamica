@@ -69,7 +69,9 @@ q4m::HcWeights weights(id<MTLDevice> dev, std::mt19937& rnd, bool combine) {
 }
 
 double bf(const mi::TensorView& t, size_t i) {
-    return std::bit_cast<float>(uint32_t(reinterpret_cast<const uint16_t*>(t.host_ptr)[i]) << 16);
+    uint16_t bits;
+    std::memcpy(&bits,static_cast<const uint8_t*>(t.host_ptr)+2*i,sizeof(bits));
+    return std::bit_cast<float>(uint32_t(bits) << 16);
 }
 
 void check(double actual, double expected, double tolerance, const char* what, uint32_t i) {
@@ -188,7 +190,7 @@ int main() {
             auto final = weights(dev, rnd, false);
             q4m::HyperConn hc;
             q4m::Dims dims;
-            dims.max_rows = 17;
+            dims.max_rows = 65;
             hc.init(dev, dims);
             auto mixed = w;
             mixed.up.w.dtype = mi::DType::U32;
@@ -197,7 +199,7 @@ int main() {
                 throw std::runtime_error("mixed BF16 and Q4 HC was accepted");
             } catch (const std::invalid_argument&) {}
             hc.encode_mix(nil, w, nil, nil, nil, 0);
-            for (uint32_t rows : {1u, 3u, 8u, 9u, 17u})
+            for (uint32_t rows : {1u, 3u, 8u, 9u, 17u, 32u, 33u, 65u})
                 run(hc, queue, w, final, rows, rows % 3 == 0 ? MTLDispatchTypeSerial : MTLDispatchTypeConcurrent);
             q4_smoke(hc, queue, rnd);
         } catch (const std::exception& e) {
