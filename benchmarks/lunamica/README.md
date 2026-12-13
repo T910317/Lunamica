@@ -84,3 +84,29 @@ of stream terminators, model check, HTTP status, prompt and cached counts,
 elapsed seconds, start offset and SHA-256 of the sorted JSON payload.
 The short prompts request exact digits. A different tokenizer, cache hit,
 longer job or different concurrency pattern needs its own experiment.
+
+## HT05 mixed requests
+
+Run the offline replay with
+`python3 benchmarks/lunamica/interactive.py docs/research/ht05/burst.json`.
+The fixture contains synthetic responses and timing only. A row finishing
+before the host still needs a separate correctness check. Keep the full set
+of rows even if a tool or answer is wrong. Report both the last guest and
+the last completion including the host.
+
+For a live run, start an isolated Qwen4 server with v5b, no speculative
+decoding or disk cache, and the flags in the HT05 experiment log. Set
+`LUNAMICA_INTERACTIVE` to 1 or 0 before each restart. Submit the first body
+in `interactive.workload()`, wait 0.53 seconds and submit the next eight
+concurrently, then run the last request only after the batch finishes.
+Times are seconds from the client, with arrival relative to the first send.
+Use a fresh server per condition, and keep both repetitions.
+
+The separate `interactive_smoke.py` test needs a fresh server with the
+feature on, MM_NIGHT_TRACE=1 and a dedicated stderr log. It requires
+exact RAM restoration, one stream terminator, an intervening heartbeat
+and an exact digit-only host answer. Run it only on the isolated alias
+using `--confirm-isolated --engine-log PATH`. A cache miss with correct
+replay still fails the exact restoration check. Markdown around the
+digits fails the formatting check. Inspect all checks in the JSON report.
+The program exits nonzero if any check fails.
