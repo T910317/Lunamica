@@ -487,6 +487,14 @@ void Qwen4Model::wait_pending_save() { impl_->wait_pending_save(); }
 void Qwen4Model::set_prefill_cancel_check(std::function<bool()> fn) { impl_->prefill_cancel_fn = std::move(fn); }
 bool Qwen4Model::was_prefill_cancelled() const { return impl_->prefill_cancelled; }
 
+uint64_t Qwen4Model::hold_latest_snapshot() noexcept {
+    return mi::hold_latest(impl_->ram_snapshots, impl_->ram_snap_seq);
+}
+
+void Qwen4Model::release_snapshot_hold(uint64_t generation) noexcept {
+    mi::release_hold(impl_->ram_snapshots, generation);
+}
+
 bool Qwen4Model::save_ram_snapshot(const std::vector<int>& tokens, const std::vector<uint64_t>& image_hashes, int pin_priority) {
     Impl& I = *impl_;
     I.flush_pending_commit();
@@ -525,10 +533,17 @@ bool Qwen4Model::save_ram_snapshot(const std::vector<int>& tokens, const std::ve
         }
     }
 
-    const size_t target_idx = mi::state_bank::select_capture_slot(
+    const size_t candidate = mi::state_bank::select_capture_slot(
         I.ram_snapshots, max_slots_by_budget, [](const Impl::RamSnapshot& s) { return s.valid; });
+    const size_t target_idx = mi::avoid_parked(I.ram_snapshots, candidate, pin_priority);
+    if (target_idx == I.ram_snapshots.size()) {
+        if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && std::strcmp(v,"1") == 0)
+            std::fprintf(stderr, "[night] skip ordinary save for parked guest pos=%d\n", I.pos);
+        return false;
+    }
 
     Impl::RamSnapshot& slot = I.ram_snapshots[target_idx];
+    slot.hold = {};
     if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && std::strcmp(v,"1") == 0) {
         std::fprintf(stderr, "[night] slots=%zu bytes=%zu target=%zu old=%d old_priority=%d new=%d priority=%d\n",
                      max_slots_by_budget, slot_bytes, target_idx, slot.valid ? slot.position : -1,

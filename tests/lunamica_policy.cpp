@@ -1,6 +1,8 @@
 // Differential tests at the C boundary using the historical v8 conditions.
 #include "lunamica_policy.h"
 #include "short_handoff.hpp"
+#include "../src/core/snapshot_hold.hpp"
+#include <vector>
 #include <cstdlib>
 #include <iostream>
 #include <initializer_list>
@@ -14,6 +16,57 @@ int main() {
         }
         ++checks;
     };
+    {
+        struct Slot {
+            bool valid;
+            int pin_priority;
+            uint64_t last_used_seq;
+            mi::SnapshotHold hold{};
+        };
+        struct Manager {
+            std::vector<Slot> ring;
+            uint64_t seq = 7;
+            uint64_t hold_latest_snapshot() { return mi::hold_latest(ring, seq); }
+            void release_snapshot_hold(uint64_t id) { mi::release_hold(ring, id); }
+        } model{{{true, 2, 6}, {true, 1, 7}}};
+        auto& ring = model.ring;
+        auto victim = [&](size_t preferred, int priority) {
+            return mi::avoid_parked(ring, preferred, priority);
+        };
+        check(victim(1, 1) == 1);
+        {
+            mi::ScopedSnapshotHold hold(model, false);
+            check(victim(1, 1) == 1);
+        }
+        try {
+            mi::ScopedSnapshotHold hold(model, true);
+            check(victim(1, 1) == ring.size());  // skip ordinary write
+            check(victim(1, 2) == 1);            // host checkpoint still wins
+            ring[1].last_used_seq = ++model.seq;
+            {
+                mi::ScopedSnapshotHold other(model, true);
+                ring.push_back({true, 1, 9});    // growth invalidates raw pointers
+                check(victim(1, 1) == 2);
+            }
+            check(victim(1, 1) == 2);            // one of two holders left
+            throw 1;
+        } catch (int) {}
+        check(victim(1, 1) == 1);
+        const auto stale = model.hold_latest_snapshot();
+        ring[1].valid = false;
+        check(victim(1, 1) == 1);                // released by memory pressure
+        ring[1] = {true, 1, model.seq = 10};
+        const auto current = model.hold_latest_snapshot();
+        check(current != stale && current != 0);
+        model.release_snapshot_hold(stale);
+        check(victim(1, 1) == 2);
+        model.release_snapshot_hold(current);
+        check(victim(1, 1) == 1);
+        ring = {{true, 1, model.seq = 11}};
+        mi::ScopedSnapshotHold only(model, true);
+        check(victim(0, 0) == 1 && victim(0, 2) == 0);
+        ring.clear(); // release after full cache clear
+    }
     for (int mode : {0, 1, 2, 3, 255})
     for (int fresh : {-1, 0, 65535, 65536, 98303, 98304, 131072, 163840, 196389, INT32_MAX})
     for (int used : {INT32_MIN, -1, 0, 6, 7, 8, 9, 10, 11, 12, INT32_MAX})

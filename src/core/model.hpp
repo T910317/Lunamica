@@ -171,6 +171,10 @@ public:
         return 0;
     }
     virtual void clear_ram_snapshots() {}
+    // Optional protection for a just-saved interactive prefix while its
+    // owner is parked. Pressure shedding and host checkpoints still win.
+    virtual uint64_t hold_latest_snapshot() noexcept { return 0; }
+    virtual void release_snapshot_hold(uint64_t) noexcept {}
 
     // Keep-warm ping for the GPU and ANE between turns. It does not change model state.
     virtual void keep_warm() {}

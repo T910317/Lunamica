@@ -294,6 +294,8 @@ public:
                                   const std::vector<uint64_t>& target_image_hashes = {},
                                   std::vector<uint64_t>* out_image_hashes = nullptr) override;
     void clear_ram_snapshots() override;
+    uint64_t hold_latest_snapshot() noexcept override;
+    void release_snapshot_hold(uint64_t generation) noexcept override;
     void keep_warm() override;
     void set_prefill_cancel_check(std::function<bool()> fn) override;
     bool was_prefill_cancelled() const override;

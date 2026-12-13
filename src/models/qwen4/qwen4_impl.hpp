@@ -21,6 +21,7 @@
 #include "spec_engine.hpp"
 #include "spec_runner.hpp"
 #include "state_bank.hpp"
+#include "snapshot_hold.hpp"
 #include "state_io.hpp"
 #include "qwen4_ane.hpp"
 #include "ht_output_adapter.hpp"
@@ -316,6 +317,7 @@ struct Qwen4Model::Impl {
         uint64_t df_n_seen = 0, df_n_high = 0;
         int pin_priority = 0;
         uint64_t last_used_seq = 0;
+        mi::SnapshotHold hold{};
         bool valid = false;
     };
     std::vector<RamSnapshot> ram_snapshots;

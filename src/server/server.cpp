@@ -3,6 +3,7 @@
 #include "lunamica_policy.h"
 #endif
 #include "short_handoff.hpp"
+#include "snapshot_hold.hpp"
 #include "api_schemas.hpp"
 #include "http_codec.hpp"
 #include "json.hpp"
@@ -2745,6 +2746,8 @@ bool GenerationRequest::run_locked() {
                                                  gen_count, expected.size(), int(saved));
                                 model_dirty = false;
                                 {
+                                    mi::ScopedSnapshotHold hold(st.model,
+                                        saved && night_enabled("LUNAMICA_HOLD_PARKED"));
                                     UrgentWaitGuard resume_guard(st.urgent_requests);
                                     if (stream) sse_writer.set_parked(true);
                                     turn.park(infer_lk);
