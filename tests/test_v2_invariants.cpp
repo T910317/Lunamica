@@ -1017,6 +1017,31 @@ void test_wave8a_pure_cpp_text_and_fsm() {
     }
 }
 
+void test_qwen4_chat_prefix() {
+    using namespace mi::server_detail;
+    std::vector<mi::ChatMessage> turns(6);
+    turns[0].role = "system";
+    turns[1].role = "assistant";
+    turns[2].role = "user";
+    turns[3].role = "assistant";
+    turns[4].role = turns[5].role = "user";
+    check(chat_history_boundary(turns) == 3, "chat_prefix_before_multiple_user_inputs");
+    turns[0].cache_breakpoint = true;
+    check(chat_history_boundary(turns) == turns.size(), "chat_prefix_preserves_explicit_cache_control");
+    turns[0].cache_breakpoint = false;
+    turns[2].parts.emplace_back();
+    check(chat_history_boundary(turns) == turns.size(), "chat_prefix_skips_structured_content");
+    turns[2].parts.clear();
+    turns[1].tool_calls.emplace_back();
+    check(chat_history_boundary(turns) == turns.size(), "chat_prefix_skips_past_tool_calls");
+    turns[1].tool_calls.clear();
+    turns.resize(4);
+    check(chat_history_boundary(turns) == turns.size(), "chat_prefix_skips_assistant_continuations");
+    turns.erase(turns.begin()+1, turns.end());
+    turns.emplace_back().role = "user";
+    check(chat_history_boundary(turns) == turns.size(), "chat_prefix_requires_completed_history");
+}
+
 void test_qwen4_chat_tools() {
     using namespace mi::server_detail;
     std::vector<mi::ChatMessage> msgs;
@@ -1396,6 +1421,7 @@ void test_lfm3_chat_template_and_fsm() {
 } // namespace
 
 int main() {
+    test_qwen4_chat_prefix();
     test_qwen4_chat_tools();
     test_fc_registry_unique();
     test_philox53_bounds_and_determinism();

@@ -45,6 +45,7 @@ struct Impl {bool prefill_cancel_fn=true;};
 struct State {
     struct Model { int p; int position(){return p;} } model;
     std::atomic<int> night_short_waiting{0};
+    std::atomic<int> urgent_requests{0};
 };
 bool night_enabled(const char*) {return false;}
 int plan(int rem, int done, Stats* stats){
@@ -57,9 +58,12 @@ int plan(int rem, int done, Stats* stats){
     assert(M0+M1+M2==triple);
     return triple;
 }
-void test(int first,int base,int arrival,int cut,bool second){
+void test(int first,int base,int arrival,int cut,bool second,int history=0,bool urgent=false){
     State st; Stats tail_stats{first,0,0};
     const int cur_pos=base,tail_len=8287;
+    const bool late_history=history>0;
+    const int history_cut=base+history;
+    st.urgent_requests=urgent;
     const bool waiting=false,recent=true,fast=true, both=true,use_late=true,can_yield=true;
     int parked_branch=0,branch=0,queries=0;
     bool bad_second=false,yield_now=false,first_observed=false,cancel=false;
@@ -77,6 +81,12 @@ void test(int first,int base,int arrival,int cut,bool second){
     st.night_short_waiting=arrival==1;
     bool stop=poll();
     assert(queries==1 && !bad_second);
+    if(late_history && !second){
+        const int expected=cut ? cut : (!arrival && !urgent && history>first ? history : 0);
+        assert(branch==(expected ? base+expected : 0));
+        assert(yield_now==(arrival==1) && stop==(expected!=0 || arrival==1));
+        return;
+    }
     if(!second || arrival==1 || cut<6656){
         assert(!parked_branch && !tail_stats.night_second_rows);
         assert(yield_now==(arrival==1));
@@ -102,6 +112,9 @@ int main(){
         test(first,base,arrival,cut,enabled);++cases;
     }
     assert(!night_second_span(3072,7168,7000));
+    for(int history:{1536,2048,8000}) for(int cut:{0,6656})
+    for(bool urgent:{false,true}) for(int arrival:{0,1})
+        test(2048,333,arrival,cut,false,history,urgent);
     assert(!night_second_span(2048,8286,8286));
     std::printf("PASS %d actual callback/shape combinations, off, first/late/no short, cancellation, bad boundary, near branch, nonzero base, one search and one extra span\n",cases);
 }

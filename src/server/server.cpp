@@ -1098,6 +1098,7 @@ struct GenerationRequest {
     bool allow_tool_parsing = false;
     ResolvedImagesState img_state;
     size_t pre_sys_prefix_len = 0;
+    size_t history_cut = 0;
     std::vector<size_t> pre_cache_breakpoints;
     std::vector<int> pre_prompt_ids;
     bool pre_tokenized = false;
@@ -1312,9 +1313,24 @@ bool GenerationRequest::parse(std::string& body) {
     pre_tokenized = (!is_chat || pending_images.empty() || img_state.all_meta_known);
     if (pre_tokenized) {
         if (is_chat) {
+            // Ask the tokenizer for an exact message boundary. Never splice text or
+            // reuse state across a token mismatch. Caller-supplied cuts win.
+            const bool want_history = !is_anthropic && pending_images.empty() &&
+                !req.contains("tools") && tools_json.empty() && tool_breakpoint_indices.empty() &&
+                st.model.info().arch == "qwen4" && night_enabled("LUNAMICA_CHAT_PREFIX");
+            const size_t boundary = want_history ? chat_history_boundary(msgs) : msgs.size();
+            if (boundary < msgs.size()) msgs[boundary].cache_breakpoint = true;
             pre_prompt_ids = encode_chat_cached(
                 st, msgs, true, effort, tools_json, &pre_sys_prefix_len,
                 system_before_tools, &pre_cache_breakpoints, tool_breakpoint_indices);
+            if (boundary < msgs.size()) {
+                msgs[boundary].cache_breakpoint = false;
+                if (pre_cache_breakpoints.size() == 1 &&
+                    pre_cache_breakpoints.front() >= pre_sys_prefix_len + 1024) {
+                    history_cut = pre_cache_breakpoints.front();
+                }
+                pre_cache_breakpoints.clear();
+            }
         } else {
             pre_prompt_ids = std::move(completion_prompt_ids);
         }
@@ -1481,6 +1497,18 @@ bool GenerationRequest::run_locked() {
                         bool explicit_cache_control = false;
                     };
                     std::vector<PrefillCut> cuts;
+                    // Don't split a pending peer's prefill or bypass the short-turn scheduler.
+                    // A long prefill can instead pick a history cut at a normal yield checkpoint.
+                    const size_t history_base = std::max(sys_prefix_len, static_cast<size_t>(start_idx));
+                    const bool cache_history = history_cut > history_base &&
+                        history_cut + 1 < prompt_ids.size() && !st.disk_cache.enabled() && !turn.guest &&
+                        !st.urgent_requests.load(std::memory_order_acquire) &&
+                        !st.night_short_waiting.load(std::memory_order_relaxed);
+                    const bool late_history = cache_history && night_yield &&
+                        prompt_ids.size() - history_base >= 4096;
+                    if (cache_history && !late_history) {
+                        cuts.push_back(PrefillCut{static_cast<int>(history_cut), false, 2, false});
+                    }
                     if (is_chat && sys_prefix_len >= 128 && sys_prefix_len < prompt_ids.size() &&
                         static_cast<int>(sys_prefix_len) > start_idx) {
                         bool save_sys_disk = st.disk_cache.enabled() &&
@@ -1729,6 +1757,12 @@ bool GenerationRequest::run_locked() {
                                     yield_now = (!branch || both) && can_yield && pos > cur_pos &&
                                         int(prompt_ids.size()) - 1 - pos >= 512 &&
                                         st.night_short_waiting.load(std::memory_order_relaxed) > 0;
+                                    if (late_history && !branch && !yield_now && !parked_branch &&
+                                        !bad_second && pos > cur_pos && pos < int(history_cut) &&
+                                        int(history_cut) - pos <= window &&
+                                        !st.urgent_requests.load(std::memory_order_acquire)) {
+                                        branch = static_cast<int>(history_cut);
+                                    }
                                     if (fast && !first_observed) {
                                         first_observed = true;
                                         if (night_enabled("MM_NIGHT_TRACE")) {

@@ -765,6 +765,18 @@ int Qwen4Model::restore_best_ram_snapshot(const std::vector<int>& target_tokens,
     I.token_history = best.tokens;
     I.rebuild_suffix_from_history();
     best.last_used_seq = ++I.ram_snap_seq;
+    // A deeper chat hit also used the matching root (typically the system prompt).
+    // Touch it last so the previous turn can age out before its shared root.
+    if (const char* opt = std::getenv("LUNAMICA_CHAT_PREFIX");
+        opt && std::strcmp(opt, "1") == 0 && best.pin_priority >= 2 && best.image_hashes.empty()) {
+        for (auto it = cands.rbegin(); it != cands.rend(); ++it) {
+            auto& root = I.ram_snapshots[*it];
+            if (root.valid && root.pin_priority >= 2 && root.position < best.position) {
+                root.last_used_seq = ++I.ram_snap_seq;
+                break;
+            }
+        }
+    }
     out_tokens = best.tokens;
     return best.position;
 }

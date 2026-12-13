@@ -300,6 +300,21 @@ inline bool parse_effort_string(const std::string& raw, std::string& out, std::s
     return false;
 }
 
+// A client may decorate the newest user input with transient context.
+// Keep the previous assistant boundary without treating the decoration as history.
+// Return size() when the request should keep its original cache plan.
+inline size_t chat_history_boundary(const std::vector<ChatMessage>& msgs) {
+    if (msgs.empty() || msgs.back().role != "user") return msgs.size();
+    size_t boundary = msgs.size();
+    for (size_t i = 0; i < msgs.size(); ++i) {
+        const auto& m = msgs[i];
+        if (m.cache_breakpoint || !m.parts.empty() || !m.tool_calls.empty() ||
+            !m.tool_call_id.empty() || m.role == "tool") return msgs.size();
+        if (m.role == "assistant") boundary = i;
+    }
+    return boundary;
+}
+
 inline std::vector<int> encode_chat_cached(
     ServerState& st,
     const std::vector<ChatMessage>& msgs,
