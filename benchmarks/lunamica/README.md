@@ -54,3 +54,14 @@ python3 -m unittest discover -s benchmarks/lunamica
 ```
 
 Each launch has one warm-up, cold and repeated retrieval, a 224-token Traditional Chinese sample, four independent requests, eight staggered requests, eight reverse-order follow-ups, and eight altered requests with one short interrupt. Each tag has 155 machine-checkable responses and five capped speed samples. The timing suite also tests a 1.05-second arrival and a changed input length. Eight clients do not imply eight simultaneous GPU decodes. An 8,217-token hit count measures complete shared-prefix reuse on this tokenizer and prompt only. The mock test validates the scoring pipeline, not inference.
+
+## Model-free scheduling replay
+
+`lunamica-sim` replays an arrival trace against the same Rust decision functions the backend links, under v5b, dual8 and off. It follows the native order at the level of whole prefill spans: one model lock, FIFO waiting, 6,144-row triples, at most one short-request handoff per long prefill, the dual8 first and second checkpoints, cancellation checked only at span boundaries and after a handoff, and named shared prefixes that an `evict` event removes. Durations come from fixed rates (default 2,965 prefill tok/s and 60 decode tok/s). It reports per-request start, time to first token, latency, handoff pauses and the slowest request. Use it for ordering and starvation counter-examples only. It is a test double and never a model measurement.
+
+```bash
+cargo run -p lunamica-sim --offline -- benchmarks/lunamica/traces/two-shorts.trace
+cargo run -p lunamica-sim --offline -- my.trace --profile dual8 --prefill-tps 2965 --decode-tps 60 --json
+```
+
+Trace lines are `TIME_MS arrive ID prompt=N limit=N [prefix=NAME:LEN] [branch=POS] [tools]`, `TIME_MS cancel ID` and `TIME_MS evict NAME`. Times must not decrease. Not modelled: the 2-second handoff timeout, snapshot restore rewinding before the checkpoint, prefill pairs below 4,096 rows, decode batching, the late-branch save cost and any prefix reuse in off (treated as none). Samples are in [traces](traces/).

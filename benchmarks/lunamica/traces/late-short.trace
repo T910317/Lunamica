@@ -1,0 +1,4 @@
+# A short question that arrives after the first checkpoint, then one after the last.
+0     arrive long   prompt=16000 limit=128
+2200  arrive early  prompt=150   limit=32
+5200  arrive late   prompt=150   limit=32

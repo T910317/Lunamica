@@ -1,0 +1,11 @@
+# Eight readers of the same long prefix plus two short questions in the first batch.
+0     arrive r0     prompt=15000 limit=64 prefix=doc:15000
+20    arrive r1     prompt=15040 limit=64 prefix=doc:15000
+40    arrive r2     prompt=15080 limit=64 prefix=doc:15000
+60    arrive r3     prompt=15120 limit=64 prefix=doc:15000
+80    arrive r4     prompt=15160 limit=64 prefix=doc:15000
+100   arrive r5     prompt=15200 limit=64 prefix=doc:15000
+120   arrive r6     prompt=15240 limit=64 prefix=doc:15000
+140   arrive r7     prompt=15280 limit=64 prefix=doc:15000
+900   arrive q1     prompt=200 limit=32
+1500  arrive q2     prompt=200 limit=32
