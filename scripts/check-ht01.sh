@@ -46,6 +46,11 @@ stage=branches
 stage=metal_ctx
 "$cxx" "${objc[@]}" -c "$src/core/metal_ctx.mm" -o metal_ctx.o
 common=(metal_ctx.o safetensors.o "${link[@]}")
+if [[ -n "${HT01_TEST_PEFT:-}" ]]; then
+    stage=output_adapter
+    "$cxx" "${objc[@]}" -DHT_OUTPUT_STANDALONE "$tests/ht_output_adapter.mm" "${common[@]}" -o ht_output_adapter
+    ./ht_output_adapter "$HT01_TEST_PEFT"
+fi
 stage=hyperconnections
 "$cxx" "${objc[@]}" -DHT_HC_STANDALONE "$tests/ht_hc_bf16.mm" "$qwen/qwen4_hc.mm" "${common[@]}" -o ht_hc_bf16
 ./ht_hc_bf16

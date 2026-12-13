@@ -19,3 +19,9 @@
 - 從 develop 的 2e48b427e02a3371cd56bf77ba78ca520dd773c4 分支開始。保留原版 Q4 路徑。第一個原生目標是已融合 HC 的 MLX affine g64，路由專家與 PLE 表使用 Q6，共享專家、詞嵌入、注意力與輸出頭使用 Q8，HC、路由與 GDN 小投影使用 BF16。
 - 實驗以 GPU 為限，停用 Tile288、ANE、迴圈和推測解碼。透過 `--ane-models off --no-ane-share --no-loop --no-dflash --mtp off --no-pld --kv-bits 8` 重現。保留原始權重，無需轉檔。
 - `bash scripts/check-ht01.sh` 測試合成權重、佈局錯誤、Metal 單元與投影邊界。原生建置另用 `bash scripts/check-lunamica.sh`。全模型、長文、混語與工具呼叫須另做實機驗收。
+
+### 可選輸出層 LoRA
+
+限定 HT01 的 GPU 單列取樣。把 `LUNAMICA_OUTPUT_PEFT` 指向 plain PEFT 的 BF16 lm_head 目錄才會開啟。兩組都需停用推測解碼與磁碟前綴快取，並重開行程。模型權重保持唯讀。先產生完整分數，再套用增量與重算 argmax，避免貪婪解碼沿用舊答案。
+
+設定 `HT01_TEST_PEFT` 後執行 `bash scripts/check-ht01.sh` 會加入獨立輸出層測試。Mini 的 rank 37 實際矩陣搭配合成輸入，248,320 個分數與 CPU 參考值的最大絕對誤差 1.53e-7，最高分 token 一致。這項測試沒有使用真實模型的隱藏狀態。補丁對語言品質的影響須另測。

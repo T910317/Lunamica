@@ -40,6 +40,16 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
     const auto tc0 = std::chrono::steady_clock::now();
     const uint32_t D = dims.D, HC = dims.HC;
     const bool dumping = !dump.dir.empty() && !verify;
+    if (verify && output_adapter.ready())
+        throw std::runtime_error("qwen4: verification batches cannot use the single-row output adapter");
+    // Both sampling and the greedy fast path must consume the corrected scores.
+    auto head_row = [&](id<MTLComputeCommandEncoder> encoder, size_t x_off, id row_logits, id row_argmax,
+                        size_t logits_off, size_t argmax_off, bool skip) {
+        br.encode_head_argmax(encoder, lm_head, x, x_off, row_logits, row_argmax, logits_off,
+                              argmax_off, skip && !output_adapter.ready());
+        if (output_adapter.ready())
+            output_adapter.encode(encoder, x, x_off, row_logits, row_argmax, logits_off, argmax_off);
+    };
     const size_t V = static_cast<size_t>(info.vocab_size), row_bytes = size_t(HC) * D * 4u;
     if (dumping) dump_alloc(M);
     embed.gather_f32(tokens, static_cast<int>(M), static_cast<float*>([(id<MTLBuffer>)e contents]));
@@ -311,7 +321,7 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
             q4m::barrier(enc);
             hc.encode_final(enc, final_hc, h_last, x, 1u);
             q4m::barrier(enc);
-            br.encode_head_argmax(enc, lm_head, x, 0, dump.logits, dump.argmax, lrow * V * 4u, size_t(r) * 4u);
+            head_row(enc, 0, dump.logits, dump.argmax, lrow * V * 4u, size_t(r) * 4u, false);
             q4m::barrier(enc);
         }
     }
@@ -337,7 +347,7 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
             hc.encode_final(enc, final_hc, h, x, M);
             q4m::barrier(enc);
             encode_df_capture(enc, x, df_cap_src0, 0u, df_cap_n, static_cast<uint32_t>(df_last_slot));
-            if (last) br.encode_head_argmax(enc, lm_head, x, size_t(M - 1u) * D * 2u, logits, argmax, 0, 0, skip_logits_next);
+            if (last) head_row(enc, size_t(M - 1u) * D * 2u, logits, argmax, 0, 0, skip_logits_next);
         } else if (last) {   // the final mixer on the last row, then the LM head (no final norm)
             id hl = h;
             if (M > 1u) {
@@ -347,7 +357,7 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
             }
             hc.encode_final(enc, final_hc, hl, x, 1u);
             q4m::barrier(enc);
-            br.encode_head_argmax(enc, lm_head, x, 0, logits, argmax, 0, 0, skip_logits_next);
+            head_row(enc, 0, logits, argmax, 0, 0, skip_logits_next);
         }
     }
     if (mtp.on) {

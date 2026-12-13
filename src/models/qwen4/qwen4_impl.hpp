@@ -23,6 +23,7 @@
 #include "state_bank.hpp"
 #include "state_io.hpp"
 #include "qwen4_ane.hpp"
+#include "ht_output_adapter.hpp"
 #include "radix_kv.hpp"
 #include "sampler.hpp"
 #include "suffix_cache.hpp"
@@ -208,6 +209,7 @@ struct Qwen4Model::Impl {
     bool loop_on() const { return loop.active(); }
     q4m::HcWeights final_hc;
     q4m::Q4W lm_head;
+    q4m::HtOutputAdapter output_adapter;
     SafetensorsStore store;
     TileQ4Cache tile_cache;
     CpuMmapQ4Weight embed;

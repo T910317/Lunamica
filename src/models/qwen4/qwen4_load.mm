@@ -216,6 +216,10 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
     const Json cfg = parse_json(read_file_to_string(model_dir + "/config.json"));
     const Json& tc = cfg.contains("text_config") ? cfg["text_config"] : cfg;
     const bool mixed = q4m::ht_mixed(cfg);
+    const char* output_peft = std::getenv("LUNAMICA_OUTPUT_PEFT");
+    const bool use_adapter = output_peft && *output_peft;
+    if (use_adapter && (!mixed || enable_pld || !ane_cfg.dir.empty()))
+        throw std::runtime_error("qwen4: experimental output PEFT requires HT01, --no-pld and --ane-models off");
     if (mixed && (q4m::ht_requested(ane_cfg.dir) || q4m::ht_requested(mtp_dir) ||
                   q4m::ht_requested(dflash_dir) || q4m::ht_requested(loop_opt.dir) ||
                   q4m::ht_requested(edit_opt.path)))
@@ -399,6 +403,10 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
             throw std::runtime_error("qwen4: incompatible HC precision");
     };
     check_hc(I.final_hc);
+    if (use_adapter) {
+        I.output_adapter.init(dev, output_peft, dm.D, static_cast<uint32_t>(vocab));
+        std::fprintf(stderr, "[qwen4] native lm_head PEFT enabled (scale 1, no speculation)\n");
+    }
     const unsigned dense_bits = mixed ? 8 : 4;
     if (I.embed.bits() != dense_bits) throw std::runtime_error("qwen4: embedding precision mismatch");
     if (I.lm_head.bits != dense_bits) throw std::runtime_error("qwen4: lm_head precision mismatch");
@@ -855,6 +863,7 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
     info.quant_desc = std::string(mixed ? "6/8-bit affine g64 + bf16 (mlx), " : "4-bit affine g64 (mlx), ") +
                       (kv_bits == 16 ? "f16" : ("kv" + std::to_string(kv_bits))) + " KV" +
                       (bd.bkeys_f16 ? "" : " (bk32)");
+    if (I.output_adapter.ready()) info.quant_desc += ", lm_head PEFT";
     if (I.loop.active()) {
         const q4m::LoopConfig& lc = I.loop.config();
         info.quant_desc += ", loop T=" + std::to_string(lc.num_passes);
