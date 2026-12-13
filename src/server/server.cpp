@@ -2086,13 +2086,16 @@ bool GenerationRequest::run_locked() {
                             } else {
                                 if (static_cast<int>(prompt_ids.size() - 1) == st.model.position()) {
                                     std::vector<int> pre_toks(prompt_ids.begin(), prompt_ids.end() - 1);
-                                    (void)st.model.save_ram_snapshot(pre_toks, req_image_hashes,
+                                    const bool stored = st.model.save_ram_snapshot(pre_toks, req_image_hashes,
                                         night_replay && !shared_cut && !late_saved ? 2 : 1);
                                     if (st.disk_cache.enabled() && tail_len >= st.cfg.min_disk_cache_tokens) {
                                         (void)st.disk_cache.save(st.model, pre_toks, req_image_hashes,
                                                                  /*min_advance_tokens=*/512, /*skip_if_busy=*/true);
                                     }
-                                    saved_n_minus_1 = true;
+                                    // A parked guest can veto this ordinary RAM write.
+                                    // Keep the N fallback available in the diskless lab.
+                                    saved_n_minus_1 = stored || !can_yield ||
+                                        !night_enabled("LUNAMICA_HOLD_PARKED");
                                 }
                                 StepStats last_stats{};
                                 logits = run_prefill_segment(

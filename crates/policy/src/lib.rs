@@ -31,7 +31,7 @@ pub extern "C" fn luna_loan_us_v1(used: i32, elapsed_us: i64) -> i64 {
     }
 }
 
-/// Reward committed work since this request's cached prefix. Keep the old
+/// Reward committed work in this request's uninterrupted prefill tail. Keep the old
 /// envelope up to 64 Ki tokens. Add at most four invitations and two seconds.
 #[no_mangle]
 pub extern "C" fn luna_progress_us_v1(fresh: i32, used: i32, elapsed_us: i64, mixed: u8) -> i64 {
