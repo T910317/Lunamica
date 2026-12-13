@@ -2,6 +2,7 @@
 #ifdef LUNAMICA_RUST
 #include "lunamica_policy.h"
 #endif
+#include "short_handoff.hpp"
 #include "api_schemas.hpp"
 #include "http_codec.hpp"
 #include "json.hpp"
@@ -1823,9 +1824,18 @@ bool GenerationRequest::run_locked() {
                                     st.model.set_prefill_cancel_check({});
                                     st.model.set_max_spec_tokens(0);
                                     model_dirty = false;
-                                    handed = night_handoff(st, infer_lk);
+                                    if (night_enabled("LUNAMICA_SHORT3")) {
+                                        const int waiting = st.night_short_waiting.load(std::memory_order_relaxed);
+                                        const int served = short3_handoffs(waiting, prefill_aborted,
+                                            check_prefill_cancel, [&] { return night_handoff(st, infer_lk); });
+                                        handed = served > 0;
+                                        if (trace) std::fprintf(stderr,
+                                            "[night-short3] waiting=%d served=%d\n", waiting, served);
+                                    } else {
+                                        handed = night_handoff(st, infer_lk);
+                                    }
                                     // Never salvage from another request's live state.
-                                    if (check_prefill_cancel()) {
+                                    if (prefill_aborted || check_prefill_cancel()) {
                                         prefill_aborted = true;
                                     } else {
                                         // Cap the exact-token probe at checkpoint+1 so the next

@@ -6,6 +6,12 @@ pub extern "C" fn luna_short_v1(eligible: u8, prompt: u64, limit: i64) -> u8 {
     u8::from(eligible == 1 && prompt <= 512 && (1..=64).contains(&limit))
 }
 
+/// Only called for the opt-in short3 experiment, once per saved prefix.
+#[no_mangle]
+pub extern "C" fn luna_short3_v1(waiting: i32) -> i32 {
+    waiting.clamp(0, 3)
+}
+
 /// The caller checks whether yielding is possible and parses the configured row count.
 #[no_mangle]
 pub extern "C" fn luna_first_v1(
@@ -86,6 +92,21 @@ mod tests {
             (1, u64::MAX, 1, 0),
         ] {
             assert_eq!(luna_short_v1(e, n, k), want);
+        }
+    }
+    #[test]
+    fn short3_budget_bounds() {
+        for (waiting, want) in [
+            (i32::MIN, 0),
+            (-1, 0),
+            (0, 0),
+            (1, 1),
+            (2, 2),
+            (3, 3),
+            (4, 3),
+            (i32::MAX, 3),
+        ] {
+            assert_eq!(luna_short3_v1(waiting), want);
         }
     }
     #[test]

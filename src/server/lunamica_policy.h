@@ -4,6 +4,7 @@
 extern "C" {
 #endif
 uint8_t luna_short_v1(uint8_t eligible, uint64_t prompt, int64_t limit);
+int32_t luna_short3_v1(int32_t waiting);
 int32_t luna_first_v1(uint8_t waiting, int32_t prior, int32_t current, int64_t age_ms, int32_t rows);
 int32_t luna_second_v1(int32_t first, int32_t end, int32_t cut);
 uint8_t luna_bypass_v1(uint8_t enabled, int32_t remaining, int32_t rounds, int32_t drafted,
