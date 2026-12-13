@@ -1060,9 +1060,10 @@ void CpuMmapQ4Weight::close() {
     out_dim_ = 0;
     in_dim_ = 0;
     groups_per_row_ = 0;
+    q8_ = false;
 }
 
-bool CpuMmapQ4Weight::open(const std::string& model_dir, const std::string& prefix) {
+bool CpuMmapQ4Weight::open(const std::string& model_dir, const std::string& prefix, uint32_t expected_dim) {
     close();
     const std::string kw = prefix + ".weight";
     const std::string ks = prefix + ".scales";
@@ -1233,6 +1234,15 @@ bool CpuMmapQ4Weight::open(const std::string& model_dir, const std::string& pref
     out_dim_ = static_cast<uint32_t>(wsh[0]);
     in_dim_ = static_cast<uint32_t>(wsh[1]) * 8u;
     groups_per_row_ = static_cast<uint32_t>(ssh[1]);
+    if (expected_dim && in_dim_ != expected_dim) {
+        if (wsh[1] * 4 != expected_dim || ssh[1] * 64 != expected_dim ||
+            s_dtype_ != DType::BF16 || b_dtype_ != DType::BF16) {
+            close();
+            return false;
+        }
+        in_dim_ = expected_dim;
+        q8_ = true;
+    }
     if (groups_per_row_ == 0 || (in_dim_ % groups_per_row_) != 0 || ((in_dim_ / groups_per_row_) & 7u) != 0u) {
         close();
         return false;
@@ -1250,6 +1260,24 @@ bool CpuMmapQ4Weight::open(const std::string& model_dir, const std::string& pref
 
 void CpuMmapQ4Weight::gather_f32(const int* token_ids, int M, float* out_f32) const {
     if (!w_ptr_ || !token_ids || !out_f32 || M <= 0) return;
+    if (q8_) {
+        // Little-endian MLX affine Q8 stores one unsigned byte per column.
+        // Only the requested rows are touched. No conversion of the mmap.
+        for (int m = 0; m < M; ++m) {
+            const uint32_t token = static_cast<uint32_t>(token_ids[m]);
+            const size_t row = token < out_dim_ ? token : 0u;
+            const uint8_t* src = w_ptr_ + row * in_dim_;
+            float* dst = out_f32 + size_t(m) * in_dim_;
+            for (uint32_t g = 0; g < groups_per_row_; ++g) {
+                const size_t si = row * groups_per_row_ + g;
+                const float sc = read_scalar_raw(s_ptr_, DType::BF16, si);
+                const float bi = read_scalar_raw(b_ptr_, DType::BF16, si);
+                for (uint32_t k = 0; k < 64; ++k)
+                    dst[g * 64 + k] = float(src[g * 64 + k]) * sc + bi;
+            }
+        }
+        return;
+    }
     const uint32_t words_per_row = in_dim_ >> 3;
     const uint32_t gsize = in_dim_ / groups_per_row_;
     const uint32_t words_per_g = gsize >> 3;

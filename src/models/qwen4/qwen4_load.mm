@@ -1,4 +1,5 @@
 #include "qwen4_impl.hpp"
+#include "ht_config.hpp"
 
 namespace mi {
 
@@ -207,13 +208,21 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
     Impl& I = *impl_;
     if (kv_bits != 16 && kv_bits != 8 && kv_bits != 4)
         throw std::runtime_error("Unsupported --kv-bits value for Qwen4 (expected 16, 8, or 4): " + std::to_string(kv_bits));
-    I.pld_enabled = enable_pld;
+
     const auto t0 = std::chrono::steady_clock::now();
     id<MTLDevice> dev = (id<MTLDevice>)ctx.device();
 
     // ---- config.json
     const Json cfg = parse_json(read_file_to_string(model_dir + "/config.json"));
     const Json& tc = cfg.contains("text_config") ? cfg["text_config"] : cfg;
+    const bool mixed = q4m::ht_mixed(cfg);
+    if (mixed && (q4m::ht_requested(ane_cfg.dir) || q4m::ht_requested(mtp_dir) ||
+                  q4m::ht_requested(dflash_dir) || q4m::ht_requested(loop_opt.dir) ||
+                  q4m::ht_requested(edit_opt.path)))
+        throw std::runtime_error("qwen4: native mixed checkpoint requires GPU-only, no draft or adapters");
+    if (mixed)
+        std::fprintf(stderr, "[qwen4] native 6/8-bit affine g64 + BF16, disabling speculation, ANE and Tile288\n");
+    I.pld_enabled = enable_pld && !mixed;
     q4m::Dims& dm = I.dims;
     dm.D = static_cast<uint32_t>(cfg_int(tc, "hidden_size", 2048));
     dm.HC = static_cast<uint32_t>(cfg_int(tc, "hc_count", 4));
@@ -309,7 +318,7 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
         }
     }
 
-    I.loop.init(dev, loop_opt, dm, n_layers, model_dir);
+    I.loop.init(dev, mixed ? q4m::LoopOptions{} : loop_opt, dm, n_layers, model_dir);
     I.load_edit(dev, edit_opt, n_layers);
 
     // Start ANE pack loading concurrently with weight mmap, Metal kgen compilation, PLE and MTP setup.
@@ -331,7 +340,7 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
                 ") is unsupported (disable --loop or exclude PLE layers from the core)");
         }
     }
-    if (!ane_cfg.dir.empty() && !I.loop_ple_in_core) {
+    if (!mixed && !ane_cfg.dir.empty() && !I.loop_ple_in_core) {
         const uint32_t out_in = (bd.Hv * bd.Dv == bd.Hq * bd.Dh) ? (bd.Hv * bd.Dv) : 0u;
         const uint32_t ch_bg[q4m::AneProj::PLANES] = {
             dm.D, bd.C() + bd.Hv * bd.Dv, 2u * bd.Hq * bd.Dh + 2u * bd.Hkv * bd.Dh, dm.D, out_in};
@@ -363,8 +372,20 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
         skip.push_back("language_model.model.layers." + std::to_string(l) + ".ple.ple_embedding.");
     }
     I.store.load_dir(ctx.device(), model_dir, skip, /*prefetch_now=*/true, /*allow_unaligned_q4=*/true);
-    normalize_qwen4_vlm_weights(dev, I.store, n_layers, is_attn, ple_layers);
-    if (!I.embed.open(model_dir, "model.embed_tokens") && !I.embed.open(model_dir, "language_model.model.embed_tokens"))
+    if (mixed) {
+        // HT01 is pre-fused. Never requantize its shared router or fold norms a second time.
+        for (int i = 0; i < n_layers; ++i) {
+            const std::string p = "model.layers." + std::to_string(i);
+            if (I.store.has(p + ".mlp.shared_expert_gate.scales") ||
+                I.store.has(p + ".mlp.gate.scales") ||
+                I.store.has(p + ".attn_hyper_connection.block_inject_weight.weight") ||
+                I.store.has(p + ".mlp_hyper_connection.block_inject_weight.weight"))
+                throw std::runtime_error("qwen4: expected fused HC and BF16 routers in " + p);
+        }
+    } else {
+        normalize_qwen4_vlm_weights(dev, I.store, n_layers, is_attn, ple_layers);
+    }
+    if (!I.embed.open(model_dir, "model.embed_tokens", dm.D) && !I.embed.open(model_dir, "language_model.model.embed_tokens", dm.D))
         throw std::runtime_error("qwen4: model.embed_tokens not found in " + model_dir);
     if (I.embed.in_dim() != dm.D || static_cast<int>(I.embed.out_dim()) != vocab)
         throw std::runtime_error("qwen4: embed_tokens is " + std::to_string(I.embed.out_dim()) + " x " + std::to_string(I.embed.in_dim()) +
@@ -372,6 +393,15 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
     I.lm_head = q4m::load_q4w(I.store, "lm_head");
     if (I.lm_head.out != static_cast<uint32_t>(vocab) || I.lm_head.in != dm.D) throw std::runtime_error("qwen4: lm_head shape mismatch");
     I.final_hc = q4m::load_hc(I.store, "model.hyper_connection_mixer");
+    auto check_hc = [mixed](const q4m::HcWeights& h) {
+        const unsigned bits = mixed ? 16 : 4;
+        if (h.up.bits != bits || h.down.bits != bits)
+            throw std::runtime_error("qwen4: incompatible HC precision");
+    };
+    check_hc(I.final_hc);
+    const unsigned dense_bits = mixed ? 8 : 4;
+    if (I.embed.bits() != dense_bits) throw std::runtime_error("qwen4: embedding precision mismatch");
+    if (I.lm_head.bits != dense_bits) throw std::runtime_error("qwen4: lm_head precision mismatch");
     I.layers.resize(static_cast<size_t>(n_layers));
     int n_gdn = 0, n_attn = 0;
     std::vector<const q4m::Q4W*> linears;
@@ -381,7 +411,12 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
         L.attn = is_attn[static_cast<size_t>(i)];
         L.attn_hc = q4m::load_hc(I.store, p + ".attn_hyper_connection");
         L.mlp_hc = q4m::load_hc(I.store, p + ".mlp_hyper_connection");
+        check_hc(L.attn_hc);
+        check_hc(L.mlp_hc);
         L.moe = q4m::load_moe(I.store, p + ".mlp");
+        if (L.moe.gate.bits != (mixed ? 6u : 4u))
+            throw std::runtime_error("qwen4: MoE precision mismatch in " + p);
+        dm.mixed_moe |= L.moe.gate.bits != 4;
         if (L.attn) {
             L.at = q4m::load_attn(I.store, p + ".self_attn");
             L.at.idx = q4m::load_qsa(I.store, p + ".self_attn.indexer", bd.qsa_dims);
@@ -389,14 +424,19 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
             for (const q4m::Q4W* w : {&L.at.q, &L.at.k, &L.at.v, &L.at.o, &L.at.idx.proj, &L.at.idx.proj_k}) linears.push_back(w);
         } else {
             L.gdn = q4m::load_gdn(I.store, p + ".linear_attn");
+            if (L.gdn.a.bits != (mixed ? 16u : 4u) || L.gdn.b.bits != L.gdn.a.bits)
+                throw std::runtime_error("qwen4: GDN a/b precision mismatch in " + p);
             L.state = n_gdn++;
             for (const q4m::Q4W* w : {&L.gdn.qkv, &L.gdn.z, &L.gdn.out}) linears.push_back(w);
         }
     }
+    for (const auto* w : linears)
+        if (w->out && w->bits != dense_bits)
+            throw std::runtime_error("qwen4: dense projection precision mismatch");
     // Optional disk-backed MAP_SHARED Tile288 weight cache for Qwen4's dense Q4 weights (~1.19 GiB).
     // Skipped on tight-RAM Macs (working set < 22 GiB) or when MOMETAL_NO_TILE_CACHE=1; falls back cleanly to raw Q4.
     const bool allow_tile_cache = (ws_bytes == 0 || ws_bytes >= (22ull << 30)) || (std::getenv("MOMETAL_TILE_CACHE") != nullptr);
-    if (allow_tile_cache && (std::getenv("MOMETAL_NO_TILE_CACHE") == nullptr || std::string(std::getenv("MOMETAL_NO_TILE_CACHE")) != "1")) {
+    if (!mixed && allow_tile_cache && (std::getenv("MOMETAL_NO_TILE_CACHE") == nullptr || std::string(std::getenv("MOMETAL_NO_TILE_CACHE")) != "1")) {
         const std::string raw_pfx = TileQ4Cache::detect_key_prefix(model_dir, "lm_head.weight", {"", "language_model."});
         const bool hc_down_fused_on_disk = !I.store.has("model.layers.0.attn_hyper_connection.block_inject_weight.weight");
         std::vector<TileSpec> specs;
@@ -558,8 +598,10 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
             I.layers[static_cast<size_t>(l)].ple = static_cast<int>(I.ples.size());
             I.ples.push_back(std::move(ple));
         }
-        I.load_dflash(model_dir, dflash_dir);
-        if (!I.df.on) I.load_mtp(model_dir, mtp_dir, mtp_depth);
+        if (!mixed) {
+            I.load_dflash(model_dir, dflash_dir);
+            if (!I.df.on) I.load_mtp(model_dir, mtp_dir, mtp_depth);
+        }
         if (I.mtp.on)
             for (const q4m::Q4W* w : {&I.mtp.fc_e, &I.mtp.fc_h, &I.mtp.at.q, &I.mtp.at.k, &I.mtp.at.v, &I.mtp.at.o, &I.mtp.at.idx.proj,
                                       &I.mtp.at.idx.proj_k})
@@ -683,7 +725,7 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
     if (I.df.on) I.init_dflash_runtime(dev, n_gdn, vocab);
 
     // ---- ANE prefill (launched concurrently above)
-    if (!ane_cfg.dir.empty() && !I.loop_ple_in_core) {
+    if (!mixed && !ane_cfg.dir.empty() && !I.loop_ple_in_core) {
         if (ane_thread.joinable()) ane_thread.join();
         if (ane_bg) {
             I.ane = std::move(ane_bg);
@@ -810,7 +852,7 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
     ModelInfo& info = I.info;
     info.arch = "qwen4";
     info.model_dir = model_dir;
-    info.quant_desc = std::string("4-bit affine g64 (mlx), ") +
+    info.quant_desc = std::string(mixed ? "6/8-bit affine g64 + bf16 (mlx), " : "4-bit affine g64 (mlx), ") +
                       (kv_bits == 16 ? "f16" : ("kv" + std::to_string(kv_bits))) + " KV" +
                       (bd.bkeys_f16 ? "" : " (bk32)");
     if (I.loop.active()) {

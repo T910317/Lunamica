@@ -2,8 +2,8 @@
 // kgen_ple.hpp for the kernels and the hash.
 //
 // prepare() runs on the CPU: it hashes the n-grams of the next M tokens (PleHash, bit-exact with the reference's int64
-// arithmetic), reads their rows from the 16 Q4 tables through CpuMmapQ4Weight (CPU mmap, never a Metal buffer, so the
-// ~11.5 GB of tables are never wired), dequantizes them and writes them as FP16 into one of two shared staging buffers.
+// arithmetic), reads only the required Q4 or Q6 rows through CPU mmap (the tables never become
+// Metal buffers), dequantizes them and writes them as FP16 into a shared staging buffer.
 // encode() records: key = key_proj(emb) and value = value_proj(emb) (FP32 out), the gate kernel (three RMSNorms and the
 // sigmoid gate per stream; the conv input overwrites key), and the conv kernel (dilated depthwise conv over the conv
 // state and the M new rows, h += gated + silu(conv), and the new conv state into the other of two state buffers).
@@ -13,6 +13,7 @@
 // CPU mapping of the shard files, TableReadahead), so those reads are in flight at once; after a prepare that met a
 // cold row, the next one advises all its rows before reading. MOMETAL_PLE_NO_READAHEAD turns this off.
 #include "qwen4_parts.hpp"
+#include "ht_branches.hpp"
 
 #include "embedded_metallib.hpp"
 #include "json.hpp"
@@ -187,14 +188,14 @@ private:
     size_t page_ = 16384;
 };
 
-// Shared-mmap CPU reader for sharded Q4_g64 PLE tables (mlx-vlm layout: ...ngram_embedding.shards.0..S-1).
+// Shared CPU mmap for sharded Q4 tables and one Q6_g64 tensor per n-gram head.
 // Maps each underlying safetensors file once (no Metal buffers, no kernel read-ahead) and supports MADV_WILLNEED advice.
-class ShardedMmapQ4Table {
+class MmapPleTable {
 public:
-    ShardedMmapQ4Table() = default;
-    ShardedMmapQ4Table(const ShardedMmapQ4Table&) = delete;
-    ShardedMmapQ4Table& operator=(const ShardedMmapQ4Table&) = delete;
-    ~ShardedMmapQ4Table() { close(); }
+    MmapPleTable() = default;
+    MmapPleTable(const MmapPleTable&) = delete;
+    MmapPleTable& operator=(const MmapPleTable&) = delete;
+    ~MmapPleTable() { close(); }
 
     static float read_scalar(const uint8_t* ptr, mi::DType dt, size_t idx) {
         if (dt == mi::DType::BF16) {
@@ -215,9 +216,15 @@ public:
         return v;
     }
 
+    // With q6_present, probe per-head Q6 and report detection even if subsequent
+    // validation fails. A damaged Q6 table must not fall back to Q4.
     bool open(const std::string& model_dir, const std::string& shard_prefix, const std::vector<uint64_t>& head_offsets,
-              const std::vector<uint64_t>& head_sizes, uint32_t row_dim) {
+              const std::vector<uint64_t>& head_sizes, uint32_t row_dim, bool* q6_present = nullptr) {
         close();
+        const bool q6_heads = q6_present != nullptr;
+        if (q6_heads) *q6_present = false;
+        if (row_dim == 0 || row_dim % (q6_heads ? 64u : 8u) != 0) return false;
+        bits_ = q6_heads ? 6u : 4u;
         try {
             page_ = static_cast<size_t>(getpagesize());
             std::ifstream f(model_dir + "/model.safetensors.index.json", std::ios::binary);
@@ -290,11 +297,20 @@ public:
                 Shard sh{};
                 std::vector<int64_t> wsh, ssh, bsh;
                 mi::DType wdt = mi::DType::UNKNOWN;
-                if (!parse_tensor(base + ".weight", sh.w_ptr, sh.w_bytes, wdt, wsh) || wdt != mi::DType::U32 || wsh.size() != 2 ||
-                    !parse_tensor(base + ".scales", sh.s_ptr, sh.s_bytes, sh.s_dtype, ssh) || ssh.size() != 2 ||
+                if (!parse_tensor(base + ".weight", sh.w_ptr, sh.w_bytes, wdt, wsh) || wdt != mi::DType::U32 ||
+                    wsh.size() != 2 || wsh[1] != int64_t(row_dim) * bits_ / 32) {
+                    close();
+                    return false;
+                }
+                if (q6_heads) *q6_present = true;
+                if (!parse_tensor(base + ".scales", sh.s_ptr, sh.s_bytes, sh.s_dtype, ssh) || ssh.size() != 2 ||
                     !parse_tensor(base + ".biases", sh.b_ptr, sh.b_bytes, sh.b_dtype, bsh) || bsh != ssh ||
-                    !is_float_dt(sh.s_dtype) || !is_float_dt(sh.b_dtype) || wsh[0] <= 0 || ssh[0] != wsh[0] ||
-                    static_cast<uint64_t>(wsh[1]) * 8ull != row_dim || ssh[1] <= 0) {
+                    !is_float_dt(sh.s_dtype) || !is_float_dt(sh.b_dtype) || wsh[0] <= 0 || ssh[0] != wsh[0] || ssh[1] <= 0) {
+                    close();
+                    return false;
+                }
+                if (q6_heads && (s >= head_sizes.size() || uint64_t(wsh[0]) != head_sizes[s] ||
+                                 ssh[1] != row_dim / 64u || sh.s_dtype != mi::DType::BF16 || sh.b_dtype != mi::DType::BF16)) {
                     close();
                     return false;
                 }
@@ -319,7 +335,7 @@ public:
                 total_rows += sh.rows;
                 shards_.push_back(sh);
             }
-            if (shards_.empty()) { close(); return false; }
+            if (shards_.empty() || (q6_heads && shards_.size() != head_sizes.size())) { close(); return false; }
             for (size_t h = 0; h < head_offsets.size(); ++h) {
                 if (head_offsets[h] + head_sizes[h] > total_rows) { close(); return false; }
             }
@@ -351,6 +367,7 @@ public:
 
     void locate(uint32_t h, int r, size_t& si, uint64_t& lr) const {
         const uint64_t rr = (r >= 0 && static_cast<uint64_t>(r) < head_sizes_[h]) ? static_cast<uint64_t>(r) : 0ull;
+        if (bits_ == 6u) { si = h; lr = rr; return; }
         const uint64_t g = head_offsets_[h] + rr;
         if (uniform_rows_ > 0) {
             si = static_cast<size_t>(g / uniform_rows_);
@@ -367,9 +384,9 @@ public:
         uint64_t lr = 0;
         locate(h, r, si, lr);
         const Shard& sh = shards_[si];
-        const uint32_t words_per_row = in_dim_ >> 3;
+        const uint32_t words_per_row = in_dim_ * bits_ / 32u;
         const uint32_t gsize = in_dim_ / groups_per_row_;
-        const uint32_t words_per_g = gsize >> 3;
+        const uint32_t words_per_g = words_per_row / groups_per_row_;
         const uint8_t* wr = sh.w_ptr + static_cast<size_t>(lr) * words_per_row * 4u;
         for (uint32_t g = 0; g < groups_per_row_; ++g) {
             const size_t sidx = static_cast<size_t>(lr) * groups_per_row_ + g;
@@ -377,6 +394,16 @@ public:
             const float bi = read_scalar(sh.b_ptr, sh.b_dtype, sidx);
             const uint8_t* wg = wr + static_cast<size_t>(g) * words_per_g * 4u;
             float* dg = dst + static_cast<size_t>(g) * gsize;
+            if (bits_ == 6u) {
+                // MLX packs four consecutive 6-bit codes into three bytes.
+                // Never read a fourth byte past the last group in a mapped row.
+                for (uint32_t i = 0; i < 64u; i += 4u, wg += 3u) {
+                    const uint32_t v = uint32_t(wg[0]) | (uint32_t(wg[1]) << 8u) | (uint32_t(wg[2]) << 16u);
+                    for (uint32_t j = 0; j < 4u; ++j)
+                        dg[i+j] = static_cast<float>((v >> (6u*j)) & 63u) * sc + bi;
+                }
+                continue;
+            }
 #if defined(__aarch64__) || defined(__ARM_NEON)
             const float32x4_t vsc = vdupq_n_f32(sc);
             const float32x4_t vbi = vdupq_n_f32(bi);
@@ -420,7 +447,7 @@ public:
     }
 
     void advise(uint32_t h, const int* rows, uint32_t n) const {
-        const size_t w_rb = in_dim_ / 2u;
+        const size_t w_rb = in_dim_ * bits_ / 8u;
         for (uint32_t i = 0; i < n; ++i) {
             size_t si = 0;
             uint64_t lr = 0;
@@ -453,7 +480,7 @@ private:
     std::vector<Shard> shards_;
     std::vector<uint64_t> shard_offsets_, head_offsets_, head_sizes_;
     std::vector<std::pair<void*, size_t>> maps_;
-    uint32_t in_dim_ = 0, groups_per_row_ = 0;
+    uint32_t in_dim_ = 0, groups_per_row_ = 0, bits_ = 4;
     uint64_t uniform_rows_ = 0, total_rows_ = 0;
     size_t page_ = 16384;
 };
@@ -471,13 +498,14 @@ struct Ple::Impl {
     std::unique_ptr<PleHash> hash;
     std::vector<std::unique_ptr<mi::CpuMmapQ4Weight>> tables;
     std::vector<mi::CpuMmapQ4Weight*> table_ptrs;   // the same, for the gather tasks
-    std::unique_ptr<ShardedMmapQ4Table> sharded;    // non-null when loaded from mlx-vlm ngram_embedding.shards.0..S-1
+    std::unique_ptr<MmapPleTable> sharded;  // sharded Q4 or Q6 heads
     std::unique_ptr<TableReadahead> readahead;      // null when off or when the tables could not be located
     bool sharded_readahead = false;
     uint64_t cold_ticks = 0;                        // mach_absolute_time ticks of a row read that took a hard fault
     std::atomic<bool> saw_cold{false};              // the last prepare met a cold row
     uint32_t heads = 0, row_dim = 0, E = 0, C = 0, NS = 0;
     Q4W key, val;
+    HtBranches ht;
     id<MTLComputePipelineState> pso[PL_COUNT];
     id<MTLBuffer> emb[kSlots];
     id<MTLBuffer> key_buf, val_buf, sig_buf, state[2], wk, wq, wc, cw;
@@ -529,8 +557,22 @@ void Ple::init(id<MTLDevice> dev, const std::string& model_dir, const mi::Safete
 
     const std::string pre = "model.layers." + std::to_string(c.layer) + ".ple.";
     const bool allow_readahead = (std::getenv("MOMETAL_PLE_NO_READAHEAD") == nullptr);
-    bool opened_per_head = true;
-    for (uint32_t h = 0; h < I.heads; ++h) {
+    for (uint64_t rows : I.hash->sizes)
+        if (rows > 0x7FFFFFFFull) throw std::runtime_error("Ple: table rows exceed the gather's int row index");
+
+    // Inspect the actual table layout independently of the key/value bits.
+    // A Q6 head contains 24 words for 128 columns, not 192 Q4 columns.
+    auto heads = std::make_unique<MmapPleTable>();
+    bool q6_present = false;
+    if (heads->open(model_dir, pre + "ple_embedding.ngram_embedding.", I.hash->offsets, I.hash->sizes,
+                    I.row_dim, &q6_present)) {
+        I.sharded = std::move(heads);
+        I.sharded_readahead = allow_readahead;
+    } else if (q6_present) {
+        throw std::runtime_error("Ple: incomplete or malformed Q6 g64 n-gram heads for " + pre);
+    }
+    bool opened_per_head = !I.sharded;
+    for (uint32_t h = 0; !I.sharded && h < I.heads; ++h) {
         auto t = std::make_unique<mi::CpuMmapQ4Weight>();
         const std::string name = pre + "ple_embedding.ngram_embedding." + std::to_string(h);
         if (!t->open(model_dir, name)) {
@@ -543,7 +585,6 @@ void Ple::init(id<MTLDevice> dev, const std::string& model_dir, const mi::Safete
         if (t->out_dim() != I.hash->sizes[h] || t->in_dim() != I.row_dim)
             throw std::runtime_error("Ple: " + name + " is [" + std::to_string(t->out_dim()) + ", " + std::to_string(t->in_dim()) +
                                      "], the hash expects [" + std::to_string(I.hash->sizes[h]) + ", " + std::to_string(I.row_dim) + "]");
-        if (I.hash->sizes[h] > 0x7FFFFFFFull) throw std::runtime_error("Ple: table rows exceed the gather's int row index");
         I.table_ptrs.push_back(t.get());
         I.tables.push_back(std::move(t));
     }
@@ -552,10 +593,8 @@ void Ple::init(id<MTLDevice> dev, const std::string& model_dir, const mi::Safete
             I.readahead = std::make_unique<TableReadahead>();
             if (!I.readahead->open(model_dir, pre + "ple_embedding.ngram_embedding.", I.heads, I.row_dim)) I.readahead.reset();
         }
-    } else {
-        for (uint32_t h = 0; h < I.heads; ++h)
-            if (I.hash->sizes[h] > 0x7FFFFFFFull) throw std::runtime_error("Ple: table rows exceed the gather's int row index");
-        auto sh = std::make_unique<ShardedMmapQ4Table>();
+    } else if (!I.sharded) {
+        auto sh = std::make_unique<MmapPleTable>();
         if (!sh->open(model_dir, pre + "ple_embedding.ngram_embedding.shards.", I.hash->offsets, I.hash->sizes, I.row_dim) &&
             !sh->open(model_dir, "language_model." + pre + "ple_embedding.ngram_embedding.shards.", I.hash->offsets, I.hash->sizes, I.row_dim))
             throw std::runtime_error("Ple: cannot open n-gram table " + pre + "ple_embedding.ngram_embedding.{0..|shards.0..} in " + model_dir);
@@ -589,33 +628,35 @@ void Ple::init(id<MTLDevice> dev, const std::string& model_dir, const mi::Safete
 
     @autoreleasepool {
         id<MTLLibrary> ops_lib = (id<MTLLibrary>)mi::MetalContext::load_embedded_library(dev, "tfc_ops_m30.metallib");
-        id<MTLLibrary> hp_lib  = (id<MTLLibrary>)mi::MetalContext::load_embedded_library(dev, "tfc_hc_ple_m30.metallib");
-        if (ops_lib == nil || hp_lib == nil)
-            throw std::runtime_error("Ple: embedded tfc_ops/tfc_hc_ple metallibs unavailable");
-
-        for (uint32_t mr = 1u; mr <= 4u; ++mr) {
-            const std::string gname = "tfc_gemv_q4_m" + std::to_string(mr);
-            I.pso[PL_KEY1 + int(mr - 1u)] = ple_tfc_pipeline(
-                dev, ops_lib, gname,
-                {{mi::fc::FC_DIM_N, I.C}, {mi::fc::FC_DIM_K, I.E}, {mi::fc::FC_EPILOGUE, 0u}},
-                {{mi::fc::FC_ALIGNED16, key_a16}, {mi::fc::FC_ADD_RESIDUAL, false}, {mi::fc::FC_SKIP_LOGITS, false}});
-            I.pso[PL_VAL1 + int(mr - 1u)] = ple_tfc_pipeline(
-                dev, ops_lib, gname,
-                {{mi::fc::FC_DIM_N, d.D}, {mi::fc::FC_DIM_K, I.E}, {mi::fc::FC_EPILOGUE, 0u}},
-                {{mi::fc::FC_ALIGNED16, val_a16}, {mi::fc::FC_ADD_RESIDUAL, false}, {mi::fc::FC_SKIP_LOGITS, false}});
+        if (ops_lib == nil) throw std::runtime_error("Ple: embedded tfc_ops metallib unavailable");
+        if (I.key.bits != 4u || I.val.bits != 4u) I.ht.init(dev);
+        if (I.key.bits == 4u || I.val.bits == 4u) {
+            id<MTLLibrary> hp_lib = (id<MTLLibrary>)mi::MetalContext::load_embedded_library(dev, "tfc_hc_ple_m30.metallib");
+            if (hp_lib == nil) throw std::runtime_error("Ple: embedded tfc_hc_ple metallib unavailable");
+            for (uint32_t mr = 1u; mr <= 4u; ++mr) {
+                const std::string gname = "tfc_gemv_q4_m" + std::to_string(mr);
+                I.pso[PL_KEY1 + int(mr - 1u)] = ple_tfc_pipeline(
+                    dev, ops_lib, gname,
+                    {{mi::fc::FC_DIM_N, I.C}, {mi::fc::FC_DIM_K, I.E}, {mi::fc::FC_EPILOGUE, 0u}},
+                    {{mi::fc::FC_ALIGNED16, key_a16}, {mi::fc::FC_ADD_RESIDUAL, false}, {mi::fc::FC_SKIP_LOGITS, false}});
+                I.pso[PL_VAL1 + int(mr - 1u)] = ple_tfc_pipeline(
+                    dev, ops_lib, gname,
+                    {{mi::fc::FC_DIM_N, d.D}, {mi::fc::FC_DIM_K, I.E}, {mi::fc::FC_EPILOGUE, 0u}},
+                    {{mi::fc::FC_ALIGNED16, val_a16}, {mi::fc::FC_ADD_RESIDUAL, false}, {mi::fc::FC_SKIP_LOGITS, false}});
+            }
+            I.pso[PL_KEY8] = ple_tfc_pipeline(dev, hp_lib, "tfc_ple_gemm_m8_tn4",
+                                              {{mi::fc::FC_DIM_N, I.C}, {mi::fc::FC_DIM_K, I.E}},
+                                              {{mi::fc::FC_ALIGNED16, key_a8}});
+            I.pso[PL_KEYT] = ple_tfc_pipeline(dev, hp_lib, "tfc_ple_tiled_q4_store",
+                                              {{mi::fc::FC_DIM_N, I.C}, {mi::fc::FC_DIM_K, I.E}},
+                                              {{mi::fc::FC_ALIGNED16, key_a8}});
+            I.pso[PL_VAL8] = ple_tfc_pipeline(dev, hp_lib, "tfc_ple_gemm_m8_tn2",
+                                              {{mi::fc::FC_DIM_N, d.D}, {mi::fc::FC_DIM_K, I.E}},
+                                              {{mi::fc::FC_ALIGNED16, val_a8}});
+            I.pso[PL_VALT] = ple_tfc_pipeline(dev, hp_lib, "tfc_ple_tiled_q4_store",
+                                              {{mi::fc::FC_DIM_N, d.D}, {mi::fc::FC_DIM_K, I.E}},
+                                              {{mi::fc::FC_ALIGNED16, val_a8}});
         }
-        I.pso[PL_KEY8] = ple_tfc_pipeline(dev, hp_lib, "tfc_ple_gemm_m8_tn4",
-                                          {{mi::fc::FC_DIM_N, I.C}, {mi::fc::FC_DIM_K, I.E}},
-                                          {{mi::fc::FC_ALIGNED16, key_a8}});
-        I.pso[PL_KEYT] = ple_tfc_pipeline(dev, hp_lib, "tfc_ple_tiled_q4_store",
-                                          {{mi::fc::FC_DIM_N, I.C}, {mi::fc::FC_DIM_K, I.E}},
-                                          {{mi::fc::FC_ALIGNED16, key_a8}});
-        I.pso[PL_VAL8] = ple_tfc_pipeline(dev, hp_lib, "tfc_ple_gemm_m8_tn2",
-                                          {{mi::fc::FC_DIM_N, d.D}, {mi::fc::FC_DIM_K, I.E}},
-                                          {{mi::fc::FC_ALIGNED16, val_a8}});
-        I.pso[PL_VALT] = ple_tfc_pipeline(dev, hp_lib, "tfc_ple_tiled_q4_store",
-                                          {{mi::fc::FC_DIM_N, d.D}, {mi::fc::FC_DIM_K, I.E}},
-                                          {{mi::fc::FC_ALIGNED16, val_a8}});
         const uint32_t nv = d.D / (4u * PLE_GATE_TG);
         const uint32_t nv_cap = (nv <= 1u) ? 1u : ((nv <= 2u) ? 2u : ((nv <= 4u) ? 4u : 8u));
         I.pso[PL_GATE] = ple_tfc_pipeline(dev, ops_lib, "tfc_ple_gate_nv" + std::to_string(nv_cap),
@@ -672,7 +713,7 @@ void Ple::prepare(const int* tokens, uint32_t M) {
     __fp16* dst = static_cast<__fp16*>([I.emb[slot] contents]);
     const int* rows = reinterpret_cast<const int*>(I.rows.data());   // every row < 2^31 (checked in init)
     mi::CpuMmapQ4Weight* const* tabs = I.table_ptrs.data();
-    const ShardedMmapQ4Table* sh = I.sharded.get();
+    const MmapPleTable* sh = I.sharded.get();
     const TableReadahead* ra = I.readahead.get();
     const bool has_ra = (sh != nullptr) ? I.sharded_readahead : (ra != nullptr);
     const uint32_t heads = I.heads, rd = I.row_dim, E = I.E;
@@ -743,6 +784,10 @@ void Ple::encode(id<MTLComputeCommandEncoder> enc, id h, uint32_t M) {
     auto barrier = [&]() { if (enc.dispatchType == MTLDispatchTypeConcurrent) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers]; };
     barrier();   // h may have been written just before
     auto proj = [&](const Q4W& w, int role1, int role8, uint32_t m8_bn, int role_t, id<MTLBuffer> y, uint32_t N) {
+        if (w.bits != 4u) {
+            I.ht.encode(enc, w, x, 0, y, 0, M);
+            return;
+        }
         const QmmParamsHost qp{M, N, w.in, 0u};
         if (M <= 4) {
             [enc setComputePipelineState:I.pso[role1 + static_cast<int>(M) - 1]];

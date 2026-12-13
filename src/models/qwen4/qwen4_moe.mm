@@ -20,6 +20,7 @@
 #include "metal_ctx.hpp"
 #include "mometal_fc.h"
 #include "qwen4_parts.hpp"
+#include "ht_moe_metal.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -37,12 +38,25 @@ void expect(bool ok, const std::string& what) {
 
 bool is_bf16(const mi::TensorView& t) { return t.dtype == mi::DType::BF16; }
 
-void check_q4(const Q4W& q, const std::string& name, uint32_t experts, uint32_t out, uint32_t in) {
+// Only these two complete layouts have native kernels. Never dispatch a
+// partially matching layer through the packed Q4 fallback.
+bool mixed_layout(const MoeWeights& w) {
+    if (w.gate.bits == 4 && w.up.bits == 4 && w.down.bits == 4 &&
+        w.sh_gate.bits == 4 && w.sh_up.bits == 4 && w.sh_down.bits == 4 && w.sh_router.bits == 4)
+        return false;
+    if (w.gate.bits == 6 && w.up.bits == 6 && w.down.bits == 6 &&
+        w.sh_gate.bits == 8 && w.sh_up.bits == 8 && w.sh_down.bits == 8 && w.sh_router.bits == 16)
+        return true;
+    throw std::runtime_error("qwen4 moe: unsupported mixture of expert or shared gate formats");
+}
+
+void check_affine(const Q4W& q, const std::string& name, uint32_t experts, uint32_t out, uint32_t in) {
     expect(q.w.dtype == mi::DType::U32 && is_bf16(q.s) && is_bf16(q.b), name + ": expected U32 weight and bf16 scales/biases");
     expect(q.experts == experts && q.out == out && q.in == in,
            name + ": shape [" + std::to_string(q.experts) + ", " + std::to_string(q.out) + ", " + std::to_string(q.in) + "], expected [" +
                std::to_string(experts) + ", " + std::to_string(out) + ", " + std::to_string(in) + "]");
     const size_t groups = static_cast<size_t>(experts ? experts : 1) * out * (in / 64);
+    expect(q.w.nbytes == groups * 8u * q.bits, name + ": packed size");
     expect(q.s.nbytes == groups * 2 && q.b.nbytes == groups * 2, name + ": scales/biases size");
 }
 
@@ -61,13 +75,21 @@ MoeWeights load_moe(const mi::SafetensorsStore& st, const std::string& prefix) {
     expect(is_bf16(w.router) && w.router.shape.size() == 2, prefix + ".gate.weight: expected bf16 [E, D] (not quantized)");
     const uint32_t E = static_cast<uint32_t>(w.router.shape[0]), D = static_cast<uint32_t>(w.router.shape[1]);
     const uint32_t I = w.gate.out, SI = w.sh_gate.out;
-    check_q4(w.gate, prefix + ".switch_mlp.gate_proj", E, I, D);
-    check_q4(w.up, prefix + ".switch_mlp.up_proj", E, I, D);
-    check_q4(w.down, prefix + ".switch_mlp.down_proj", E, D, I);
-    check_q4(w.sh_gate, prefix + ".shared_expert.gate_proj", 0, SI, D);
-    check_q4(w.sh_up, prefix + ".shared_expert.up_proj", 0, SI, D);
-    check_q4(w.sh_down, prefix + ".shared_expert.down_proj", 0, D, SI);
-    check_q4(w.sh_router, prefix + ".shared_expert_gate", 0, 1, D);
+    check_affine(w.gate, prefix + ".switch_mlp.gate_proj", E, I, D);
+    check_affine(w.up, prefix + ".switch_mlp.up_proj", E, I, D);
+    check_affine(w.down, prefix + ".switch_mlp.down_proj", E, D, I);
+    check_affine(w.sh_gate, prefix + ".shared_expert.gate_proj", 0, SI, D);
+    check_affine(w.sh_up, prefix + ".shared_expert.up_proj", 0, SI, D);
+    check_affine(w.sh_down, prefix + ".shared_expert.down_proj", 0, D, SI);
+    if (mixed_layout(w)) {
+        const auto& sh = w.sh_router;
+        expect(is_bf16(sh.w) && !sh.s.valid() && !sh.b.valid() && sh.experts == 0 &&
+               sh.in == D && sh.out == 1 && sh.w.nbytes == size_t(D) * 2u,
+               prefix + ".shared_expert_gate: expected bf16 [1, D]");
+        expect(uint64_t(E) * D * I <= UINT32_MAX, prefix + ": expert indexing exceeds uint32");
+    } else {
+        check_affine(w.sh_router, prefix + ".shared_expert_gate", 0, 1, D);
+    }
     return w;
 }
 
@@ -82,6 +104,7 @@ struct Core {
     id<MTLDevice> dev = nil;
     Dims d;
     MoeShape shape;
+    HtMoe native;
     id<MTLComputePipelineState> pso[MOE_COUNT] = {};
     id<MTLComputePipelineState> f_router1 = nil, f_topk = nil, f_gu = nil, f_dn = nil;   // M=1..8 decode path
     id<MTLComputePipelineState> f_gu1 = nil, f_dn1 = nil;                  // M=1 tuned decode pipelines
@@ -116,6 +139,7 @@ struct Core {
     int stop_after = 0;           // > 0: record only the first stop_after dispatches (stage timing in tests)
 
     void init(id<MTLDevice> device, const Dims& dims) {
+        native = {};
         dev = device;
         d = dims;
         shape = MoeShape{d.D, d.E, d.K, d.I, d.SI, d.max_rows};
@@ -126,6 +150,7 @@ struct Core {
                (shape.K + 1u) * shape.I <= 12288u &&
                uint64_t(shape.max_rows) * shape.K <= 16384ull, "moe: unsupported MoE dimensions for offline TFC");
         @autoreleasepool {
+            if (d.mixed_moe) native.prepare(dev, d);
             id<MTLLibrary> moe_lib = (id<MTLLibrary>)mi::MetalContext::load_embedded_library(dev, "tfc_moe_m30.metallib");
             expect(moe_lib != nil, "embedded tfc_moe_m30.metallib unavailable");
             auto mk_tfc = [&](const std::string& fn_name, bool a16_v, bool with_a16, uint32_t imm_mask = 0u,
@@ -276,10 +301,68 @@ struct Core {
                "shared expert shapes do not match Dims");
     }
 
+    // Same scratch lifetime and barrier contract as encode(). No CPU writes into
+    // queue-visible state. Native PSOs have already been prepared at init().
+    void encode_native(id<MTLComputeCommandEncoder> enc, const MoeWeights& w, id x, id y,
+                       uint32_t M, id h = nil, id inject = nil) {
+        expect(native.decode != nil, "mixed MoE pipelines not initialized");
+        const bool dec = M <= MOE_DECODE_MAX_ROWS;
+        auto barrier = [&]() { if (enc.dispatchType == MTLDispatchTypeConcurrent) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers]; };
+        const MTLSize tg = MTLSizeMake(128, 1, 1);
+        const MTLSize simd = MTLSizeMake(32, 1, 1);
+        const int rp = dec ? MOE_ROUTER1_A16 : MOE_ROUTERT_A16;
+        [enc setComputePipelineState:pso[rp + (a16({&w.router}) ? 0 : 1)]];
+        bind_buffers(enc, {w.router, x, logits});
+        [enc setBytes:&M length:4 atIndex:3];
+        const MTLSize rg = dec ? MTLSizeMake(d.E / MOE_R1_ROWS, 1, 1)
+                               : MTLSizeMake(d.E / MOE_RT_BN, (M + MOE_RT_BM - 1) / MOE_RT_BM, 1);
+        [enc dispatchThreadgroups:rg threadsPerThreadgroup:tg];
+        [enc setComputePipelineState:native.shared];
+        bind_buffers(enc, {w.sh_router.w, x, sg});
+        [enc dispatchThreadgroups:MTLSizeMake(M, 1, 1) threadsPerThreadgroup:simd];
+        barrier();
+        [enc setComputePipelineState:f_topk];
+        bind_buffers(enc, {logits, idx, wt});
+        [enc dispatchThreadgroups:MTLSizeMake(M, 1, 1) threadsPerThreadgroup:simd];
+        barrier();
+
+        const uint32_t rows = dec ? M * (d.K + 1) : moe_max_items(shape, M, MOE_BMV);
+        if (!dec) {
+            [enc setComputePipelineState:pso[MOE_SORT8]];
+            bind_buffers(enc, {idx, sorted, items, nitems, counts});
+            [enc setBytes:&M length:4 atIndex:5];
+            [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(sort_tg, 1, 1)];
+            barrier();
+        }
+        [enc setComputePipelineState:native.gu];
+        bind_buffers(enc, {w.gate.w, w.gate.s, w.gate.b, w.up.w, w.up.s, w.up.b,
+                           w.sh_gate.w, w.sh_gate.s, w.sh_gate.b, w.sh_up.w, w.sh_up.s, w.sh_up.b,
+                           x, idx, mid, sorted, items, nitems});
+        [enc setBytes:&M length:4 atIndex:18];
+        [enc dispatchThreadgroups:MTLSizeMake(d.I / 4, rows, 1) threadsPerThreadgroup:tg];
+        barrier();
+        [enc setComputePipelineState:dec ? native.decode : native.down];
+        bind_buffers(enc, {w.down.w, w.down.s, w.down.b, w.sh_down.w, w.sh_down.s, w.sh_down.b, mid});
+        if (dec) {
+            const uint32_t rt[2] = {M, h ? 1u : 0u};
+            bind_buffers(enc, {idx, wt, sg, y}, 7);
+            [enc setBytes:rt length:sizeof(rt) atIndex:11];
+            // Unused HC arguments must still name valid buffers for Metal validation.
+            bind_buffers(enc, {h ? h : slots, inject ? inject : counts}, 12);
+            [enc dispatchThreadgroups:MTLSizeMake(d.D / 4, M, 1) threadsPerThreadgroup:tg];
+        } else {
+            bind_buffers(enc, {sorted, items, nitems, slots}, 7);
+            [enc dispatchThreadgroups:MTLSizeMake(d.D / 4, rows, 1) threadsPerThreadgroup:tg];
+            barrier();
+            encode_reduce(enc, y, M);
+        }
+    }
+
     void encode(id<MTLComputeCommandEncoder> enc, const MoeWeights& w, id x, id y, uint32_t M) {
         if (M == 0) return;
         expect(M <= d.max_rows, "M = " + std::to_string(M) + " exceeds max_rows = " + std::to_string(d.max_rows));
         check_weights(w);
+        if (mixed_layout(w)) return encode_native(enc, w, x, y, M);
         const int path = force_path != 0 ? force_path
                                          : (M <= MOE_DECODE_MAX_ROWS ? 1
                                                                      : (M <= MOE_GEMV_MAX_ROWS ? 3 : (M < kTiled64MinRows ? 2 : 4)));
@@ -418,6 +501,7 @@ struct Core {
         if (M == 0) return;
         expect(M >= kTiled64MinRows && M <= d.max_rows, "encode_routed M out of range");
         check_weights(w);
+        expect(!mixed_layout(w), "mixed Q6/Q8 MoE requires GPU-only execution");
         const uint32_t rt = M;
         auto barrier = [&]() { if (enc.dispatchType == MTLDispatchTypeConcurrent) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers]; };
         auto tv = [&](const mi::TensorView& t, NSUInteger i) { [enc setBuffer:(id<MTLBuffer>)t.buffer offset:t.offset atIndex:i]; };
@@ -494,6 +578,10 @@ struct Core {
     bool encode_inject(id<MTLComputeCommandEncoder> enc, const MoeWeights& w, id x, id y, id h, id inject, uint32_t M) {
         if (M == 0 || M > MOE_DECODE_MAX_ROWS || force_path != 0 || stop_after != 0) return false;
         check_weights(w);
+        if (mixed_layout(w)) {
+            encode_native(enc, w, x, y, M, h, inject);
+            return true;
+        }
         const uint32_t rt = M, K = d.K;
         auto barrier = [&]() { if (enc.dispatchType == MTLDispatchTypeConcurrent) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers]; };
         if (M == 1u) {

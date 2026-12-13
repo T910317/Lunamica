@@ -229,7 +229,9 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
         }
         if (static_cast<int>(li) == throw_at) throw std::runtime_error("qwen4: test failure at layer " + std::to_string(li));
         const bool br_edit = edit.has_branch(li);
-        const bool br_inj = (M <= q4m::Branches::kDecodeRows) && !br_edit;
+        // Only the Q4 output projection can add y into h in the same dispatch.
+        // Other layouts produce y separately, then use the HC inject/mix below.
+        const bool br_inj = small && !br_edit && (L.attn ? L.at.o.bits : L.gdn.out.bits) == 4u;
         if (L.attn) {
             const q4m::KvCache& kc = kv[static_cast<size_t>(st.state)];
             if (!ctx.supports_residency_set()) use_kv_slab_resources(enc, kc, kv_pool.num_slabs(), true);
@@ -247,7 +249,7 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
         }
         cut(L.attn ? kProfAttn : kProfGdn);
         if (st.is_final_pass) dump_act(li, 2, y);
-        if (!br_inj) {   // M >= 4 (or runtime branch edit): inject y and run mlp_hc mix
+        if (!br_inj) {   // The branch wrote y but did not update h.
             hc.encode_inject_mix(enc, L.mlp_hc, h, y, x, inject, M);
         } else {
             hc.encode_mix(enc, L.mlp_hc, h, x, inject, M);

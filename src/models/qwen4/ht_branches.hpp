@@ -1,0 +1,177 @@
+// Lunamica HT01. Native MLX affine g64 Q6/Q8 and BF16 dense projections.
+// Input rows are FP16 and outputs FP32, matching the Qwen4 branch scratch ABI.
+// Only non-Q4 models initialize this library. Never allocate expanded weights.
+#pragma once
+
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#include "metal_bind.hpp"
+#include "safetensors.hpp"
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+
+namespace q4m {
+class HtBranches {
+    id<MTLComputePipelineState> vec_ = nil, tiled_ = nil;
+    struct Args {
+        uint32_t m, n, k, bits, head, write;
+    };
+    static constexpr const char* source_ = R"MSL(
+#include <metal_stdlib>
+#include <metal_simdgroup_matrix>
+using namespace metal;
+struct Args { uint m, n, k, bits, head, write; };
+struct Candidate { uint idx; float val; };
+inline float read_bf(ushort v) { return as_type<float>(uint(v) << 16u); }
+
+// K is a multiple of 64. Every lane owns two adjacent codes, so the
+// little-endian Q6 pair always lies within two bytes, including the last pair.
+inline float2 weight_pair(const device uchar* w, const device ushort* scales,
+                          const device ushort* biases, uint idx, uint bits) {
+    if (bits == 16u) {
+        const device ushort* b = (const device ushort*)w;
+        return float2(read_bf(b[idx]), read_bf(b[idx + 1u]));
+    }
+    float2 code;
+    if (bits == 8u) {
+        code = float2(w[idx], w[idx+1u]);
+    } else {
+        const uint addr = (idx >> 2u) * 3u + ((idx >> 1u) & 1u);
+        const uint pair = (uint(w[addr]) | (uint(w[addr+1u]) << 8u)) >> ((idx & 2u) * 2u);
+        code = float2(pair & 63u, (pair >> 6u) & 63u);
+    }
+    return fma(code, float2(read_bf(scales[idx>>6u])), float2(read_bf(biases[idx>>6u])));
+}
+
+// One SIMD group per output vocabulary column. In head mode emit the same
+// 8-column partial maxima ABI as tfc_argmax2, even if the caller skips logits.
+kernel void ht_vec(const device uchar* w [[buffer(0)]], const device ushort* s [[buffer(1)]],
+                   const device ushort* b [[buffer(2)]], const device half* x [[buffer(3)]],
+                   device float* y [[buffer(4)]], device Candidate* parts [[buffer(5)]],
+                   constant Args& p [[buffer(6)]], uint2 tg [[threadgroup_position_in_grid]],
+                   uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float scores[8];
+    const uint col = tg.x * 8u + sg, row = tg.y;
+    float2 acc = 0.0f;
+    if (col < p.n) {
+        for (uint k=lane*2u; k<p.k; k+=64u) {
+            const float2 weight = weight_pair(w,s,b,col*p.k+k,p.bits);
+            acc = fma(weight, float2(x[row*p.k+k],x[row*p.k+k+1u]), acc);
+        }
+    }
+    const float val=simd_sum(acc.x+acc.y);
+    if (lane==0u) {
+        if (p.write && col<p.n) y[row*p.n+col]=val;
+        if (p.head) scores[sg]=col<p.n ? val : -INFINITY;
+    }
+    if (p.head) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (sg==0u && lane==0u) {
+            Candidate best={0u,-INFINITY};
+            for (uint i=0u; i<8u; ++i)
+                if (isfinite(scores[i]) && scores[i] > best.val) best=Candidate{tg.x*8u+i,scores[i]};
+            parts[tg.y*((p.n+7u)/8u)+tg.x]=best;
+        }
+    }
+}
+
+// 32x32 prefill tile. Keep the unpacked values in threadgroup memory only.
+// Four SIMD groups each produce a 16x16 quadrant, including non-aligned tails.
+kernel void ht_tiled(const device uchar* w [[buffer(0)]], const device ushort* s [[buffer(1)]],
+                     const device ushort* b [[buffer(2)]], const device half* x [[buffer(3)]],
+                     device float* y [[buffer(4)]], constant Args& p [[buffer(6)]],
+                     uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                     uint sg [[simdgroup_index_in_threadgroup]]) {
+    threadgroup float lhs[1024], rhs[1024];
+    const uint m0=32u*tg.y, n0=32u*tg.x;
+    const uint sm=(sg>>1u)*16u, sn=(sg&1u)*16u;
+    simdgroup_float8x8 acc[2][2];
+    for (uint i=0;i<2;i++) for (uint j=0;j<2;j++)
+        acc[i][j]=make_filled_simdgroup_matrix<float,8,8>(0.0f);
+    for (uint k0=0u;k0<p.k;k0+=32u) {
+        for (uint t=tid*2u;t<1024u;t+=256u) {
+            const uint r=t/32u, k=k0+(t%32u);
+            const uint xi=(m0+r)*p.k+k;
+            const float2 pair=(n0+r)<p.n ? weight_pair(w,s,b,(n0+r)*p.k+k,p.bits) : float2(0.0f);
+            lhs[t]   = m0+r<p.m ? float(x[xi]) : 0.0f;
+            lhs[t+1] = m0+r<p.m ? float(x[xi+1]) : 0.0f;
+            rhs[t]   = pair.x;
+            rhs[t+1] = pair.y;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint kk=0u;kk<32u;kk+=8u) {
+            simdgroup_float8x8 a[2], v[2];
+            for (uint r=0;r<2;r++) {
+                simdgroup_load(a[r], lhs+(sm+r*8u)*32u+kk, 32u);
+                simdgroup_load(v[r], rhs+(sn+r*8u)*32u+kk, 32u, ulong2(0), true);
+            }
+            for (uint i=0;i<2;i++) for (uint j=0;j<2;j++)
+                simdgroup_multiply_accumulate(acc[i][j],a[i],v[j],acc[i][j]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    for (uint i=0;i<2;i++) for (uint j=0;j<2;j++)
+        simdgroup_store(acc[i][j],lhs+(sm+i*8u)*32u+sn+j*8u,32u);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint t=tid;t<1024u;t+=128u) {
+        const uint row=m0+t/32u, col=n0+t%32u;
+        if (row<p.m && col<p.n) y[row*p.n+col]=lhs[t];
+    }
+}
+)MSL";
+
+public:
+    void init(id<MTLDevice> dev) {
+        if (vec_ && tiled_) return;
+        @autoreleasepool {
+            NSError* error = nil;
+            MTLCompileOptions* options = [MTLCompileOptions new];
+            options.languageVersion = MTLLanguageVersion3_0;
+            id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:source_]
+                                                    options:options error:&error];
+            if (!lib) throw std::runtime_error(std::string("qwen4 HT: ") + error.localizedDescription.UTF8String);
+            auto make = [&](NSString* name, NSUInteger width) {
+                id<MTLFunction> fn = [lib newFunctionWithName:name];
+                if (!fn) throw std::runtime_error("qwen4 HT: missing Metal function");
+                NSError* e = nil;
+                auto pso = [dev newComputePipelineStateWithFunction:fn error:&e];
+                if (!pso) throw std::runtime_error(std::string("qwen4 HT: ") + e.localizedDescription.UTF8String);
+                if (pso.threadExecutionWidth != 32 || pso.maxTotalThreadsPerThreadgroup < width)
+                    throw std::runtime_error("qwen4 HT: unsupported SIMD width or threadgroup limit");
+                return pso;
+            };
+            vec_ = make(@"ht_vec", 256);
+            tiled_ = make(@"ht_tiled", 128);
+        }
+    }
+
+    template<class Weight>
+    void encode(id<MTLComputeCommandEncoder> enc, const Weight& w, id x, size_t xo, id y, size_t yo,
+                uint32_t rows, id parts = nil, size_t po = 0, bool write = true) const {
+        const bool bf = w.bits == 16u;
+        const uint64_t elements = uint64_t(w.in) * w.out;
+        if (!vec_ || !tiled_ || (w.bits != 6u && w.bits != 8u && !bf) || w.experts || !elements ||
+            !rows || (w.in & 63u) || elements > UINT32_MAX || uint64_t(rows)*std::max(w.in,w.out) > UINT32_MAX ||
+            w.w.dtype != (bf ? mi::DType::BF16 : mi::DType::U32) || !w.w.valid() ||
+            w.w.nbytes != elements*w.bits/8u || (w.w.offset & 1u) ||
+            (!bf && (w.s.dtype != mi::DType::BF16 || w.b.dtype != mi::DType::BF16 || !w.s.valid() || !w.b.valid() ||
+                     w.s.nbytes != elements/32u || w.b.nbytes != elements/32u || ((w.s.offset|w.b.offset)&1u))) ||
+            (!parts && !write))
+            throw std::runtime_error("qwen4 HT: unsupported dense projection or malformed weight");
+        const Args args{rows, w.out, w.in, w.bits, uint32_t(parts != nil), uint32_t(write)};
+        const bool tiled = !parts && rows >= 8;
+        [enc setComputePipelineState:tiled ? tiled_ : vec_];
+        bind_buffers(enc, {w.w, bf ? w.w : w.s, bf ? w.w : w.b, {x,xo}, {y,yo}});
+        [enc setBytes:&args length:sizeof(args) atIndex:6];
+        if (tiled) {
+            [enc dispatchThreadgroups:MTLSizeMake((w.out+31u)/32u,(rows+31u)/32u,1)
+                threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+        } else {
+            [enc setBuffer:(id<MTLBuffer>)(parts ? parts : y) offset:parts ? po : yo atIndex:5];
+            [enc dispatchThreadgroups:MTLSizeMake((w.out+7u)/8u,rows,1)
+                threadsPerThreadgroup:MTLSizeMake(256,1,1)];
+        }
+    }
+};
+} // namespace q4m

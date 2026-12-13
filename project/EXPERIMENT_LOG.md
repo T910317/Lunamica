@@ -13,3 +13,9 @@
 - 三組各 155 筆取值全部通過。每組五筆繁中樣本皆達長度上限，另列速度。五輪數據、SHA 和重算方法見 [研究頁](../docs/research/README.md)。
 - 2026-12-13 隔離測試後恢復原服務，前後模型清單相同。正式服務就緒、生成標題、工具名稱與參數、Responses 及跨機回讀均通過。測試監聽已關閉。原始服務記錄只保存在實驗環境。
 - 卸載背景 8B 後依原順序重跑 15 次，三組共 465 筆取值全對，另有 15 筆限長生成。再次核對正式服務復原。兩組結果都由免模型測試重算。見[重測數據](../docs/research/abc-unloaded/summary.json)。
+
+## HT01 原生混合精度實驗
+
+- 從 develop 的 2e48b427e02a3371cd56bf77ba78ca520dd773c4 分支開始。保留原版 Q4 路徑。第一個原生目標是已融合 HC 的 MLX affine g64，路由專家與 PLE 表使用 Q6，共享專家、詞嵌入、注意力與輸出頭使用 Q8，HC、路由與 GDN 小投影使用 BF16。
+- 實驗以 GPU 為限，停用 Tile288、ANE、迴圈和推測解碼。透過 `--ane-models off --no-ane-share --no-loop --no-dflash --mtp off --no-pld --kv-bits 8` 重現。保留原始權重，無需轉檔。
+- `bash scripts/check-ht01.sh` 測試合成權重、佈局錯誤、Metal 單元與投影邊界。原生建置另用 `bash scripts/check-lunamica.sh`。全模型、長文、混語與工具呼叫須另做實機驗收。

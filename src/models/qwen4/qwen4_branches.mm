@@ -1,4 +1,5 @@
 #include "qwen4_impl.hpp"
+#include "ht_branches.hpp"
 
 namespace q4m {
 
@@ -38,6 +39,7 @@ struct Branches::Impl {
     BranchDims d;
     uint32_t gpu_cores = 16;
     double bw_gbs = 200.0;
+    HtBranches ht;
     mi::blocks::LinearExec lin_exec;
     mi::blocks::GdnExec gdn_exec;
     mi::blocks::AttnExec attn_exec;
@@ -78,6 +80,19 @@ struct Branches::Impl {
     // LM head on M <= kVerifyRows rows (head_mma_max for M = 2..8, gemv_rows otherwise, then argmax2 per row).
     void head_rows_impl(id<MTLComputeCommandEncoder> enc, const Q4W& head, id x, size_t x_off, id logits, size_t logits_off,
                         id argmax_out, size_t argmax_off, uint32_t M, uint32_t parts_row0, bool write_logits) const {
+        if (head.bits != 4u) {
+            if (head.out != head_n || head.in != head_k || parts_row0 + M > kVerifyRows)
+                throw std::runtime_error("qwen4 HT: bad LM head shape or scratch offset");
+            const uint32_t n_tg = ceil_div(head.out, 8u);
+            const size_t parts_off = size_t(parts_row0) * n_tg * 8u;
+            ht.encode(enc, head, x, x_off, logits, logits_off, M, parts, parts_off, write_logits);
+            barrier(enc);
+            [enc setComputePipelineState:(id<MTLComputePipelineState>)argmax2];
+            bind_buffers(enc, {{parts, parts_off}, {argmax_out, argmax_off}});
+            [enc setBytes:&n_tg length:sizeof(n_tg) atIndex:2];
+            [enc dispatchThreadgroups:MTLSizeMake(1, M, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            return;
+        }
         if (head_rows_m[0] == nil || head.out != head_n || head.in != head_k)
             throw std::runtime_error("qwen4: the LM head kernels were not generated for this weight");
         if (parts_row0 + M > kVerifyRows) throw std::runtime_error("qwen4: LM head rows past the argmax scratch");
@@ -142,12 +157,17 @@ void Branches::init(id<MTLDevice> dev, const BranchDims& d, const std::vector<co
                                (1u << mi::LIN16_ST) | (1u << mi::LIN24_ST) | (1u << mi::LINT_ST);
     std::vector<mi::LinearShape> shapes;
     bool any_tiled = false;
+    bool mixed = head && head->bits != 4u;
     auto raw_aligned16 = [](const Q4W& w) -> bool {
         return (w.w.offset & 15u) == 0u && (w.s.offset & 1u) == 0u && (w.b.offset & 1u) == 0u && (w.in & 31u) == 0u;
     };
     for (const Q4W* w : linears) {
         if (w == nullptr || w->out == 0) continue;
         if (w->experts != 0) throw std::runtime_error("qwen4: Branches::init takes plain matrices, not stacked experts");
+        if (w->bits != 4u) {
+            mixed = true;
+            continue;
+        }
         if (w->tile.valid()) any_tiled = true;
         std::string why;
         if (!mi::linear_supported(w->out, w->in, &why)) continue;   // the a/b projections (out = Hv) have their own kernels
@@ -161,6 +181,7 @@ void Branches::init(id<MTLDevice> dev, const BranchDims& d, const std::vector<co
             if (!have_t) shapes.push_back(mi::LinearShape{w->out, w->in, true, roles});
         }
     }
+    if (mixed) I.ht.init(dev);
     if (head != nullptr) {
         if (head->in != d.D || head->out % 8u != 0u) throw std::runtime_error("qwen4: lm_head must be [V, hidden] with V % 8 == 0");
         I.head_n = head->out;
@@ -261,7 +282,7 @@ void Branches::init(id<MTLDevice> dev, const BranchDims& d, const std::vector<co
         if (tfc_lib == nil) throw std::runtime_error("qwen4: embedded tfc_ops_m30.metallib unavailable");
         I.tr_h2h = make_pipeline(dev, tfc_lib, "tfc_ane_transpose_f16_f16", 0x0u);
         I.tr_h2f = make_pipeline(dev, tfc_lib, "tfc_ane_transpose_f16_f32", 0x0u);
-        if (head != nullptr) {
+        if (head != nullptr && head->bits == 4u) {
             I.head_max = make_tfc_pipeline(
                 dev, tfc_lin_lib, "tfc_lin_gemv1_argmax",
                 {{mi::fc::FC_DIM_N, head->out}, {mi::fc::FC_DIM_K, head->in}}, {}, 0x7u, true);
@@ -586,6 +607,10 @@ void Branches::zero(const GdnState& s) {
 
 void Branches::encode_linear(id<MTLComputeCommandEncoder> enc, const Q4W& w, id x, size_t x_off, id y, size_t y_off,
                              uint32_t M) {
+    if (w.bits != 4u) {
+        impl_->ht.encode(enc, w, x, x_off, y, y_off, M);
+        return;
+    }
     impl_->lin_exec.encode_linear(enc, as_q4_ref(w), x, x_off, y, y_off, M, /*add_res=*/false);
 }
 
@@ -598,13 +623,15 @@ void Branches::encode_gdn(id<MTLComputeCommandEncoder> enc, const GdnWeights& w,
     if (w.a.out != d.Hv || w.b.out != d.Hv || w.qkv.out != d.C() || w.z.out != d.Hv * d.Dv || w.out.out != d.D)
         throw std::runtime_error("qwen4: GatedDeltaNet weights do not match the configured shapes");
     if (h != nil && M > kDecodeRows) throw std::runtime_error("qwen4: encode_gdn fuses the inject only up to kDecodeRows rows");
+    const bool q4_input = w.qkv.bits == 4u && w.z.bits == 4u && w.a.bits == 4u && w.b.bits == 4u;
     if (v != nullptr) {
+        if (!q4_input || w.out.bits != 4u) throw std::runtime_error("qwen4 HT: speculative verify is disabled");
         if (M > kVerifyRows) throw std::runtime_error("qwen4: a verify call takes at most " + std::to_string(kVerifyRows) + " rows");
         encode_gdn_verify(enc, w, s, x, y, M, *v, h, inject, flush_keep);
         return;
     }
 
-    if (M <= kDecodeRows && ((M <= 2u && I.gdn_in != nil) || (M >= 3u && I.gdn_in_m8 != nil))) {
+    if (q4_input && M <= kDecodeRows && ((M <= 2u && I.gdn_in != nil) || (M >= 3u && I.gdn_in_m8 != nil))) {
         // Fused 1..8 row GDN input projection (qkv + z + a + b in one dispatch), then fused core, then out_proj + inject.
         const uint32_t total_n = d.C() + d.Hv * d.Dv + 2u * d.Hv;
         if (M == 1u) {
@@ -768,7 +795,12 @@ void Branches::encode_gdn_core(id<MTLComputeCommandEncoder> enc, const GdnWeight
     const BranchDims& d = I.d;
     const bool wy = M >= kWyMinRows;
     if (M <= kDecodeRows && !z_ready) throw std::runtime_error("qwen4: encode_gdn_core needs z for up to kDecodeRows rows");
-    {   // a and b [M, Hv] (float32)
+    if (w.a.bits != 4u || w.b.bits != 4u) {
+        if (w.a.bits == 4u || w.b.bits == 4u)
+            throw std::runtime_error("qwen4 HT: GDN a and b cannot mix Q4 with other formats");
+        encode_linear(enc, w.a, x, 0, I.a, 0, M);
+        encode_linear(enc, w.b, x, 0, I.b, 0, M);
+    } else {   // a and b [M, Hv] (float32)
         const QmmParams qp{M, d.Hv, d.D, 0u};
         [enc setComputePipelineState:(id<MTLComputePipelineState>)(M <= 8u ? I.ab8 : I.ab16)];
         bind_buffers(enc, {w.a.w, w.a.s, w.a.b, w.b.w, w.b.s, w.b.b, x, I.a, I.b});
@@ -822,6 +854,7 @@ void Branches::encode_out(id<MTLComputeCommandEncoder> enc, const Q4W& w, id x, 
         encode_linear(enc, w, x, 0, y, 0, M);
         return;
     }
+    if (w.bits != 4u) throw std::runtime_error("qwen4 HT: output needs the separate HC inject path");
     const Impl::OutInjSet* found = nullptr;
     for (const Impl::OutInjSet& s : I.out_inj)
         if (s.k == w.in) found = &s;
@@ -872,7 +905,9 @@ void Branches::encode_attn(id<MTLComputeCommandEncoder> enc, const AttnWeights& 
     id kv1 = d.paged_kv ? phys_pt : c.v;
     const bool can_fused_attn_m2 = (M <= 2u) && ((qsa && I.attn_in_dense != nil && I.attn_in_sparse != nil) || (!qsa && I.attn_in3 != nil));
     const bool can_fused_attn_m8 = (M >= 3u && M <= kDecodeRows) && ((qsa && I.attn_in_dense_m8 != nil && I.attn_in_sparse_m8 != nil) || (!qsa && I.attn_in3_m8 != nil));
-    if (can_fused_attn_m2 || can_fused_attn_m8) {
+    const bool q4_input = w.q.bits == 4u && w.k.bits == 4u && w.v.bits == 4u &&
+                          (!qsa || (sparse ? w.idx.proj : w.idx.proj_k).bits == 4u);
+    if (q4_input && (can_fused_attn_m2 || can_fused_attn_m8)) {
         const Q4W& iw = qsa ? (sparse ? w.idx.proj : w.idx.proj_k) : w.v;
         const uint32_t total_n = w.q.out + w.k.out + w.v.out + (qsa ? iw.out : 0u);
         if (M == 1u) {
@@ -1219,6 +1254,10 @@ void Branches::encode_attn_sparse(id<MTLComputeCommandEncoder> enc, const KvCach
 void Branches::encode_head_argmax(id<MTLComputeCommandEncoder> enc, const Q4W& head, id x, size_t x_off, id logits,
                                   id argmax_out, size_t logits_off, size_t argmax_off, bool skip_logits) {
     const Impl& I = *impl_;
+    if (head.bits != 4u) {
+        I.head_rows_impl(enc, head, x, x_off, logits, logits_off, argmax_out, argmax_off, 1u, 0u, !skip_logits);
+        return;
+    }
     if (I.head_max == nil || head.out != I.head_n || head.in != I.head_k)
         throw std::runtime_error("qwen4: the LM head kernels were not generated for this weight");
     const uint32_t n_tg = ceil_div(head.out, 8u);
