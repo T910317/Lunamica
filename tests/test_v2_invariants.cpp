@@ -1063,6 +1063,24 @@ void test_qwen4_chat_tools() {
           !allowed(R"({"name":"other","name":"read","arguments":{"id":"A"}})") &&
           !allowed(R"({"name":"read","arguments":{"id":"B","id":"A"}})"),
           "json_content_must_not_become_an_unrelated_call");
+    const ToolSchemaMap flags{{"query", {{"enabled", "boolean"}, {"label", "string"}}}};
+    auto flags_match = [&](std::string_view input, const std::string& expected) {
+        std::string name, args;
+        std::string xml = "<function=query><parameter=enabled>" + std::string(input) +
+                          "</parameter><parameter=label>False</parameter></function>";
+        return parse_qwen_tool_call(xml, flags, name, args, true) && name == "query" && args == expected;
+    };
+    check(flags_match("True", R"({"enabled":true,"label":"False"})") &&
+          flags_match("False", R"({"enabled":false,"label":"False"})") &&
+          flags_match("true", R"({"enabled":true,"label":"False"})") &&
+          flags_match("yes", R"({"enabled":"yes","label":"False"})"),
+          "only_an_explicit_boolean_xml_parameter_normalizes_True_and_False");
+    const auto booleans = mi::parse_json(R"({"messages":[{"role":"user","content":"list"}],
+        "tools":[{"type":"function","function":{"name":"query","parameters":{
+        "type":"object","properties":{"enabled":{"type":"boolean"}}}}}]})");
+    check(parse_openai_chat_payload(booleans, msgs, images, tools, bp, effort, system_first, suppress, error,
+                                    false, "none", &policy) && msgs.front().content.find("true or false") != std::string::npos,
+          "boolean_schema_provides_xml_value_guidance");
     const auto forced = mi::parse_json(R"({"messages":[{"role":"user","content":"read A"}],
         "tool_choice":"required","tools":[{"type":"function","function":{"name":"read"}},
                                           {"type":"function","function":{"name":"list"}}]})");

@@ -199,6 +199,10 @@ inline bool parse_qwen_tool_call(const std::string& body, const ToolSchemaMap& s
             if (expected_type == "nullable_string") {
                 if (raw_val == "null") args_obj[pname] = nullptr;
                 else args_obj[pname] = raw_val;
+            } else if (strict && expected_type == "boolean" && (raw_val == "True" || raw_val == "False")) {
+                // XML parameter text sometimes uses Python casing. Do not coerce JSON strings,
+                // similarly named string fields, numbers or ambiguous truthy values.
+                args_obj[pname] = (raw_val == "True");
             } else if (expected_type != "string") {
                 try {
                     args_obj[pname] = decode(raw_val);
@@ -869,6 +873,14 @@ struct Qwen4ToolPolicy {
               "Do not simulate the result."
             : "When a tool is needed, use the exact XML format in the tool instructions. "
               "Never invent results or claim execution. Wait for the tool response.";
+        const bool has_boolean = std::any_of(selected.begin(), selected.end(), [](const auto& item) {
+            const auto& props = item.second["properties"].as_object();
+            return std::any_of(props.begin(), props.end(), [](const auto& prop) {
+                return prop.second["type"].as_string() == "boolean";
+            });
+        });
+        if (has_boolean)
+            guide.content += " For boolean parameters, put lowercase true or false inside the XML parameter tag.";
         msgs.push_back(std::move(guide));
     }
 };
