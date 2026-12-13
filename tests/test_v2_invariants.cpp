@@ -1031,7 +1031,8 @@ void test_qwen4_chat_tools() {
     check(parse_openai_chat_payload(request, msgs, images, tools, bp, effort, system_first, suppress, error,
                                     false, "none", &policy)
           && msgs.size() == 2 && msgs.front().role == "system" &&
-          msgs.front().content.find("<tool_call>") != std::string::npos && msgs.back().content == "read A",
+          msgs.front().content.find("XML") != std::string::npos &&
+          msgs.front().content.find("<tool_call>") == std::string::npos && msgs.back().content == "read A",
           "qwen4_auto_instructs_tool_call_preserving_user_input");
     const auto specific = mi::parse_json(R"({"messages":[{"role":"user","content":"read A"}],
         "tool_choice":{"type":"function","function":{"name":"read"}},

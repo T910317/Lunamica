@@ -864,9 +864,11 @@ struct Qwen4ToolPolicy {
     void guide(std::vector<ChatMessage>& msgs) const {
         ChatMessage guide;
         guide.role = "system";
-        guide.content = required ? "Call a provided function now. Emit only the specified <tool_call> block. "
-                                 : "When a tool is needed, emit only the specified <tool_call> block. ";
-        guide.content += "Never invent results or claim execution. Wait for the tool response.";
+        guide.content = required
+            ? "You must call a provided function in the exact XML format. Only issue the tool call. "
+              "Do not simulate the result."
+            : "When a tool is needed, use the exact XML format in the tool instructions. "
+              "Never invent results or claim execution. Wait for the tool response.";
         msgs.push_back(std::move(guide));
     }
 };
