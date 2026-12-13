@@ -27,7 +27,16 @@ int main() {
     for (int64_t elapsed : {-1LL, 0LL, 1999999LL, 2000000LL, 9999999999LL}) {
         const bool want = mode == 1 && n > 0 && (elapsed >= 2000000 || n >= 112);
         check(luna_park_v1(mode, n, elapsed) == want);
-        check(mi::server_detail::park_cpp(mode, n, elapsed) == want);
+        check(mi::server_detail::park_cpp(mode, n, elapsed, 2000000) == want);
+    }
+    for (int n : {-1, 0, 5, 7, 8, INT32_MAX})
+    for (int64_t t : {-1LL, 0LL, 2499999LL, 2500000LL, 4100000LL, 4100001LL, 9999999999LL}) {
+        const int64_t grant = n<0 || n>=8 || t<0 || t>4100000 ? 0 :
+                              (t<2500000 ? 2000000 : 4500000-t);
+        check(luna_loan_us_v1(n, t) == grant);
+        check(mi::server_detail::loan_us_cpp(n, t) == grant);
+        check(luna_park_v2(1, 10, 600000, grant) == (grant <= 600000));
+        check(mi::server_detail::park_cpp(1, 10, 600000, grant) == (grant <= 600000));
     }
     for (int used : {INT32_MIN, -1, 0, 1, 6, 7, 8, 9, INT32_MAX})
     for (int64_t elapsed : {-1LL, 0LL, 1LL, 2499999LL, 2500000LL, 2500001LL, 9999999999LL}) {

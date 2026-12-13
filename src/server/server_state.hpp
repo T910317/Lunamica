@@ -82,6 +82,7 @@ struct ServerState {
     std::condition_variable night_cv;
     bool night_invite = false;
     bool night_interactive = false;
+    int64_t night_loan_us = 0;
     bool night_done = false;
     // A successful shared branch is a short-lived scheduling hint, not a cache key.
     // Protected by infer_mtx. No prompt data or request references retained.

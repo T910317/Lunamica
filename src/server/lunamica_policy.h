@@ -5,7 +5,9 @@ extern "C" {
 #endif
 uint8_t luna_short_v1(uint8_t eligible, uint64_t prompt, int64_t limit);
 uint8_t luna_interactive_v1(uint8_t mode, uint64_t prompt, int64_t limit);
+int64_t luna_loan_us_v1(int32_t used, int64_t elapsed_us);
 uint8_t luna_park_v1(uint8_t guest, int32_t generated, int64_t elapsed_us);
+uint8_t luna_park_v2(uint8_t guest, int32_t generated, int64_t elapsed_us, int64_t loan_us);
 int32_t luna_short3_v1(int32_t waiting);
 uint8_t luna_recheck_v1(int32_t round, int32_t prev, int32_t pos, int32_t end, int32_t waiting);
 uint8_t luna_admit8_v1(int32_t used, int64_t elapsed_us);

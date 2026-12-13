@@ -22,15 +22,28 @@ inline bool interactive_candidate(uint8_t mode, uint64_t prompt, int64_t limit) 
 #endif
 }
 
-inline bool park_cpp(uint8_t guest, int generated, int64_t elapsed_us) {
-    return guest == 1 && generated > 0 && (generated >= 112 || elapsed_us >= 2000000);
+inline int64_t loan_us_cpp(int used, int64_t elapsed_us) {
+    if (used < 0 || used >= 8 || elapsed_us < 0 || elapsed_us > 4100000) return 0;
+    return std::min<int64_t>(2000000, 4500000 - elapsed_us);
 }
 
-inline bool park_guest(bool guest, int generated, int64_t elapsed_us) {
+inline int64_t mixed_loan_us(int used, int64_t elapsed_us) {
 #ifdef LUNAMICA_RUST
-    return luna_park_v1(guest, generated, elapsed_us);
+    return luna_loan_us_v1(used, elapsed_us);
 #else
-    return park_cpp(guest, generated, elapsed_us);
+    return loan_us_cpp(used, elapsed_us);
+#endif
+}
+
+inline bool park_cpp(uint8_t guest, int generated, int64_t elapsed_us, int64_t loan_us) {
+    return guest == 1 && generated > 0 && (generated >= 112 || elapsed_us >= loan_us);
+}
+
+inline bool park_guest(bool guest, int generated, int64_t elapsed_us, int64_t loan_us) {
+#ifdef LUNAMICA_RUST
+    return luna_park_v2(guest, generated, elapsed_us, loan_us);
+#else
+    return park_cpp(guest, generated, elapsed_us, loan_us);
 #endif
 }
 

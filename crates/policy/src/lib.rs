@@ -20,11 +20,27 @@ pub extern "C" fn luna_interactive_v1(mode: u8, prompt: u64, limit: i64) -> u8 {
     )
 }
 
+/// Only a mixed batch gets the longer allowance. Stop admitting with
+/// less than 400 ms left, and never grant more than one 2 s slice.
+#[no_mangle]
+pub extern "C" fn luna_loan_us_v1(used: i32, elapsed_us: i64) -> i64 {
+    if (0..8).contains(&used) && (0..=4_100_000).contains(&elapsed_us) {
+        (4_500_000 - elapsed_us).min(2_000_000)
+    } else {
+        0
+    }
+}
+
 /// Stop borrowing the model at the next committed token boundary. This
 /// does not change the generation limit or the client's finish reason.
 #[no_mangle]
 pub extern "C" fn luna_park_v1(guest: u8, generated: i32, elapsed_us: i64) -> u8 {
-    u8::from(guest == 1 && generated > 0 && (generated >= 112 || elapsed_us >= 2_000_000))
+    luna_park_v2(guest, generated, elapsed_us, 2_000_000)
+}
+
+#[no_mangle]
+pub extern "C" fn luna_park_v2(guest: u8, generated: i32, elapsed_us: i64, loan_us: i64) -> u8 {
+    u8::from(guest == 1 && generated > 0 && (generated >= 112 || elapsed_us >= loan_us))
 }
 
 /// Only called for the opt-in short3 experiment, once per saved prefix.
@@ -166,6 +182,22 @@ mod tests {
         }
     }
     #[test]
+    fn loan_is_limited_by_the_remaining_mixed_budget() {
+        for (used, elapsed, grant) in [
+            (0, 0, 2_000_000),
+            (4, 2_499_999, 2_000_000),
+            (6, 2_950_000, 1_550_000),
+            (7, 4_100_000, 400_000),
+            (7, 4_100_001, 0),
+            (8, 0, 0),
+            (-1, 0, 0),
+            (2, -1, 0),
+            (1, i64::MAX, 0),
+        ] {
+            assert_eq!(luna_loan_us_v1(used, elapsed), grant);
+        }
+    }
+    #[test]
     fn park_only_inside_a_live_invitation() {
         for (guest, tokens, elapsed, want) in [
             (0, 1500, 9_000_000, 0),
@@ -177,6 +209,8 @@ mod tests {
         ] {
             assert_eq!(luna_park_v1(guest, tokens, elapsed), want);
         }
+        assert_eq!(luna_park_v2(1, 2, 400_000, 400_000), 1);
+        assert_eq!(luna_park_v2(1, 2, 399_999, 400_000), 0);
     }
     #[test]
     fn extra_short_boundaries() {

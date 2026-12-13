@@ -82,6 +82,7 @@ struct NightTurn {
     ServerState& st;
     bool guest = false;
     bool interactive = false;
+    int64_t loan_us = 0;
     SteadyClock::time_point started{};
     NightTurn(ServerState& s, std::unique_lock<std::mutex>& lk, NightShortWait& ticket) : st(s) {
         if (st.night_invite) {
@@ -91,7 +92,10 @@ struct NightTurn {
             });
             guest = st.night_invite;
             interactive = guest && ticket.interactive;
-            if (interactive) started = SteadyClock::now();
+            if (interactive) {
+                started = SteadyClock::now();
+                loan_us = st.night_loan_us;
+            }
         }
         ticket.retire();
     }
@@ -113,18 +117,20 @@ struct NightTurn {
     }
 };
 
-bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk) {
+bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t loan_us) {
     if (st.night_invite || !st.night_short_waiting.load(std::memory_order_acquire)) return false;
     st.urgent_requests.fetch_add(1, std::memory_order_acq_rel); // suppress prewarm/idle work
     struct Close {
         ServerState& st;
         ~Close() {
             st.night_invite = st.night_done = st.night_interactive = false;
+            st.night_loan_us = 0;
             st.urgent_requests.fetch_sub(1, std::memory_order_acq_rel);
             st.night_cv.notify_all();
         }
     } close{st};
     st.night_interactive = st.night_priority_waiting.load(std::memory_order_relaxed) == 0;
+    st.night_loan_us = loan_us;
     st.night_invite = true;
     // A lost waiter cannot strand the owner. A running guest still holds
     // infer_mtx, so even a timeout cannot resume the model concurrently.
@@ -1430,8 +1436,9 @@ bool GenerationRequest::run_locked() {
     std::unique_lock<std::mutex> infer_lk(st.infer_mtx);
     NightTurn turn(st, infer_lk, short_ticket);
     if (turn.interactive && night_enabled("MM_NIGHT_TRACE"))
-        std::fprintf(stderr, "[interactive] start prompt=%zu limit=%d tools=%zu\n",
-                     pre_prompt_ids.size(), max_tokens, tools_json.size());
+        std::fprintf(stderr, "[interactive] start prompt=%zu limit=%d tools=%zu loan_us=%lld\n",
+                     pre_prompt_ids.size(), max_tokens, tools_json.size(),
+                     static_cast<long long>(turn.loan_us));
     waiter.leave(); // pre_prompt_ids is about to be moved
     urgent_guard.release();
     struct ReqEndGuard {
@@ -1904,6 +1911,13 @@ bool GenerationRequest::run_locked() {
                                 night_enabled("LUNAMICA_LATE_SHORT8");
                             int attempts = 0;
                             int64_t pause_us = 0;
+                            // The old short-only allowance remains unchanged until
+                            // an interactive waiter is present at an invitation.
+                            bool mixed_batch = false;
+                            const auto allowance = [&](int64_t total_us) -> int64_t {
+                                if (mixed_batch) return mixed_loan_us(attempts, total_us);
+                                return admit8(attempts, total_us) ? 2000000 : 0;
+                            };
                             int last_checkpoint = cur_pos;
                             while (yield_now && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
                                 yield_now = false;
@@ -1931,13 +1945,18 @@ bool GenerationRequest::run_locked() {
                                     // Count actual invitations, including any timed-out one.
                                     // Time spent on long-request prefill is never charged.
                                     const auto handoff = [&] {
+                                        int64_t loan_us = 2000000;
                                         if (late8) {
                                             const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
                                                 SteadyClock::now() - before).count();
-                                            if (!admit8(attempts, pause_us + elapsed)) return false;
+                                            if (st.night_short_waiting.load(std::memory_order_acquire) >
+                                                st.night_priority_waiting.load(std::memory_order_relaxed))
+                                                mixed_batch = true;
+                                            loan_us = allowance(pause_us + elapsed);
+                                            if (!loan_us) return false;
                                             ++attempts;
                                         }
-                                        return night_handoff(st, infer_lk);
+                                        return night_handoff(st, infer_lk, loan_us);
                                     };
                                     if (night_enabled("LUNAMICA_SHORT3")) {
                                         const int waiting = st.night_short_waiting.load(std::memory_order_relaxed);
@@ -2017,7 +2036,7 @@ bool GenerationRequest::run_locked() {
                                     // callback: request cancellation at a committed model boundary,
                                     // then re-enter the same save, lock and restore path above.
                                     const bool again = handed && resume == checkpoint &&
-                                        (late8 ? (yield_round < 8 && admit8(attempts, pause_us))
+                                        (late8 ? (yield_round < 8 && allowance(pause_us) > 0)
                                                : (yield_round < 3 && night_enabled("LUNAMICA_REPEAT_YIELD")));
                                     if (again) {
                                         st.model.set_prefill_cancel_check([&, checkpoint, end, yield_round, late8]() {
@@ -2696,7 +2715,7 @@ bool GenerationRequest::run_locked() {
                             }
                             if (turn.interactive && park_guest(true, gen_count,
                                     std::chrono::duration_cast<std::chrono::microseconds>(
-                                        SteadyClock::now() - turn.started).count())) {
+                                        SteadyClock::now() - turn.started).count(), turn.loan_us)) {
                                 // Non-speculative decode is exactly one sampled token ahead of KV.
                                 // Leave next_tok, the sampler, UTF-8/tool parser, and writer on this
                                 // request's stack. Never replay a byte or resample a committed token.
