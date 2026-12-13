@@ -1,5 +1,11 @@
 # Lunamica · 月雲母
 
+**讓每個人都玩得起 Local AI。**
+
+我們希望你能在自己的 Mac 上轉換手邊的模型，保留原有精度，自己決定要讓快取占用多少記憶體和 SSD 空間。
+
+研發議題　[SSD 快取預算](https://github.com/T910317/Lunamica/issues/2) · [混合精度 MoE](https://github.com/T910317/Lunamica/issues/3) · [本機轉換 GGUF](https://github.com/T910317/Lunamica/issues/4)
+
 **Apple Silicon 上的多請求推理實驗框架**　·　`v0.1.0-alpha`
 
 Lunamica 是 [MoMetal](https://github.com/tinjakr/mometal) 的衍生專案。當多個 Agent 讀取同一份長文件、輪流追問，又有短請求插進來時，我們希望減少重複預填，也讓短請求少等一點。
