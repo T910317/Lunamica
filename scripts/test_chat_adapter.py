@@ -105,5 +105,20 @@ class TestAdapter(unittest.TestCase):
             self.a.post(None,'/infer',v)
         self.assertEqual(len(seen),1)
 
+    def test_retry_private_label(self):
+        identity='本回合的玩家人設如下。\n{"name":"測試名","description":"短髮"}'
+        h=[dict(role='assistant',content='我把書還給你。'),
+           dict(role='user',content=identity),dict(role='user',content='menu')]
+        original=json.dumps(h)
+        v=self.a.prepare(self.rooms,dict(contentId='a',history=h))
+        self.a.post('好。\n測試名，謝謝你。\n待會來拿。','/infer',v)
+        self.assertEqual(len(self.calls),2)
+        self.assertEqual(self.calls[0][2]['messages'][-2]['content'],identity)
+        retry=self.calls[1][2]['messages']
+        self.assertIn('短髮',retry[-2]['content'])
+        self.assertNotIn('測試名',retry[-2]['content'])
+        self.assertEqual(retry[1]['content'],'我把書還給你。')
+        self.assertEqual(json.dumps(h),original)
+
 if __name__=='__main__':
     unittest.main()

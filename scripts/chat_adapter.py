@@ -84,6 +84,21 @@ class Adapter:
         start = time.monotonic()
         for attempt in range(2):
             wire = make_prompt(data, prefix=body.prefix, retry=bool(attempt))
+            # On retry, hide only the injected speaker name. Keep the rest
+            # of this request's persona and the actual conversation intact.
+            if attempt and body.speaker:
+                messages = wire['messages']
+                meta = messages[-2]['content']
+                start, sep, text = meta.rpartition('\n')
+                if sep and start.startswith('本回合的玩家人設'):
+                    persona = json.loads(text)
+                    if persona.get('name') == body.speaker:
+                        del persona['name']
+                        if persona:
+                            messages[-2]['content'] = start + sep + json.dumps(
+                                persona, ensure_ascii=False)
+                        else:
+                            del messages[-2]
             conn = self._reconnect() if attempt else connection
             response = self._post(conn, path, wire)
             if (not isinstance(response, dict) or response.get('model') != self.model
