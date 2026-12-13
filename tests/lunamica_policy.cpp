@@ -15,6 +15,37 @@ int main() {
         ++checks;
     };
     for (int mode : {0, 1, 2, 3, 255})
+    for (int fresh : {-1, 0, 65535, 65536, 98303, 98304, 131072, 163840, 196389, INT32_MAX})
+    for (int used : {INT32_MIN, -1, 0, 6, 7, 8, 9, 10, 11, 12, INT32_MAX})
+    for (int64_t t : {-1LL, 0LL, 2499999LL, 2500000LL, 4100000LL, 4100001LL,
+                      4499999LL, 4500000LL, 4600000LL, 6100000LL, 6100001LL, 9999999999LL}) {
+        const int more = (fresh >= 65536) + (fresh >= 98304) + (fresh >= 131072) + (fresh >= 163840);
+        const int64_t budget = (mode == 1 ? 4500000 : 2500000) + more * 500000;
+        int64_t expected = 0;
+        if (mode <= 1 && fresh >= 0 && used >= 0 && used < 8 + more && t >= 0) {
+            if (!mode && t < budget) expected = 2000000;
+            if (mode && t <= budget-400000) expected = std::min<int64_t>(2000000,budget-t);
+        }
+        check(luna_progress_us_v1(fresh, used, t, mode) == expected);
+        check(mi::server_detail::progress_us_cpp(fresh, used, t, mode) == expected);
+    }
+    // An exhausted early allowance must not permanently disarm the callback.
+    // A cached prefix, a nearly finished tail or a spurious wake cannot earn a turn.
+    using mi::server_detail::ProgressWindow;
+    const ProgressWindow w{81920, 278310};
+    check(w.recheck(8, 8, 3980000, true, 86016, 163840, 1));
+    check(w.recheck(2, 8, 2400000, false, 86016, 163840, 1));
+    check(!w.recheck(8, 8, 0, true, 86016, 147455, 1));
+    check(w.recheck(8, 8, 0, true, 86016, 147456, 1));
+    check(!w.recheck(8, 8, 0, true, 147455, 147456, 1));
+    check(!w.recheck(8, 8, 0, true, 86016, 147456, 0));
+    check(!w.recheck(8, 8, 0, true, 86016, 277799, 1));
+    check(!w.recheck(8, 7, 0, true, 86016, 147456, 1));
+    check(!w.recheck(8, 8, 0, true, 81919, 147456, 1));
+    check(w.recheck(11, 11, 6100000, true, 273920, 277798, 1));
+    check(!w.recheck(12, 12, 0, true, 273920, 277798, 1));
+    check(!w.recheck(8, 8, 0, true, 81920, INT32_MIN, 1));
+    for (int mode : {0, 1, 2, 3, 255})
     for (uint64_t n : {0ull, 1ull, 42ull, 512ull, 513ull, ~0ull})
     for (int k : {INT32_MIN, -1, 0, 1, 64, 65, 288, 384, 385, 1500, 1501, INT32_MAX}) {
         const bool want = n && n <= 512 && ((mode == 1 && k > 64 && k <= 1500) ||

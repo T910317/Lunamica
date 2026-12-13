@@ -35,6 +35,36 @@ inline int64_t mixed_loan_us(int used, int64_t elapsed_us) {
 #endif
 }
 
+inline int64_t progress_us_cpp(int fresh, int used, int64_t elapsed_us, uint8_t mixed) {
+    if (fresh < 0 || used < 0 || elapsed_us < 0 || mixed > 1) return 0;
+    const int extra = std::clamp(fresh / 32768 - 1, 0, 4);
+    if (used >= 8 + extra) return 0;
+    const int64_t remaining = (mixed ? 4500000 : 2500000) + 500000 * extra - elapsed_us;
+    if (!mixed) return remaining > 0 ? 2000000 : 0;
+    return remaining >= 400000 ? std::min<int64_t>(2000000, remaining) : 0;
+}
+
+// Positions are absolute. Never credit a cache hit or refill after replay.
+struct ProgressWindow {
+    int base, end;
+    int64_t grant(int pos, int used, int64_t elapsed_us, bool mixed) const {
+        if (base < 0 || pos < base || pos > end) return 0;
+#ifdef LUNAMICA_RUST
+        return luna_progress_us_v1(pos - base, used, elapsed_us, mixed);
+#else
+        return progress_us_cpp(pos - base, used, elapsed_us, mixed);
+#endif
+    }
+    bool recheck(int round, int used, int64_t elapsed_us, bool mixed,
+                 int prev, int pos, int waiting) const {
+        // Each completed round consumed at least one invitation. Failed
+        // invitations also count. Check the actual position again at dispatch.
+        return round > 0 && used >= round && prev > base && waiting > 0 &&
+            int64_t(pos) - prev >= 2048 && int64_t(end) - pos >= 512 &&
+            grant(pos, used, elapsed_us, mixed) > 0;
+    }
+};
+
 inline bool park_cpp(uint8_t guest, int generated, int64_t elapsed_us, int64_t loan_us) {
     return guest == 1 && generated > 0 && (generated >= 112 || elapsed_us >= loan_us);
 }

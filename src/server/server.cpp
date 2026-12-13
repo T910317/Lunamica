@@ -1909,12 +1909,16 @@ bool GenerationRequest::run_locked() {
                             int yield_round = 0;
                             const bool late8 = first_yield && night_enabled("LUNAMICA_REPEAT_YIELD") &&
                                 night_enabled("LUNAMICA_LATE_SHORT8");
+                            const bool progress = late8 && tail_len > 65536 + 512 &&
+                                night_enabled("LUNAMICA_PROGRESS_YIELD");
+                            const ProgressWindow window{cur_pos, int(prompt_ids.size()) - 1};
                             int attempts = 0;
                             int64_t pause_us = 0;
                             // The old short-only allowance remains unchanged until
                             // an interactive waiter is present at an invitation.
                             bool mixed_batch = false;
-                            const auto allowance = [&](int64_t total_us) -> int64_t {
+                            const auto allowance = [&](int pos, int64_t total_us) -> int64_t {
+                                if (progress) return window.grant(pos, attempts, total_us, mixed_batch);
                                 if (mixed_batch) return mixed_loan_us(attempts, total_us);
                                 return admit8(attempts, total_us) ? 2000000 : 0;
                             };
@@ -1952,7 +1956,7 @@ bool GenerationRequest::run_locked() {
                                             if (st.night_short_waiting.load(std::memory_order_acquire) >
                                                 st.night_priority_waiting.load(std::memory_order_relaxed))
                                                 mixed_batch = true;
-                                            loan_us = allowance(pause_us + elapsed);
+                                            loan_us = allowance(checkpoint, pause_us + elapsed);
                                             if (!loan_us) return false;
                                             ++attempts;
                                         }
@@ -2035,15 +2039,23 @@ bool GenerationRequest::run_locked() {
                                     // Only re-arm after an exact restore. Never hand off from a
                                     // callback: request cancellation at a committed model boundary,
                                     // then re-enter the same save, lock and restore path above.
+                                    // If credit is exhausted now it may return at a later
+                                    // position. Look ahead only to arm the callback. Admission
+                                    // always uses actual work, including after snapshot capture.
                                     const bool again = handed && resume == checkpoint &&
-                                        (late8 ? (yield_round < 8 && allowance(pause_us) > 0)
-                                               : (yield_round < 3 && night_enabled("LUNAMICA_REPEAT_YIELD")));
+                                        (progress ? window.recheck(yield_round, attempts, pause_us, mixed_batch,
+                                                                  checkpoint, end - 512, 1)
+                                         : late8 ? (yield_round < 8 && allowance(checkpoint, pause_us) > 0)
+                                                 : (yield_round < 3 && night_enabled("LUNAMICA_REPEAT_YIELD")));
                                     if (again) {
                                         st.model.set_prefill_cancel_check([&, checkpoint, end, yield_round, late8]() {
                                             if (check_prefill_cancel()) return true;
                                             const int queued = st.night_short_waiting.load(std::memory_order_relaxed);
-                                            yield_now = mi::server_detail::recheck_short(
-                                                yield_round, checkpoint, st.model.position(), end, queued, late8);
+                                            yield_now = progress
+                                                ? window.recheck(yield_round, attempts, pause_us, mixed_batch,
+                                                                 checkpoint, st.model.position(), queued)
+                                                : mi::server_detail::recheck_short(
+                                                    yield_round, checkpoint, st.model.position(), end, queued, late8);
                                             return yield_now;
                                         });
                                     }

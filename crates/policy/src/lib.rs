@@ -31,6 +31,25 @@ pub extern "C" fn luna_loan_us_v1(used: i32, elapsed_us: i64) -> i64 {
     }
 }
 
+/// Reward committed work since this request's cached prefix. Keep the old
+/// envelope up to 64 Ki tokens. Add at most four invitations and two seconds.
+#[no_mangle]
+pub extern "C" fn luna_progress_us_v1(fresh: i32, used: i32, elapsed_us: i64, mixed: u8) -> i64 {
+    if fresh < 0 || elapsed_us < 0 || mixed > 1 {
+        return 0;
+    }
+    let extra = (fresh / 32_768 - 1).clamp(0, 4);
+    if !(0..8 + extra).contains(&used) {
+        return 0;
+    }
+    let spent = elapsed_us - i64::from(extra) * 500_000;
+    if mixed == 1 {
+        luna_loan_us_v1(0, spent.max(0))
+    } else {
+        i64::from(spent < 2_500_000) * 2_000_000
+    }
+}
+
 /// Stop borrowing the model at the next committed token boundary. This
 /// does not change the generation limit or the client's finish reason.
 #[no_mangle]
@@ -179,6 +198,28 @@ mod tests {
             (1, u64::MAX, 1, 0),
         ] {
             assert_eq!(luna_short_v1(e, n, k), want);
+        }
+    }
+    #[test]
+    fn renew_only_from_fresh_long_prefill_rows() {
+        for (fresh, used, elapsed, mixed, want) in [
+            (65_535, 8, 0, 1, 0),
+            (65_536, 8, 4_100_000, 1, 900_000),
+            (65_536, 8, 4_600_000, 1, 400_000),
+            (65_536, 8, 4_600_001, 1, 0),
+            (65_536, 9, 0, 1, 0),
+            (98_304, 9, 3_499_999, 0, 2_000_000),
+            (98_304, 9, 3_500_000, 0, 0),
+            (163_840, 11, 6_100_000, 1, 400_000),
+            (i32::MAX, 12, 0, 1, 0),
+            (i32::MAX, 11, 6_100_001, 1, 0),
+            (i32::MAX, 11, 4_500_000, 0, 0),
+            (-1, 0, 0, 0, 0),
+            (0, -1, 0, 1, 0),
+            (65_536, 0, -1, 1, 0),
+            (65_536, 0, 0, 2, 0),
+        ] {
+            assert_eq!(luna_progress_us_v1(fresh, used, elapsed, mixed), want);
         }
     }
     #[test]
