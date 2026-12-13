@@ -54,3 +54,33 @@ python3 -m unittest discover -s benchmarks/lunamica
 ```
 
 Each launch has one warm-up, cold and repeated retrieval, a 224-token Traditional Chinese sample, four independent requests, eight staggered requests, eight reverse-order follow-ups, and eight altered requests with one short interrupt. Each tag has 155 machine-checkable responses and five capped speed samples. The timing suite also tests a 1.05-second arrival and a changed input length. Eight clients do not imply eight simultaneous GPU decodes. An 8,217-token hit count measures complete shared-prefix reuse on this tokenizer and prompt only. The mock test validates the scoring pipeline, not inference.
+
+## Staggered short requests during cold prefill
+
+Recompute the synthetic 32K pair offline from the repository root.
+
+```bash
+python3 -B benchmarks/lunamica/staggered.py docs/research/ht03/late.json
+python3 -B benchmarks/lunamica/test_staggered.py
+```
+
+The reduced fixture contains nine requests per variant, including the long one.
+The workload generator in `staggered.py` reconstructs the exact request bodies
+for the digest check. Arrival times are relative to the start of the long
+request. The scorer rejects a missing sample, a different body or an arrival
+offset more than 250 ms from the intended time. The tolerance is a replay
+check. The 30 second target is scored after waiting for each response, so
+the late answers remain visible. Worst time includes failed responses.
+Read `long_ok` separately to check cold input length and the long answer.
+
+For a new hardware replay, start a fresh, dedicated server for each variant.
+This pair used commit `664462c34886605abebe80401db79703efeb9cef` and the same
+binary, weights and PEFT. Enable `LUNAMICA_SHORT3`, `LUNAMICA_EXTRA_SHORT`,
+`LUNAMICA_CHAT_PREFIX` and `LUNAMICA_REPEAT_YIELD` with value 1. Compare
+`LUNAMICA_LATE_SHORT8=0` (three) with `LUNAMICA_LATE_SHORT8=1` (eight).
+Run the long request and schedule each short request independently using the
+offsets from `workload()`. Keep the first response, finish reason, number
+of stream terminators, model check, HTTP status, prompt and cached counts,
+elapsed seconds, start offset and SHA-256 of the sorted JSON payload.
+The short prompts request exact digits. A different tokenizer, cache hit,
+longer job or different concurrency pattern needs its own experiment.
