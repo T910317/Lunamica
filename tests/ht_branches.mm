@@ -24,7 +24,7 @@ static uint16_t bf(float x) { return uint16_t(std::bit_cast<uint32_t>(x) >> 16);
 static float fp(uint16_t x) { return std::bit_cast<float>(uint32_t(x) << 16); }
 
 static void trial(id<MTLDevice> dev, id<MTLCommandQueue> queue, q4m::HtBranches& ht,
-                  uint32_t bits, uint32_t rows, uint32_t n, uint32_t k, bool head, bool skip) {
+                  uint32_t bits, uint32_t rows, uint32_t n, uint32_t k, bool head, bool skip, size_t shift = 0) {
     const size_t off = 32, stride = size_t(k) * bits / 8, groups = k / 64;
     auto alloc = [&](size_t bytes) {
         id<MTLBuffer> buf = [dev newBufferWithLength:off + bytes + 32 options:MTLResourceStorageModeShared];
@@ -64,6 +64,15 @@ static void trial(id<MTLDevice> dev, id<MTLCommandQueue> queue, q4m::HtBranches&
                 raw[pos/8]|=uint8_t(((code>>b)&1u)<<(pos%8));
             }
             weights[t]=fp(bias)+code*fp(scale);
+        }
+    }
+    // Move only the read-only weight views. The float activation buffers stay aligned.
+    if (shift) {
+        for (auto* v : {&a.w, &a.s, &a.b}) {
+            if (!v->valid()) continue;
+            auto* base = payload(v->buffer);
+            std::memmove(base + shift, base, v->nbytes);
+            v->offset += shift;
         }
     }
     id<MTLCommandBuffer> cb = [queue commandBuffer];
@@ -115,6 +124,9 @@ int main() {
         ht.init(dev);
         for(uint32_t bits:{6u,8u,16u}) {
             trial(dev,queue,ht,bits,1,32,2048,false,false);
+            trial(dev,queue,ht,bits,1,32,2048,false,false,1);
+            trial(dev,queue,ht,bits,9,32,2048,false,false,3);
+            trial(dev,queue,ht,bits,1,104,2048,true,false,1);
             trial(dev,queue,ht,bits,7,128,128,false,false);
             trial(dev,queue,ht,bits,8,32,2048,false,false);
             trial(dev,queue,ht,bits,34,40,192,false,false);

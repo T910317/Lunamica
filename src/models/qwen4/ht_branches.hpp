@@ -23,15 +23,19 @@ class HtBranches {
 using namespace metal;
 struct Args { uint m, n, k, bits, head, write; };
 struct Candidate { uint idx; float val; };
-inline float read_bf(ushort v) { return as_type<float>(uint(v) << 16u); }
+// The shard header can place the data at an odd byte address. Never cast the
+// mapped pointer to ushort*. Reconstruct each BF16 from little-endian bytes.
+inline float read_bf(const device uchar* ptr, uint i) {
+    uint v = uint(ptr[i * 2u]) | (uint(ptr[i * 2u + 1u]) << 8u);
+    return as_type<float>(v << 16u);
+}
 
 // K is a multiple of 64. Every lane owns two adjacent codes, so the
 // little-endian Q6 pair always lies within two bytes, including the last pair.
-inline float2 weight_pair(const device uchar* w, const device ushort* scales,
-                          const device ushort* biases, uint idx, uint bits) {
+inline float2 weight_pair(const device uchar* w, const device uchar* scales,
+                          const device uchar* biases, uint idx, uint bits) {
     if (bits == 16u) {
-        const device ushort* b = (const device ushort*)w;
-        return float2(read_bf(b[idx]), read_bf(b[idx + 1u]));
+        return float2(read_bf(w, idx), read_bf(w, idx + 1u));
     }
     float2 code;
     if (bits == 8u) {
@@ -41,13 +45,13 @@ inline float2 weight_pair(const device uchar* w, const device ushort* scales,
         const uint pair = (uint(w[addr]) | (uint(w[addr+1u]) << 8u)) >> ((idx & 2u) * 2u);
         code = float2(pair & 63u, (pair >> 6u) & 63u);
     }
-    return fma(code, float2(read_bf(scales[idx>>6u])), float2(read_bf(biases[idx>>6u])));
+    return fma(code, float2(read_bf(scales, idx >> 6u)), float2(read_bf(biases, idx >> 6u)));
 }
 
 // One SIMD group per output vocabulary column. In head mode emit the same
 // 8-column partial maxima ABI as tfc_argmax2, even if the caller skips logits.
-kernel void ht_vec(const device uchar* w [[buffer(0)]], const device ushort* s [[buffer(1)]],
-                   const device ushort* b [[buffer(2)]], const device half* x [[buffer(3)]],
+kernel void ht_vec(const device uchar* w [[buffer(0)]], const device uchar* s [[buffer(1)]],
+                   const device uchar* b [[buffer(2)]], const device half* x [[buffer(3)]],
                    device float* y [[buffer(4)]], device Candidate* parts [[buffer(5)]],
                    constant Args& p [[buffer(6)]], uint2 tg [[threadgroup_position_in_grid]],
                    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
@@ -78,8 +82,8 @@ kernel void ht_vec(const device uchar* w [[buffer(0)]], const device ushort* s [
 
 // 32x32 prefill tile. Keep the unpacked values in threadgroup memory only.
 // Four SIMD groups each produce a 16x16 quadrant, including non-aligned tails.
-kernel void ht_tiled(const device uchar* w [[buffer(0)]], const device ushort* s [[buffer(1)]],
-                     const device ushort* b [[buffer(2)]], const device half* x [[buffer(3)]],
+kernel void ht_tiled(const device uchar* w [[buffer(0)]], const device uchar* s [[buffer(1)]],
+                     const device uchar* b [[buffer(2)]], const device half* x [[buffer(3)]],
                      device float* y [[buffer(4)]], constant Args& p [[buffer(6)]],
                      uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
                      uint sg [[simdgroup_index_in_threadgroup]]) {
@@ -154,11 +158,17 @@ public:
         if (!vec_ || !tiled_ || (w.bits != 6u && w.bits != 8u && !bf) || w.experts || !elements ||
             !rows || (w.in & 63u) || elements > UINT32_MAX || uint64_t(rows)*std::max(w.in,w.out) > UINT32_MAX ||
             w.w.dtype != (bf ? mi::DType::BF16 : mi::DType::U32) || !w.w.valid() ||
-            w.w.nbytes != elements*w.bits/8u || (w.w.offset & 1u) ||
+            w.w.nbytes != elements*w.bits/8u ||
             (!bf && (w.s.dtype != mi::DType::BF16 || w.b.dtype != mi::DType::BF16 || !w.s.valid() || !w.b.valid() ||
-                     w.s.nbytes != elements/32u || w.b.nbytes != elements/32u || ((w.s.offset|w.b.offset)&1u))) ||
+                     w.s.nbytes != elements/32u || w.b.nbytes != elements/32u)) ||
             (!parts && !write))
-            throw std::runtime_error("qwen4 HT: unsupported dense projection or malformed weight");
+            throw std::runtime_error("qwen4 HT: invalid dense projection " + std::to_string(w.out) + "x" +
+                std::to_string(w.in) + " bits=" + std::to_string(w.bits) + " rows=" + std::to_string(rows) +
+                " experts=" + std::to_string(w.experts) + " bytes(w,s,b)=" + std::to_string(w.w.nbytes) + "," +
+                std::to_string(w.s.nbytes) + "," + std::to_string(w.b.nbytes) + " alignment=" +
+                std::to_string((w.w.offset | w.s.offset | w.b.offset) & 3u) + " ready=" +
+                std::to_string(bool(vec_) && bool(tiled_)) + " parts=" + std::to_string(parts != nil) +
+                " write=" + std::to_string(write));
         const Args args{rows, w.out, w.in, w.bits, uint32_t(parts != nil), uint32_t(write)};
         const bool tiled = !parts && rows >= 8;
         [enc setComputePipelineState:tiled ? tiled_ : vec_];
