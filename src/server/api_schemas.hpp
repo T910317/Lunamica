@@ -141,13 +141,23 @@ inline size_t find_parameter_close(const std::string& body, size_t from, size_t 
 // Also accepts the JSON form {"name": "...", "arguments": {...}}.
 // Returns false for a truncated or unclosed <function> or <parameter> tag, so a partial call is not emitted.
 inline bool parse_qwen_tool_call(const std::string& body, const ToolSchemaMap& schemas,
-                          std::string& out_name, std::string& out_args_json) {
-    size_t fn_pos = body.find("<function=");
+                          std::string& out_name, std::string& out_args_json, bool strict = false) {
+    const auto decode = [strict](std::string_view s) {
+        return JsonParser(s, JsonParser::DEFAULT_MAX_VALUES, strict).parse();
+    };
+    constexpr auto ws = " \t\r\n";
+    const size_t first = body.find_first_not_of(ws);
+    if (first == std::string::npos) return false;
+    // In a JSON block XML markup may be argument data, never the outer call.
+    size_t fn_pos = strict && body[first] == '{' ? std::string::npos : body.find("<function=");
     if (fn_pos != std::string::npos) {
+        if (strict && fn_pos != first) return false;
         size_t fn_end = body.find('>', fn_pos + 10);
         if (fn_end == std::string::npos) return false;
         size_t fn_close = body.rfind("</function>");
         if (fn_close == std::string::npos || fn_close <= fn_end) return false;
+        if (strict && (body.find("</function>", fn_end) != fn_close ||
+                       body.find_first_not_of(ws, fn_close + 11) != std::string::npos)) return false;
 
         out_name = body.substr(fn_pos + 10, fn_end - (fn_pos + 10));
         while (!out_name.empty() && std::isspace(static_cast<unsigned char>(out_name.back()))) out_name.pop_back();
@@ -159,15 +169,20 @@ inline bool parse_qwen_tool_call(const std::string& body, const ToolSchemaMap& s
         size_t p = fn_end + 1;
         while (p < fn_close) {
             size_t ps = body.find("<parameter=", p);
+            if (strict) {
+                const size_t next = body.find_first_not_of(ws, p);
+                if (next == fn_close) break;
+                if (ps != next || ps >= fn_close) return false;
+            }
             if (ps == std::string::npos || ps >= fn_close) break;
             size_t pe = body.find('>', ps + 11);
             if (pe == std::string::npos || pe >= fn_close) return false;
             std::string pname = body.substr(ps + 11, pe - (ps + 11));
             while (!pname.empty() && std::isspace(static_cast<unsigned char>(pname.back()))) pname.pop_back();
             while (!pname.empty() && std::isspace(static_cast<unsigned char>(pname.front()))) pname.erase(pname.begin());
-            if (pname.empty()) return false;
+            if (pname.empty() || (strict && args_obj.contains(pname))) return false;
 
-            size_t vend = find_parameter_close(body, pe + 1, fn_close);
+            size_t vend = strict ? body.find("</parameter>", pe + 1) : find_parameter_close(body, pe + 1, fn_close);
             if (vend == std::string::npos || vend >= fn_close) return false;
             std::string raw_val = body.substr(pe + 1, vend - (pe + 1));
             if (!raw_val.empty() && raw_val.front() == '\r') raw_val.erase(raw_val.begin());
@@ -186,7 +201,7 @@ inline bool parse_qwen_tool_call(const std::string& body, const ToolSchemaMap& s
                 else args_obj[pname] = raw_val;
             } else if (expected_type != "string") {
                 try {
-                    args_obj[pname] = parse_json(raw_val);
+                    args_obj[pname] = decode(raw_val);
                 } catch (...) {
                     args_obj[pname] = raw_val;
                 }
@@ -201,8 +216,9 @@ inline bool parse_qwen_tool_call(const std::string& body, const ToolSchemaMap& s
 
     // JSON form: {"name": "...", "arguments": {...}}; "args" is accepted in place of "arguments".
     try {
-        Json j = parse_json(body);
+        Json j = decode(body);
         if (j.is_object() && j.contains("name") && j["name"].is_string() && !j["name"].as_string().empty()) {
+            if (strict && j.contains("args") && j.contains("arguments")) return false;
             out_name = j["name"].as_string();
             const Json* arg_field = nullptr;
             if (j.contains("arguments")) arg_field = &j["arguments"];
@@ -221,7 +237,7 @@ inline bool parse_qwen_tool_call(const std::string& body, const ToolSchemaMap& s
                     out_args_json = "{}";
                     return true;
                 }
-                Json parsed_args = parse_json(s);
+                Json parsed_args = decode(s);
                 if (!parsed_args.is_object()) return false;
                 out_args_json = parsed_args.dump();
                 return true;
@@ -763,6 +779,98 @@ inline bool parse_anthropic_messages_payload(
     return true;
 }
 
+// Opt-in OpenAI chat adapter. The additional message is hashed like any other
+// system turn by Qwen4's prefix cache and is identical for prewarm and chat.
+struct Qwen4ToolPolicy {
+    bool required = false;
+    bool parallel = true;
+    std::unordered_map<std::string, Json> selected;
+
+    bool valid_finish(size_t count, std::string_view reason, std::string_view text, bool malformed) const {
+        if (selected.empty()) return true;
+        if (!parallel && count > 1) return false;
+        if (!required) return parallel || count == 0 || (!malformed && reason == "tool_calls");
+        return !malformed && count > 0 && reason == "tool_calls" &&
+               text.find_first_not_of(" \r\n\t") == std::string_view::npos;
+    }
+
+    static bool enabled(const std::string& arch) {
+        const char* flag = std::getenv("LUNAMICA_QWEN4_TOOLS");
+        return arch == "qwen4" && flag && std::string_view(flag) == "1";
+    }
+    // Only the selected declarations count, including functions with no parameters.
+    bool select(const std::vector<std::string>& tools, bool force, std::string& error) {
+        required = force;
+        selected.clear();
+        if (required && tools.empty()) {
+            error = "tool_choice requires at least one declared function";
+            return false;
+        }
+        for (const auto& raw : tools) {
+            const Json tool = parse_json(raw);
+            const Json& fn = tool["function"].is_object() ? tool["function"] : tool;
+            const auto& name = fn["name"].as_string();
+            if (name.empty() || (tool.contains("type") && tool["type"].as_string() != "function") ||
+                (fn.contains("parameters") && !fn["parameters"].is_object()) ||
+                !selected.emplace(name, fn["parameters"]).second) {
+                error = "Expected distinct named functions with object parameter schemas";
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Basic argument checks only. Consumers still validate their full schema.
+    static bool matches(const Json& arg, const Json& schema) {
+        const auto is_type = [&](const std::string& type) {
+            return (type == "string" && arg.is_string()) || (type == "number" && arg.is_number()) ||
+                   (type == "integer" && arg.is_int()) || (type == "boolean" && arg.is_bool()) ||
+                   (type == "object" && arg.is_object()) || (type == "array" && arg.is_array()) ||
+                   (type == "null" && arg.is_null());
+        };
+        const auto& type = schema["type"];
+        if (type.is_string() && !is_type(type.as_string())) return false;
+        if (type.is_array() && std::none_of(type.as_array().begin(), type.as_array().end(),
+                [&](const Json& t) { return is_type(t.as_string()); })) return false;
+        if (schema.contains("const") && schema["const"].dump(true) != arg.dump(true)) return false;
+        if (schema["enum"].is_array()) {
+            const auto key = arg.dump(true);
+            const auto& options = schema["enum"].as_array();
+            if (std::none_of(options.begin(), options.end(),
+                    [&](const Json& v) { return v.dump(true) == key; })) return false;
+        }
+        if (arg.is_object()) {
+            if (schema["required"].is_array()) {
+                for (const auto& k : schema["required"].as_array())
+                    if (!k.is_string() || !arg.contains(k.as_string())) return false;
+            }
+            const auto& props = schema["properties"];
+            for (const auto& [k, v] : arg.as_object()) {
+                if (props.contains(k)) {
+                    if (!matches(v, props[k])) return false;
+                } else if (!schema["additionalProperties"].as_bool(true)) return false;
+            }
+        } else if (arg.is_array() && schema["items"].is_object()) {
+            for (const auto& v : arg.as_array()) if (!matches(v, schema["items"])) return false;
+        }
+        return true;
+    }
+    bool accepts(const std::string& name, const std::string& arguments) const {
+        const auto it = selected.find(name);
+        if (it == selected.end()) return false;
+        const Json args = parse_json(arguments); // already serialized by parse_qwen_tool_call
+        return args.is_object() && (!it->second.is_null() ? matches(args, it->second) : args.as_object().empty());
+    }
+    void guide(std::vector<ChatMessage>& msgs) const {
+        ChatMessage guide;
+        guide.role = "system";
+        guide.content = required ? "Call a provided function now. Emit only the specified <tool_call> block. "
+                                 : "When a tool is needed, emit only the specified <tool_call> block. ";
+        guide.content += "Never invent results or claim execution. Wait for the tool response.";
+        msgs.push_back(std::move(guide));
+    }
+};
+
 // Parses an OpenAI /v1/chat/completions request body (also /v1/prewarm) into ChatMessages and tools.
 inline bool parse_openai_chat_payload(
     const Json& req,
@@ -775,7 +883,8 @@ inline bool parse_openai_chat_payload(
     bool& suppress_tools,
     std::string& err_msg,
     bool allow_empty_messages = false,
-    const std::string& default_effort = "none"
+    const std::string& default_effort = "none",
+    Qwen4ToolPolicy* q4_tools = nullptr
 ) {
     msgs.clear();
     pending_images.clear();
@@ -820,8 +929,8 @@ inline bool parse_openai_chat_payload(
     }
     effort = normalize_effort_string(effort);
 
-    // tool_choice: supports "none", "auto", or {"type":"function","function":{"name":"<declared>"}}.
-    // Rejects unsupported modes ("required", "any", unknown type/value, undeclared tool name) honestly with 400.
+    // The optional Qwen4 path can enforce required/selected tool calls.
+    bool require_any = false;
     std::string forced_tool_name;
     if (req.contains("tool_choice") && !req["tool_choice"].is_null()) {
         const Json& tc = req["tool_choice"];
@@ -831,6 +940,8 @@ inline bool parse_openai_chat_payload(
                 suppress_tools = true;
             } else if (tcs == "auto") {
                 // default behavior
+            } else if (tcs == "required" && q4_tools) {
+                require_any = true;
             } else if (tcs == "required") {
                 err_msg = "Unsupported tool_choice 'required': forced tool calling is not supported; "
                           "use 'auto', 'none', or a specific function";
@@ -903,6 +1014,13 @@ inline bool parse_openai_chat_payload(
     } else if (!forced_tool_name.empty()) {
         err_msg = "tool_choice references function '" + forced_tool_name + "' but no tools were provided";
         return false;
+    }
+
+    // Insert before parsing content so image references keep the correct index.
+    if (q4_tools) {
+        q4_tools->parallel = req["parallel_tool_calls"].as_bool(true);
+        if (!q4_tools->select(tools_json, require_any || !forced_tool_name.empty(), err_msg)) return false;
+        if (!tools_json.empty()) q4_tools->guide(msgs);
     }
 
     if (!req.contains("messages") || req["messages"].is_null()) {

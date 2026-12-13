@@ -6,6 +6,7 @@
 //  3. Mach VM telemetry sanity check (phys_footprint, available_ram, total_ram)
 
 #include "ane_policy.hpp"
+#include "api_schemas.hpp"
 #include "attn_params.hpp"
 #include "memory_governor.hpp"
 #include "mometal_abi.h"
@@ -1016,6 +1017,80 @@ void test_wave8a_pure_cpp_text_and_fsm() {
     }
 }
 
+void test_qwen4_chat_tools() {
+    using namespace mi::server_detail;
+    std::vector<mi::ChatMessage> msgs;
+    std::vector<PendingImageRef> images;
+    std::vector<std::string> tools;
+    std::vector<size_t> bp;
+    std::string effort, error;
+    bool system_first = false, suppress = false;
+    const auto request = mi::parse_json(R"({"messages":[{"role":"user","content":"read A"}],
+        "tool_choice":"auto","tools":[{"type":"function","function":{"name":"read"}}]})");
+    Qwen4ToolPolicy policy;
+    check(parse_openai_chat_payload(request, msgs, images, tools, bp, effort, system_first, suppress, error,
+                                    false, "none", &policy)
+          && msgs.size() == 2 && msgs.front().role == "system" &&
+          msgs.front().content.find("<tool_call>") != std::string::npos && msgs.back().content == "read A",
+          "qwen4_auto_instructs_tool_call_preserving_user_input");
+    const auto specific = mi::parse_json(R"({"messages":[{"role":"user","content":"read A"}],
+        "tool_choice":{"type":"function","function":{"name":"read"}},
+        "tools":[{"type":"function","function":{"name":"other"}},
+                 {"type":"function","function":{"name":"read","parameters":{
+                    "type":"object","required":["id"],"properties":{"id":{"type":"string"}},
+                    "additionalProperties":false}}}]})");
+    check(parse_openai_chat_payload(specific, msgs, images, tools, bp, effort, system_first, suppress, error,
+                                    false, "none", &policy) && tools.size() == 1 && policy.required &&
+          policy.accepts("read", R"({"id":"A"})") && !policy.accepts("other", "{}") &&
+          !policy.accepts("read", "{}") && !policy.accepts("read", R"({"id":1})") &&
+          !policy.accepts("read", R"({"id":"A","other":2})"),
+          "named_tool_matches_selected_schema_only");
+    const auto types = extract_tool_schemas(specific);
+    auto allowed = [&](const std::string& block) {
+        std::string name, args;
+        return parse_qwen_tool_call(block, types, name, args, true) && policy.accepts(name, args);
+    };
+    check(allowed(" \n<function=read><parameter=id>A</parameter></function>\n") &&
+          allowed(R"({"name":"read","arguments":{"id":"A"}})"), "complete_selected_call_xml_and_json");
+    check(!allowed("<function=read><parameter=id>A</parameter></function>"
+                   "<function=other><parameter=id>B</parameter></function>") &&
+          !allowed("<function=read><parameter=id>A</parameter><parameter=id>B</parameter></function>") &&
+          !allowed("<function=read><parameter=id>A</parameter>oops</function>") &&
+          !allowed("example <function=read><parameter=id>A</parameter></function>"),
+          "a_single_call_block_cannot_merge_multiple_xml_functions_or_parameters");
+    check(!allowed(R"({"name":"other","arguments":{"note":"<function=read><parameter=id>B</parameter></function>"}})") &&
+          !allowed(R"({"name":"other","name":"read","arguments":{"id":"A"}})") &&
+          !allowed(R"({"name":"read","arguments":{"id":"B","id":"A"}})"),
+          "json_content_must_not_become_an_unrelated_call");
+    const auto forced = mi::parse_json(R"({"messages":[{"role":"user","content":"read A"}],
+        "tool_choice":"required","tools":[{"type":"function","function":{"name":"read"}},
+                                          {"type":"function","function":{"name":"list"}}]})");
+    check(parse_openai_chat_payload(forced, msgs, images, tools, bp, effort, system_first, suppress, error,
+                                    false, "none", &policy) && policy.required && tools.size() == 2 &&
+          policy.accepts("read","{}") && policy.accepts("list","{}") && !policy.accepts("third","{}"),
+          "required_keeps_all_declared_choices_including_no_arguments");
+    const auto single = mi::parse_json(R"({"messages":[{"role":"user","content":"read A"}],
+        "parallel_tool_calls":false,"tool_choice":"required",
+        "tools":[{"type":"function","function":{"name":"read"}}]})");
+    check(parse_openai_chat_payload(single, msgs, images, tools, bp, effort, system_first, suppress, error,
+                                    false, "none", &policy) &&
+          policy.valid_finish(1, "tool_calls", "", false) && !policy.valid_finish(2, "tool_calls", "", false) &&
+          !policy.valid_finish(1, "tool_calls", "", true) && !policy.valid_finish(1, "length", "", false) &&
+          !policy.valid_finish(0, "stop", "already executed", false),
+          "single_required_turn_rejects_empty_extra_or_truncated_blocks");
+    check(!parse_openai_chat_payload(forced, msgs, images, tools, bp, effort, system_first, suppress, error),
+          "legacy_required_remains_unsupported");
+    check(!parse_openai_chat_payload(mi::parse_json(R"({"tool_choice":"required","tools":[]})"),
+          msgs, images, tools, bp, effort, system_first, suppress, error, true, "none", &policy),
+          "required_refuses_empty_tool_list");
+    const auto disabled = mi::parse_json(R"({"messages":[{"role":"user","content":"hello"}],
+        "tool_choice":"none","tools":[{"type":"function","function":{"name":"read"}}]})");
+    check(parse_openai_chat_payload(disabled, msgs, images, tools, bp, effort, system_first, suppress, error,
+                                    false, "none", &policy) && !policy.required && tools.empty() &&
+          msgs.size() == 1 && suppress && !policy.accepts("read","{}"),
+          "none_does_not_inject_instructions_or_leave_previous_selection");
+}
+
 void test_wave8b_pure_cpp_http_keepalive_and_tool_choice() {
     // Minimal CPU-only mock Model to exercise pure-C++20 server.cpp Keep-Alive & tool_choice on CI without Metal.
     class StubModel final : public mi::Model {
@@ -1297,6 +1372,7 @@ void test_lfm3_chat_template_and_fsm() {
 } // namespace
 
 int main() {
+    test_qwen4_chat_tools();
     test_fc_registry_unique();
     test_philox53_bounds_and_determinism();
     test_canot2_analytical_exactness();

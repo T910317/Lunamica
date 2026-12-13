@@ -675,9 +675,11 @@ void handle_prewarm_request(ServerState& st, int fd, const std::string& body, bo
             return;
         }
     } else {
+        Qwen4ToolPolicy policy;
         if (!parse_openai_chat_payload(req, msgs, pending_images, tools_json, tool_breakpoint_indices,
                                        effort, system_before_tools, suppress_tools, parse_err,
-                                       /*allow_empty_messages=*/true, st.cfg.default_effort)) {
+                                       /*allow_empty_messages=*/true, st.cfg.default_effort,
+                                       Qwen4ToolPolicy::enabled(st.model.info().arch) ? &policy : nullptr)) {
             send_err(400, "Bad Request", "invalid_request_error", parse_err);
             return;
         }
@@ -1080,6 +1082,7 @@ struct GenerationRequest {
     bool system_before_tools = false;
     bool suppress_tools = false;
     ToolSchemaMap tool_schemas;
+    Qwen4ToolPolicy q4_tools;
     std::vector<ChatMessage> msgs;
     std::vector<PendingImageRef> pending_images;
     std::vector<int> completion_prompt_ids;
@@ -1232,7 +1235,8 @@ bool GenerationRequest::parse(std::string& body) {
         std::string parse_err;
         if (!parse_openai_chat_payload(req, msgs, pending_images, tools_json, tool_breakpoint_indices,
                                        effort, system_before_tools, suppress_tools, parse_err,
-                                       /*allow_empty_messages=*/false, st.cfg.default_effort)) {
+                                       /*allow_empty_messages=*/false, st.cfg.default_effort,
+                                       Qwen4ToolPolicy::enabled(st.model.info().arch) ? &q4_tools : nullptr)) {
             send_api_error(400, "Bad Request", "invalid_request_error", parse_err);
             return false;
         }
@@ -1993,6 +1997,7 @@ bool GenerationRequest::run_locked() {
                         std::vector<mi::text::OutputEvent> fsm_events;
                         fsm_events.reserve(8);
                         std::string tool_buf;
+                        bool malformed_block = false;
                         std::string full_reasoning;
                         std::string full_content;
                         std::vector<ToolCall> emitted_tools;
@@ -2034,6 +2039,13 @@ bool GenerationRequest::run_locked() {
                             if (!conn_ok) {
                                 sse_buf.clear();
                                 return false;
+                            }
+                            // A forced turn either returns a complete call or an explicit error.
+                            // Don't leak provisional calls or a fabricated answer to streaming clients.
+                            if (q4_tools.required || (!q4_tools.parallel && !emitted_tools.empty())) {
+                                if (sse_buf.size() > AsyncSseWriter::MAX_QUEUED_BYTES)
+                                    throw std::runtime_error("Forced tool stream exceeds buffer limit");
+                                return true;
                             }
                             // Hand the frames to AsyncSseWriter; send() is not called while infer_mtx is held.
                             std::string payload;
@@ -2301,6 +2313,14 @@ bool GenerationRequest::run_locked() {
                             }
                         };
 
+                        const auto parse_call = [&](bool closed, std::string& name, std::string& arguments) {
+                            const bool guarded = !q4_tools.selected.empty();
+                            if (!allow_tool_parsing || (guarded && !closed)) return false;
+                            if (!parse_qwen_tool_call(tool_buf, tool_schemas, name, arguments, guarded)) return false;
+                            return !guarded || (name == sanitize_utf8(name) && arguments == sanitize_utf8(arguments)
+                                                && q4_tools.accepts(name, arguments));
+                        };
+
                         auto dispatch_literal_events = [&](const std::vector<mi::text::OutputEvent>& evs) {
                             for (const auto& ev : evs) {
                                 if (!conn_ok || hit_stop) break;
@@ -2331,12 +2351,14 @@ bool GenerationRequest::run_locked() {
                                         tool_buf += ev.text;
                                         break;
                                     case mi::text::OutputEventKind::TOOL_CALL_END: {
+                                        if (tool_buf.empty()) malformed_block = true;
                                         if (!tool_buf.empty()) {
                                             std::string fn_name, args_json;
-                                            if (allow_tool_parsing &&
-                                                parse_qwen_tool_call(tool_buf, tool_schemas, fn_name, args_json)) {
+                                            if (parse_call(true, fn_name, args_json)) {
                                                 emit_tool_call(fn_name, args_json);
                                             } else {
+                                                // Stop sequences may hide the literal fallback from full_content.
+                                                malformed_block = true;
                                                 std::string raw_fb = is_inkling
                                                     ? tool_buf
                                                     : ("<tool_call>" + tool_buf + "</tool_call>");
@@ -2686,7 +2708,7 @@ bool GenerationRequest::run_locked() {
                             if (!hit_stop && conn_ok &&
                                 fsm.state() == mi::text::OutputFsm::State::TOOL_CALL && !tool_buf.empty()) {
                                 std::string fn_name, args_json;
-                                if (allow_tool_parsing && parse_qwen_tool_call(tool_buf, tool_schemas, fn_name, args_json)) {
+                                if (parse_call(false, fn_name, args_json)) {
                                     emit_tool_call(fn_name, args_json);
                                 } else {
                                     std::string raw_fb = is_inkling ? tool_buf : ("<tool_call>" + tool_buf);
@@ -2733,6 +2755,13 @@ bool GenerationRequest::run_locked() {
                             deferred_err_status_text = "Service Unavailable";
                             deferred_err_anth_type = "overloaded_error";
                             deferred_err_msg = "Server shutting down";
+                        } else if (!q4_tools.valid_finish(emitted_tools.size(), finish_reason, full_content,
+                                   malformed_block || fsm.state() == mi::text::OutputFsm::State::TOOL_CALL)) {
+                            has_deferred_error = true;
+                            deferred_err_status = 502;
+                            deferred_err_status_text = "Bad Gateway";
+                            deferred_err_anth_type = "api_error";
+                            deferred_err_msg = "Model did not generate a valid tool call for the requested tool_choice";
                         } else {
                             completed_ok = true;
                             prompt_len_out = prompt_ids.size();

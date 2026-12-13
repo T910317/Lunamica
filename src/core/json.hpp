@@ -381,8 +381,9 @@ public:
     static constexpr int MAX_DEPTH = 128;
     static constexpr size_t DEFAULT_MAX_VALUES = 2000000u;
 
-    explicit JsonParser(std::string_view src, size_t max_values = DEFAULT_MAX_VALUES)
-        : data_(src.data()), end_(src.data() + src.size()), p_(src.data()), max_values_(max_values) {}
+    explicit JsonParser(std::string_view src, size_t max_values = DEFAULT_MAX_VALUES, bool reject_duplicates = false)
+        : data_(src.data()), end_(src.data() + src.size()), p_(src.data()), max_values_(max_values),
+          reject_duplicates_(reject_duplicates) {}
 
     Json parse() {
         skip_ws();
@@ -399,6 +400,7 @@ private:
     int depth_ = 0;
     size_t value_count_ = 0;
     size_t max_values_ = DEFAULT_MAX_VALUES;
+    bool reject_duplicates_ = false;
 
     struct DepthGuard {
         int& depth;
@@ -613,6 +615,7 @@ private:
         while (p_ < end_) {
             skip_ws();
             std::string key = parse_string();
+            if (reject_duplicates_ && obj.contains(key)) throw std::runtime_error("JSON: duplicate key");
             skip_ws();
             if (p_ >= end_ || *p_ != ':') throw std::runtime_error("JSON: expected ':'");
             ++p_;
