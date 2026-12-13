@@ -23,6 +23,7 @@
 #include "ht_moe_metal.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
@@ -105,6 +106,7 @@ struct Core {
     Dims d;
     MoeShape shape;
     HtMoe native;
+    bool tile_reported = false;
     id<MTLComputePipelineState> pso[MOE_COUNT] = {};
     id<MTLComputePipelineState> f_router1 = nil, f_topk = nil, f_gu = nil, f_dn = nil;   // M=1..8 decode path
     id<MTLComputePipelineState> f_gu1 = nil, f_dn1 = nil;                  // M=1 tuned decode pipelines
@@ -140,6 +142,7 @@ struct Core {
 
     void init(id<MTLDevice> device, const Dims& dims) {
         native = {};
+        tile_reported = false;
         dev = device;
         d = dims;
         shape = MoeShape{d.D, d.E, d.K, d.I, d.SI, d.max_rows};
@@ -326,22 +329,31 @@ struct Core {
         [enc dispatchThreadgroups:MTLSizeMake(M, 1, 1) threadsPerThreadgroup:simd];
         barrier();
 
-        const uint32_t rows = dec ? M * (d.K + 1) : moe_max_items(shape, M, MOE_BMV);
+        static_assert(MOE_BM == 32);
+        // Padding sparse groups to 32 rows is expensive on short prompts.
+        const bool tile = native.tile_gu && native.tile_down && M >= 256;
+        if (tile && !tile_reported) {
+            tile_reported = true;
+            std::fprintf(stderr, "[qwen4] mixed MoE BM32 prefill M=%u D=%u I=%u E=%u K=%u\n",
+                         M, d.D, d.I, d.E, d.K);
+        }
+        const uint32_t cols = tile ? 32u : 4u;
+        const uint32_t rows = dec ? M * (d.K + 1) : moe_max_items(shape, M, tile ? MOE_BM : MOE_BMV);
         if (!dec) {
-            [enc setComputePipelineState:pso[MOE_SORT8]];
+            [enc setComputePipelineState:pso[tile ? MOE_SORT : MOE_SORT8]];
             bind_buffers(enc, {idx, sorted, items, nitems, counts});
             [enc setBytes:&M length:4 atIndex:5];
             [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(sort_tg, 1, 1)];
             barrier();
         }
-        [enc setComputePipelineState:native.gu];
+        [enc setComputePipelineState:tile ? native.tile_gu : native.gu];
         bind_buffers(enc, {w.gate.w, w.gate.s, w.gate.b, w.up.w, w.up.s, w.up.b,
                            w.sh_gate.w, w.sh_gate.s, w.sh_gate.b, w.sh_up.w, w.sh_up.s, w.sh_up.b,
                            x, idx, mid, sorted, items, nitems});
         [enc setBytes:&M length:4 atIndex:18];
-        [enc dispatchThreadgroups:MTLSizeMake(d.I / 4, rows, 1) threadsPerThreadgroup:tg];
+        [enc dispatchThreadgroups:MTLSizeMake(d.I / cols, rows, 1) threadsPerThreadgroup:tg];
         barrier();
-        [enc setComputePipelineState:dec ? native.decode : native.down];
+        [enc setComputePipelineState:dec ? native.decode : (tile ? native.tile_down : native.down)];
         bind_buffers(enc, {w.down.w, w.down.s, w.down.b, w.sh_down.w, w.sh_down.s, w.sh_down.b, mid});
         if (dec) {
             const uint32_t rt[2] = {M, h ? 1u : 0u};
@@ -352,7 +364,7 @@ struct Core {
             [enc dispatchThreadgroups:MTLSizeMake(d.D / 4, M, 1) threadsPerThreadgroup:tg];
         } else {
             bind_buffers(enc, {sorted, items, nitems, slots}, 7);
-            [enc dispatchThreadgroups:MTLSizeMake(d.D / 4, rows, 1) threadsPerThreadgroup:tg];
+            [enc dispatchThreadgroups:MTLSizeMake(d.D / cols, rows, 1) threadsPerThreadgroup:tg];
             barrier();
             encode_reduce(enc, y, M);
         }

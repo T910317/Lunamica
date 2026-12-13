@@ -3,16 +3,20 @@
 // top-k, slot sort and prefill reduction use the existing TFC pipelines.
 #include "metal_ctx.hpp"
 #include "qwen4_parts.hpp"
+#include "ht_moe_tile.hpp"
+#include <cstdlib>
+#include <cstring>
 
 namespace q4m::moe_detail {
 
 struct HtMoe {
     id<MTLComputePipelineState> shared = nil, gu = nil, down = nil, decode = nil;
+    id<MTLComputePipelineState> tile_gu = nil, tile_down = nil;
 
     void prepare(id<MTLDevice> dev, const Dims& d) {
         if (decode) return;
         static_assert(MOE_BMV == 8 && MOE_DECODE_MAX_ROWS == 8);
-        const std::string src =
+        std::string src =
             "#include <metal_stdlib>\nusing namespace metal;\n"
             "constant uint D=" + std::to_string(d.D) + "u, I=" + std::to_string(d.I) +
             "u, E=" + std::to_string(d.E) + "u, K=" + std::to_string(d.K) +
@@ -154,7 +158,10 @@ kernel void ht_decode(
     }
 }
 )HTMSL";
-        const std::string tag = "ht_moe";
+        const char* flag = std::getenv("LUNAMICA_MIXED_TILE");
+        const bool tile = flag && !std::strcmp(flag,"1");
+        if (tile) src += ht_tile_source;
+        const std::string tag = tile ? "ht_moe_tile" : "ht_moe";
         id lib = mi::MetalContext::compile_source_cached(dev, tag, src);
         auto make = [&](const char* name) {
             id<MTLComputePipelineState> p = mi::MetalContext::pipeline_cached(dev, tag, lib, name);
@@ -166,6 +173,10 @@ kernel void ht_decode(
         gu = make("ht_gu");
         down = make("ht_down");
         decode = make("ht_decode");
+        if (tile) {
+            tile_gu = make("ht_tile_gu");
+            tile_down = make("ht_tile_down");
+        }
     }
 };
 
