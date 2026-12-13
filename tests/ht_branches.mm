@@ -137,4 +137,5 @@ int main() {
         }
         puts("HT dense GPU synthetic checks passed");
     }
+    return 0;
 }

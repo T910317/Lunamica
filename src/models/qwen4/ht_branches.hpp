@@ -8,12 +8,14 @@
 #include "metal_bind.hpp"
 #include "safetensors.hpp"
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 
 namespace q4m {
 class HtBranches {
-    id<MTLComputePipelineState> vec_ = nil, tiled_ = nil;
+    id<MTLComputePipelineState> vec_ = nil, tiled_ = nil, q8_ = nil;
     struct Args {
         uint32_t m, n, k, bits, head, write;
     };
@@ -123,9 +125,58 @@ kernel void ht_tiled(const device uchar* w [[buffer(0)]], const device uchar* s 
         if (row<p.m && col<p.n) y[row*p.n+col]=lhs[t];
     }
 }
+
+// Half an affine group per K step. Each thread decodes eight consecutive Q8
+// codes with one BF16 scale and bias. Keep the old FP32 MMA order and stores.
+// Packed loads allow unaligned tensors. Only full column tiles enter here.
+kernel void ht_q8_prefill(const device uchar* w [[buffer(0)]], const device uchar* s [[buffer(1)]],
+                          const device uchar* b [[buffer(2)]], const device half* x [[buffer(3)]],
+                          device float* y [[buffer(4)]], constant Args& p [[buffer(6)]],
+                          uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                          uint sg [[simdgroup_index_in_threadgroup]]) {
+    threadgroup float4 lhs[256], rhs[256];
+    const uint m0=32u*tg.y, n0=32u*tg.x, r=tid/4u, c=(tid%4u)*8u;
+    const uint sm=(sg>>1u)*16u, sn=(sg&1u)*16u;
+    simdgroup_float8x8 acc[2][2];
+    for (uint i=0;i<2;i++) for (uint j=0;j<2;j++)
+        acc[i][j]=make_filled_simdgroup_matrix<float,8,8>(0.0f);
+    for (uint k0=0u;k0<p.k;k0+=32u) {
+        const uint wi=(n0+r)*p.k+k0+c, xi=min(m0+r,p.m-1u)*p.k+k0+c;
+        const float sc=read_bf(s,wi>>6u), bi=read_bf(b,wi>>6u);
+        #pragma unroll
+        for (uint j=0;j<2;j++) {
+            float4 q=float4(*(const device packed_uchar4*)(w+wi+j*4u));
+            rhs[tid*2u+j]=fma(q,float4(sc),float4(bi));
+            lhs[tid*2u+j]=float4(*(const device packed_half4*)(x+xi+j*4u));
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        #pragma unroll
+        for (uint kk=0u;kk<32u;kk+=8u) {
+            simdgroup_float8x8 a[2], v[2];
+            for (uint i=0;i<2;i++) {
+                simdgroup_load(a[i], (threadgroup float*)lhs+(sm+i*8u)*32u+kk, 32u);
+                simdgroup_load(v[i], (threadgroup float*)rhs+(sn+i*8u)*32u+kk, 32u, ulong2(0), true);
+            }
+            for (uint i=0;i<2;i++) for (uint j=0;j<2;j++)
+                simdgroup_multiply_accumulate(acc[i][j],a[i],v[j],acc[i][j]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    for (uint i=0;i<2;i++) for (uint j=0;j<2;j++)
+        simdgroup_store(acc[i][j],(threadgroup float*)lhs+(sm+i*8u)*32u+sn+j*8u,32u);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint t=tid;t<1024u;t+=128u) {
+        const uint row=m0+t/32u, col=n0+t%32u;
+        if (row<p.m) y[row*p.n+col]=((threadgroup float*)lhs)[t];
+    }
+}
 )MSL";
 
 public:
+    bool use_q8_prefill(uint32_t bits, uint32_t rows, uint32_t cols, bool head) const {
+        return q8_ && !head && bits == 8u && rows >= 64u && cols % 32u == 0u;
+    }
+
     void init(id<MTLDevice> dev) {
         if (vec_ && tiled_) return;
         @autoreleasepool {
@@ -147,6 +198,9 @@ public:
             };
             vec_ = make(@"ht_vec", 256);
             tiled_ = make(@"ht_tiled", 128);
+            const char* flag = std::getenv("LUNAMICA_Q8_PREFILL");
+            if (flag && std::strcmp(flag, "1") == 0)
+                q8_ = make(@"ht_q8_prefill", 128);
         }
     }
 
@@ -171,7 +225,8 @@ public:
                 " write=" + std::to_string(write));
         const Args args{rows, w.out, w.in, w.bits, uint32_t(parts != nil), uint32_t(write)};
         const bool tiled = !parts && rows >= 8;
-        [enc setComputePipelineState:tiled ? tiled_ : vec_];
+        const bool fast = use_q8_prefill(w.bits, rows, w.out, parts != nil);
+        [enc setComputePipelineState:fast ? q8_ : (tiled ? tiled_ : vec_)];
         bind_buffers(enc, {w.w, bf ? w.w : w.s, bf ? w.w : w.b, {x,xo}, {y,yo}});
         [enc setBytes:&args length:sizeof(args) atIndex:6];
         if (tiled) {

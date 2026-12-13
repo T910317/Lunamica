@@ -43,6 +43,9 @@ stage=embedding
 stage=branches
 "$cxx" "${objc[@]}" "$tests/ht_branches.mm" "${link[@]}" -o ht_branches
 ./ht_branches
+stage=q8_prefill
+"$cxx" "${objc[@]}" "$tests/ht_q8_prefill.mm" "${link[@]}" -o ht_q8_prefill
+./ht_q8_prefill
 stage=metal_ctx
 "$cxx" "${objc[@]}" -c "$src/core/metal_ctx.mm" -o metal_ctx.o
 common=(metal_ctx.o safetensors.o "${link[@]}")
