@@ -27,6 +27,7 @@
 #include "vm_stats.hpp"
 
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -806,6 +807,101 @@ void test_wave5a_state_radix_and_io() {
     }
 }
 
+// Exercise the real stream writer/decoder without an inference backend. A forced
+// call with plain text must stay private while the client can still detect progress.
+void test_held_tool_stream(const mi::Tokenizer& tok) {
+    class PlainText final : public mi::Model {
+        mi::ModelInfo meta;
+        std::array<float, 272> scores{};
+        int pos = 0;
+    public:
+        int decoded = 0;
+        bool slow = true;
+        PlainText() {
+            meta.arch = "qwen4";
+            meta.vocab_size = static_cast<int>(scores.size());
+            meta.max_seq_len = 4096;
+            meta.eos_token_ids = {257};
+            scores['A'] = 50;
+        }
+        const mi::ModelInfo& info() const override { return meta; }
+        void reset() override { pos = decoded = 0; }
+        int position() const override { return pos; }
+        const float* forward(const int* ids, int n, int* best, mi::StepStats*) override {
+            if (n == 1 && ids[0] == 'A') {
+                ++decoded;
+                if (slow) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            pos += n;
+            if (best) *best = 'A';
+            return scores.data();
+        }
+        int forward_greedy(int id, mi::StepStats* stats) override {
+            forward(&id, 1, nullptr, stats);
+            return 'A';
+        }
+    } stub;
+
+    constexpr auto key = "LUNAMICA_QWEN4_TOOLS";
+    const auto* flag = std::getenv(key);
+    const std::string previous = flag ? flag : "";
+    const bool had_flag = flag != nullptr;
+    ::setenv(key, "1", 1);
+    mi::ServerConfig cfg{};
+    cfg.model_id = "stub-q4";
+    cfg.enable_keep_warm = false;
+    const std::string beat = ": keep-alive\n\n";
+    const std::string done = "data: [DONE]\n\n";
+    auto run = [&](bool forced, bool cancel) {
+        stub.reset();
+        stub.slow = forced;
+        int fd[2];
+        if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fd) != 0) {
+            check(false, "tool_stream_socketpair");
+            return std::string{};
+        }
+        const std::string body = std::string(R"({"model":"stub-q4","messages":[{"role":"user","content":"Hello"}],)")
+            + R"("stream":true,"temperature":0,"reasoning_effort":"none","stream_options":{"include_usage":true},)"
+            + R"("tools":[{"type":"function","function":{"name":"read"}}],)"
+            + (forced ? R"("tool_choice":"required","max_tokens":17})" : R"("tool_choice":"none","max_tokens":3})");
+        const auto request = "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+            "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+        std::thread server([&] { mi::serve_single_http_connection(stub, tok, cfg, fd[0], false); });
+        check(mi::server_detail::send_str(fd[1], request), "tool_stream_request_sent");
+        if (!cancel) ::shutdown(fd[1], SHUT_WR);  // still entitled to the full reply
+        std::string wire;
+        char buf[2048];
+        bool timed_out = false;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+        for (;;) {
+            const auto n = mi::server_detail::recv_some_interruptible(fd[1], buf, sizeof(buf), deadline, timed_out);
+            if (n <= 0) break;
+            wire.append(buf, static_cast<size_t>(n));
+            if (cancel && wire.find(beat) != std::string::npos) break;
+        }
+        ::close(fd[1]);
+        server.join();
+        check(!timed_out, "tool_stream_reply_within_deadline");
+        return wire;
+    };
+    const auto held = run(true, false);
+    const auto first = held.find("data: ");
+    check(held.starts_with("HTTP/1.1 200") && held.find(beat) < first, "forced_stream_heartbeat_before_error_on_half_close");
+    check(first != std::string::npos && held.find("data: {\"error\":") == first &&
+          held.find("data: ", first + 1) == held.find(done) && held.ends_with(done) &&
+          held.find("\"choices\"") == std::string::npos, "forced_stream_error_only_no_provisional_output");
+    const auto cancelled = run(true, true);
+    check(cancelled.find(beat) != std::string::npos && cancelled.find("data: ") == std::string::npos &&
+          stub.decoded < 16, "forced_stream_close_aborts_early", stub.decoded);
+    const auto retry = run(false, false);
+    check(retry.find("\"content\":\"A\"") != std::string::npos && retry.ends_with(done) &&
+          retry.find("\"error\"") == std::string::npos && retry.find("\"tool_calls\"") == std::string::npos &&
+          retry.find("\"completion_tokens\":3") != std::string::npos,
+          "stream_retry_after_cancel_has_only_own_content_and_usage");
+    if (had_flag) ::setenv(key, previous.c_str(), 1);
+    else ::unsetenv(key);
+}
+
 void test_wave8a_pure_cpp_text_and_fsm() {
     // 1. OutputFsm: 1-byte UTF-8 holdback, stop sequences (ignored in reasoning), post-think \n strip, Inkling2 modes.
     {
@@ -958,6 +1054,7 @@ void test_wave8a_pure_cpp_text_and_fsm() {
         write_tok(R"raw((?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+)raw");
         mi::Tokenizer tok_q4;
         tok_q4.load(tmp_dir, "qwen4");
+        test_held_tool_stream(tok_q4);
 
         const std::string bom_and_utf8 = "\xEF\xBB\xBFHello's 123 \xE4\xB8\xAD\xE6\x96\x87 \xF0\x9F\x8E\x89";
         check(tok_q4.decode(tok_q4.encode(bom_and_utf8, false), false) == bom_and_utf8,

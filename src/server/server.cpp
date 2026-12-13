@@ -2583,8 +2583,9 @@ bool GenerationRequest::run_locked() {
                                 conn_ok = false;
                                 break;
                             }
-                            // While output is held back, a keep-alive every second detects a dead client.
-                            if (stream && fsm.has_buffered_output()) {
+                            // A forced tool turn can hold complete SSE frames after the
+                            // parser has drained. Probe with a comment, never those frames.
+                            if (stream && (fsm.has_buffered_output() || !sse_buf.empty())) {
                                 auto now = SteadyClock::now();
                                 if (now - last_sse_send >= std::chrono::seconds(1)) {
                                     if (!sse_writer.enqueue(": keep-alive\n\n")) {
