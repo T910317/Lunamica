@@ -25,3 +25,5 @@
 限定 HT01 的 GPU 單列取樣。把 `LUNAMICA_OUTPUT_PEFT` 指向 plain PEFT 的 BF16 lm_head 目錄才會開啟。兩組都需停用推測解碼與磁碟前綴快取，並重開行程。模型權重保持唯讀。先產生完整分數，再套用增量與重算 argmax，避免貪婪解碼沿用舊答案。
 
 設定 `HT01_TEST_PEFT` 後執行 `bash scripts/check-ht01.sh` 會加入獨立輸出層測試。Mini 的 rank 37 實際矩陣搭配合成輸入，248,320 個分數與 CPU 參考值的最大絕對誤差 1.53e-7，最高分 token 一致。這項測試沒有使用真實模型的隱藏狀態。補丁對語言品質的影響須另測。
+
+`cmake --build build --target qwen4_e2e` 後執行 `python3 tests/ht01/mini_model.py build/qwen4_e2e --long`。以兩層合成模型及 rank 1 測試補丁驗證 3、9、128、2051 列。每個階段重開程序，檢查預填、指定輸入的逐步解碼及貪婪解碼。啟用前、啟用後與移除後的最高分 token 為 13 → 31 → 13，移除後所有留存分數的雜湊與基準相同。這只驗證計算與復原，沒有在執行中更換權重。
