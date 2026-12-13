@@ -33,6 +33,19 @@ int short3_handoffs(int waiting, bool& aborted, Cancel cancelled, Handoff handof
     return served;
 }
 
+inline bool recheck_cpp(int round, int prev, int pos, int end, int waiting) {
+    return round >= 1 && round <= 2 && prev > 0 && waiting > 0 &&
+        int64_t(pos) - prev >= 2048 && int64_t(end) - pos >= 512;
+}
+
+inline bool recheck_short(int round, int prev, int pos, int end, int waiting) {
+#ifdef LUNAMICA_RUST
+    return luna_recheck_v1(round, prev, pos, end, waiting);
+#else
+    return recheck_cpp(round, prev, pos, end, waiting);
+#endif
+}
+
 inline bool extra_short_cpp(int waiting, int served, int64_t ms) {
     return served >= 3 && served < 7 && served < waiting && ms >= 0 && ms < 1500;
 }

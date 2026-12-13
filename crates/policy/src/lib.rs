@@ -12,6 +12,19 @@ pub extern "C" fn luna_short3_v1(waiting: i32) -> i32 {
     waiting.clamp(0, 3)
 }
 
+/// Permit at most two later checkpoints after an initial short handoff.
+/// Require new long-request work before another handoff and leave a useful tail.
+#[no_mangle]
+pub extern "C" fn luna_recheck_v1(round: i32, prev: i32, pos: i32, end: i32, waiting: i32) -> u8 {
+    u8::from(
+        (1..=2).contains(&round)
+            && prev > 0
+            && waiting > 0
+            && i64::from(pos) - i64::from(prev) >= 2048
+            && i64::from(end) - i64::from(pos) >= 512,
+    )
+}
+
 /// Extra starts only. The first three retain the original scheduling policy.
 #[no_mangle]
 pub extern "C" fn luna_extra_short_v1(waiting: i32, served: i32, elapsed_ms: i64) -> u8 {

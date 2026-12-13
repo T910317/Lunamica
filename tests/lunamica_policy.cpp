@@ -14,6 +14,17 @@ int main() {
         }
         ++checks;
     };
+    for (int round : {-1, 0, 1, 2, 3, INT32_MAX})
+    for (int prev : {-1, 0, 1, 2048, INT32_MAX})
+    for (int pos : {-1, 0, 2048, 2049, 4095, 4096, INT32_MAX})
+    for (int end : {-1, 0, 2048, 2560, 4607, 4608, INT32_MAX})
+    for (int n : {-1, 0, 1, INT32_MAX}) {
+        const bool want = (round == 1 || round == 2) && prev > 0 && n > 0 &&
+            int64_t(pos) - prev >= 2048 && int64_t(end) - pos >= 512;
+        check(luna_recheck_v1(round, prev, pos, end, n) == want);
+        check(mi::server_detail::recheck_cpp(round, prev, pos, end, n) == want);
+    }
+
     for (int enable : {0, 1})
     for (int n : {0, 512, 513})
     for (int k : {-1, 0, 1, 64, 65})

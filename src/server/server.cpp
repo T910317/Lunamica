@@ -1866,13 +1866,19 @@ bool GenerationRequest::run_locked() {
                                     prefill_aborted = true;
                                 }
                             };
-                            if (yield_now && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
+                            const bool first_yield = yield_now;
+                            int yield_round = 0;
+                            int last_checkpoint = cur_pos;
+                            while (yield_now && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
+                                yield_now = false;
+                                ++yield_round;
                                 // Qwen4 has now committed the completed chunks, truncated
                                 // page tables, and clamped the DFlash ring. No live logits.
                                 const int checkpoint = st.model.position();
                                 const int end = int(prompt_ids.size()) - 1;
-                                if (checkpoint <= cur_pos || checkpoint >= end || !req_image_hashes.empty())
+                                if (checkpoint <= last_checkpoint || checkpoint >= end || !req_image_hashes.empty())
                                     throw std::runtime_error("night: invalid yield boundary");
+                                last_checkpoint = checkpoint;
                                 st.state_tokens.assign(prompt_ids.begin(), prompt_ids.begin() + checkpoint);
                                 st.state_image_hashes.clear();
                                 st.cached_position.store(checkpoint, std::memory_order_relaxed);
@@ -1952,15 +1958,35 @@ bool GenerationRequest::run_locked() {
                                     }
                                 } else if (!prefill_aborted) {
                                     // Recompute any missing prefix if the snapshot was evicted.
-                                    // Only the ordinary cancellation callback is now active.
+                                    // Only re-arm after an exact restore. Never hand off from a
+                                    // callback: request cancellation at a committed model boundary,
+                                    // then re-enter the same save, lock and restore path above.
+                                    const bool again = handed && resume == checkpoint && yield_round < 3 &&
+                                        night_enabled("LUNAMICA_REPEAT_YIELD");
+                                    if (again) {
+                                        st.model.set_prefill_cancel_check([&, checkpoint, end, yield_round]() {
+                                            if (check_prefill_cancel()) return true;
+                                            const int queued = st.night_short_waiting.load(std::memory_order_relaxed);
+                                            yield_now = mi::server_detail::recheck_short(
+                                                yield_round, checkpoint, st.model.position(), end, queued);
+                                            return yield_now;
+                                        });
+                                    }
                                     StepStats step{};
-                                    run_prefill_segment(st.model, prompt_ids.data() + resume, end - resume,
-                                                        new_images, 0, 0, nullptr, &step);
+                                    try {
+                                        run_prefill_segment(st.model, prompt_ids.data() + resume, end - resume,
+                                                            new_images, 0, 0, nullptr, &step);
+                                    } catch (...) {
+                                        if (again) st.model.set_prefill_cancel_check({});
+                                        throw;
+                                    }
+                                    if (again) st.model.set_prefill_cancel_check(check_prefill_cancel);
                                     pf_stats.gpu_ms += step.gpu_ms;
                                     if (!st.model.was_prefill_cancelled() && st.model.position() != end)
                                         throw std::runtime_error("night: incomplete yield resumption");
                                 }
-                            } else if (!yield_now && branch && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
+                            }
+                            if (!first_yield && branch && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
                                 const int checkpoint = st.model.position();
                                 finish_branch(checkpoint, checkpoint);
                             }
