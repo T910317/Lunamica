@@ -119,7 +119,7 @@ def exercise(port, enabled):
     return rows
 
 
-def server(exe, model, home, enabled):
+def server(exe, model, home, enabled, probe=exercise):
     home.mkdir()
     with socket.socket() as s:
         s.bind((HOST,0))
@@ -146,7 +146,7 @@ def server(exe, model, home, enabled):
                            capture_output=True, text=True, timeout=5)
                 lines = [x for x in r.stdout.splitlines() if x.startswith(("p","n"))]
                 if r.returncode == 0 and lines == [f"p{proc.pid}",f"n{HOST}:{port}"]:
-                    return exercise(port, enabled)
+                    return probe(port, enabled)
                 time.sleep(.15)
             raise RuntimeError("child did not listen on its loopback port")
         except Exception:

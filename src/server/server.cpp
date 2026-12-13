@@ -7,6 +7,7 @@
 #include "http_codec.hpp"
 #include "json.hpp"
 #include "prefix_cache.hpp"
+#include "prose_bias.hpp"
 #include "sampler.hpp"
 
 #include <algorithm>
@@ -1083,6 +1084,7 @@ struct GenerationRequest {
     bool include_usage = false;
     int max_tokens = 0;
     SamplerConfig sc;
+    ProseBias prose;
     std::vector<std::string> stop_seqs;
     std::string effort = "none";
     std::vector<std::string> tools_json;
@@ -1301,6 +1303,20 @@ bool GenerationRequest::parse(std::string& body) {
     effort = normalize_effort_string(effort);
     thinking_enabled = (effort != "none");
     allow_tool_parsing = is_chat && !tools_json.empty() && !suppress_tools;
+    if (req.contains("lunamica_prose")) {
+        // Never infer a language from the prompt or bias tool/structured output.
+        if (!is_chat || is_anthropic || st.model.info().arch != "qwen4" || thinking_enabled ||
+            !pending_images.empty() || req.contains("tools") || req.contains("tool_choice") ||
+            req.contains("response_format") || req.contains("functions") ||
+            std::any_of(msgs.begin(), msgs.end(), [](const ChatMessage& m) {
+                return m.role == "tool" || !m.tool_calls.empty();
+            }) ||
+            !prose.prepare(req["lunamica_prose"], st.tok, st.model.info().vocab_size)) {
+            send_api_error(400, "Bad Request", "invalid_request_error",
+                           "lunamica_prose expects Qwen4 plain chat, reasoning off, latin_penalty 0..20 and optional keep strings");
+            return false;
+        }
+    }
 
     // Resolve cached image metadata outside infer_mtx. An image seen before keeps its hash and token count
     // and is not encoded again when its tokens are inside a reused prefix.
@@ -1481,6 +1497,11 @@ bool GenerationRequest::run_locked() {
                 if (!has_deferred_error) {
                     Sampler sampler(sc);
                     for (int id : prompt_ids) sampler.observe(id);
+                    // The fused GPU argmax bypasses CPU logit adjustments, even for token 1.
+                    const bool fast_argmax = sampler.is_greedy() && !prose.enabled();
+                    auto sample = [&](const float* values) {
+                        return sampler.sample(prose.apply(values), st.model.info().vocab_size);
+                    };
 
                     auto t_req = std::chrono::steady_clock::now();
                     StepStats pf_stats{};
@@ -1958,7 +1979,7 @@ bool GenerationRequest::run_locked() {
                                     1,
                                     new_images,
                                     new_images.size(), 0,
-                                    sampler.is_greedy() ? &argmax_tok : nullptr,
+                                    fast_argmax ? &argmax_tok : nullptr,
                                     &last_stats
                                 );
                                 pf_stats.gpu_ms += last_stats.gpu_ms;
@@ -1975,7 +1996,7 @@ bool GenerationRequest::run_locked() {
                                 tail_len,
                                 new_images,
                                 img_cursor, rem_imgs,
-                                sampler.is_greedy() ? &argmax_tok : nullptr,
+                                fast_argmax ? &argmax_tok : nullptr,
                                 &tail_stats
                             );
                             pf_stats.gpu_ms += tail_stats.gpu_ms;
@@ -2006,7 +2027,7 @@ bool GenerationRequest::run_locked() {
 
                         int next_tok = 0;
                         if (eff_max_tokens > 0) {
-                            next_tok = sampler.is_greedy() ? argmax_tok : sampler.sample(logits, st.model.info().vocab_size);
+                            next_tok = fast_argmax ? argmax_tok : sample(logits);
                         }
                         auto t_first = std::chrono::steady_clock::now();
                         double ttft_ms = std::chrono::duration<double, std::milli>(t_first - t_req).count() + restore_ms + vis_ms;
@@ -2640,7 +2661,8 @@ bool GenerationRequest::run_locked() {
                             const int rem_toks = eff_max_tokens - gen_count;
                             // Limit a speculative step to the tokens left, so it does not advance model.position()
                             // past max_tokens and leave the model state out of step with state_tokens.
-                            const bool allow_spec = !automatic.bypass && (is_inkling ? (rem_toks >= spec_max_batch) : (rem_toks >= 2));
+                            const bool allow_spec = !prose.enabled() && !automatic.bypass &&
+                                (is_inkling ? (rem_toks >= spec_max_batch) : (rem_toks >= 2));
                             if (allow_spec && sampler.is_greedy() && st.model.has_mtp()) {
                                 st.model.set_max_spec_tokens(rem_toks);
                                 mtp_batch.clear();
@@ -2710,7 +2732,7 @@ bool GenerationRequest::run_locked() {
                                     automatic.observe(ms.mtp_drafted, ms.mtp_accepted,
                                         int(mtp_batch.size()), elapsed_us, eff_max_tokens-gen_count))
                                     st.model.set_max_spec_tokens(0);
-                            } else if (sampler.is_greedy()) {
+                            } else if (fast_argmax) {
                                 st.state_tokens.push_back(next_tok);
                                 const auto single_tick = automatic.bypass ?
                                     SteadyClock::now() : SteadyClock::time_point{};
@@ -2727,7 +2749,7 @@ bool GenerationRequest::run_locked() {
                                 const auto single_tick = automatic.bypass ?
                                     SteadyClock::now() : SteadyClock::time_point{};
                                 const float* lg = st.model.forward(&next_tok, 1);
-                                next_tok = sampler.sample(lg, st.model.info().vocab_size);
+                                next_tok = sample(lg);
                                 if (automatic.bypass) {
                                     ++automatic.plain_steps;
                                     automatic.plain_us += std::chrono::duration_cast<std::chrono::microseconds>(
