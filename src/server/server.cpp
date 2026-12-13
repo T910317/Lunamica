@@ -974,6 +974,13 @@ bool handle_models(ServerState& st, int fd, const std::string& method, const std
     m["id"] = st.model_id;
     m["object"] = "model";
     m["owned_by"] = "mometal";
+    // Advertise the same total prompt + generation budget enforced by this instance.
+    // In particular, a launch cap may be much smaller than the checkpoint's window.
+    const int limit = st.model.info().max_seq_len;
+    if (limit > 0) {
+        m["context_length"] = limit;
+        m["max_model_len"] = limit;
+    }
     Json::Array data;
     data.push_back(Json(std::move(m)));
     Json::Object resp;

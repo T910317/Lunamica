@@ -1200,6 +1200,11 @@ void test_wave8b_pure_cpp_http_keepalive_and_tool_choice() {
     const std::string r3 = read_resp();
     check(r2.find("HTTP/1.1 200 OK") == 0 && r2.find("stub-ci") != std::string::npos,
           "http_keepalive_req2_pipelined_models");
+    const auto model_list = mi::parse_json(r2.substr(r2.find("\r\n\r\n") + 4));
+    const auto& model = model_list["data"][0];
+    check(model["id"].as_string() == "stub-ci" && model["context_length"].as_int() == 128 &&
+          model["max_model_len"].as_int() == 128,
+          "models_reports_effective_runtime_limit_including_generation");
     check(r3.find("HTTP/1.1 400 Bad Request") == 0 && r3.find("Connection: keep-alive\r\n") != std::string::npos,
           "http_keepalive_req3_tool_choice_400_keeps_alive");
 
