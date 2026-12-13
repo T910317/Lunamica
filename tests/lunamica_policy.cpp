@@ -14,7 +14,13 @@ int main() {
         }
         ++checks;
     };
-    for (int round : {-1, 0, 1, 2, 3, INT32_MAX})
+    for (int used : {INT32_MIN, -1, 0, 1, 6, 7, 8, 9, INT32_MAX})
+    for (int64_t elapsed : {-1LL, 0LL, 1LL, 2499999LL, 2500000LL, 2500001LL, 9999999999LL}) {
+        const bool want = used >= 0 && used < 8 && elapsed >= 0 && elapsed < 2500000;
+        check(luna_admit8_v1(used, elapsed) == want);
+        check(mi::server_detail::admit8_cpp(used, elapsed) == want);
+    }
+    for (int round : {-1, 0, 1, 2, 3, 4, 6, 7, 8, INT32_MAX})
     for (int prev : {-1, 0, 1, 2048, INT32_MAX})
     for (int pos : {-1, 0, 2048, 2049, 4095, 4096, INT32_MAX})
     for (int end : {-1, 0, 2048, 2560, 4607, 4608, INT32_MAX})
@@ -23,6 +29,10 @@ int main() {
             int64_t(pos) - prev >= 2048 && int64_t(end) - pos >= 512;
         check(luna_recheck_v1(round, prev, pos, end, n) == want);
         check(mi::server_detail::recheck_cpp(round, prev, pos, end, n) == want);
+        const bool late = round >= 1 && round < 8 && prev > 0 && n > 0 &&
+            int64_t(pos) - prev >= 2048 && int64_t(end) - pos >= 512;
+        check(luna_recheck8_v1(round, prev, pos, end, n) == late);
+        check(mi::server_detail::recheck8_cpp(round, prev, pos, end, n) == late);
     }
 
     for (int enable : {0, 1})

@@ -1868,6 +1868,10 @@ bool GenerationRequest::run_locked() {
                             };
                             const bool first_yield = yield_now;
                             int yield_round = 0;
+                            const bool late8 = first_yield && night_enabled("LUNAMICA_REPEAT_YIELD") &&
+                                night_enabled("LUNAMICA_LATE_SHORT8");
+                            int attempts = 0;
+                            int64_t pause_us = 0;
                             int last_checkpoint = cur_pos;
                             while (yield_now && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
                                 yield_now = false;
@@ -1892,9 +1896,19 @@ bool GenerationRequest::run_locked() {
                                     st.model.set_prefill_cancel_check({});
                                     st.model.set_max_spec_tokens(0);
                                     model_dirty = false;
+                                    // Count actual invitations, including any timed-out one.
+                                    // Time spent on long-request prefill is never charged.
+                                    const auto handoff = [&] {
+                                        if (late8) {
+                                            const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                                                SteadyClock::now() - before).count();
+                                            if (!admit8(attempts, pause_us + elapsed)) return false;
+                                            ++attempts;
+                                        }
+                                        return night_handoff(st, infer_lk);
+                                    };
                                     if (night_enabled("LUNAMICA_SHORT3")) {
                                         const int waiting = st.night_short_waiting.load(std::memory_order_relaxed);
-                                        const auto handoff = [&] { return night_handoff(st, infer_lk); };
                                         const auto start = SteadyClock::now();
                                         const bool extend = night_enabled("LUNAMICA_EXTRA_SHORT");
                                         const int served = extend
@@ -1907,8 +1921,11 @@ bool GenerationRequest::run_locked() {
                                         handed = served > 0;
                                         if (trace) std::fprintf(stderr,
                                             "[night-short3] waiting=%d served=%d\n", waiting, served);
+                                    } else if (late8) {
+                                        // Like SHORT3, recheck the connection after saving the snapshot.
+                                        handed = short3_handoffs(1, prefill_aborted, check_prefill_cancel, handoff) > 0;
                                     } else {
-                                        handed = night_handoff(st, infer_lk);
+                                        handed = handoff();
                                     }
                                     // Never salvage from another request's live state.
                                     if (prefill_aborted || check_prefill_cancel()) {
@@ -1927,6 +1944,12 @@ bool GenerationRequest::run_locked() {
                                             throw std::runtime_error("night: yield restore mismatch");
                                         st.model.set_prefill_cancel_check(check_prefill_cancel);
                                     }
+                                }
+                                if (late8) {
+                                    pause_us += std::chrono::duration_cast<std::chrono::microseconds>(
+                                        SteadyClock::now() - before).count();
+                                    if (trace) std::fprintf(stderr, "[late8] round=%d attempts=%d pause_us=%lld\n",
+                                        yield_round, attempts, static_cast<long long>(pause_us));
                                 }
                                 if (trace) {
                                     const double ms = std::chrono::duration<double, std::milli>(SteadyClock::now()-before).count();
@@ -1961,14 +1984,15 @@ bool GenerationRequest::run_locked() {
                                     // Only re-arm after an exact restore. Never hand off from a
                                     // callback: request cancellation at a committed model boundary,
                                     // then re-enter the same save, lock and restore path above.
-                                    const bool again = handed && resume == checkpoint && yield_round < 3 &&
-                                        night_enabled("LUNAMICA_REPEAT_YIELD");
+                                    const bool again = handed && resume == checkpoint &&
+                                        (late8 ? (yield_round < 8 && admit8(attempts, pause_us))
+                                               : (yield_round < 3 && night_enabled("LUNAMICA_REPEAT_YIELD")));
                                     if (again) {
-                                        st.model.set_prefill_cancel_check([&, checkpoint, end, yield_round]() {
+                                        st.model.set_prefill_cancel_check([&, checkpoint, end, yield_round, late8]() {
                                             if (check_prefill_cancel()) return true;
                                             const int queued = st.night_short_waiting.load(std::memory_order_relaxed);
                                             yield_now = mi::server_detail::recheck_short(
-                                                yield_round, checkpoint, st.model.position(), end, queued);
+                                                yield_round, checkpoint, st.model.position(), end, queued, late8);
                                             return yield_now;
                                         });
                                     }

@@ -33,15 +33,33 @@ int short3_handoffs(int waiting, bool& aborted, Cancel cancelled, Handoff handof
     return served;
 }
 
-inline bool recheck_cpp(int round, int prev, int pos, int end, int waiting) {
-    return round >= 1 && round <= 2 && prev > 0 && waiting > 0 &&
+inline bool admit8_cpp(int used, int64_t elapsed_us) {
+    return used >= 0 && used < 8 && elapsed_us >= 0 && elapsed_us < 2500000;
+}
+
+inline bool admit8(int used, int64_t elapsed_us) {
+#ifdef LUNAMICA_RUST
+    return luna_admit8_v1(used, elapsed_us);
+#else
+    return admit8_cpp(used, elapsed_us);
+#endif
+}
+
+inline bool recheck8_cpp(int round, int prev, int pos, int end, int waiting) {
+    return round >= 1 && round < 8 && prev > 0 && waiting > 0 &&
         int64_t(pos) - prev >= 2048 && int64_t(end) - pos >= 512;
 }
 
-inline bool recheck_short(int round, int prev, int pos, int end, int waiting) {
+inline bool recheck_cpp(int round, int prev, int pos, int end, int waiting) {
+    return round <= 2 && recheck8_cpp(round, prev, pos, end, waiting);
+}
+
+inline bool recheck_short(int round, int prev, int pos, int end, int waiting, bool late = false) {
 #ifdef LUNAMICA_RUST
+    if (late) return luna_recheck8_v1(round, prev, pos, end, waiting);
     return luna_recheck_v1(round, prev, pos, end, waiting);
 #else
+    if (late) return recheck8_cpp(round, prev, pos, end, waiting);
     return recheck_cpp(round, prev, pos, end, waiting);
 #endif
 }

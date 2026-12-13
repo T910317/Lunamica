@@ -16,8 +16,19 @@ pub extern "C" fn luna_short3_v1(waiting: i32) -> i32 {
 /// Require new long-request work before another handoff and leave a useful tail.
 #[no_mangle]
 pub extern "C" fn luna_recheck_v1(round: i32, prev: i32, pos: i32, end: i32, waiting: i32) -> u8 {
+    u8::from(round <= 2 && luna_recheck8_v1(round, prev, pos, end, waiting) == 1)
+}
+
+/// Limit new invitations across the entire prefill, including failed handoffs.
+#[no_mangle]
+pub extern "C" fn luna_admit8_v1(used: i32, elapsed_us: i64) -> u8 {
+    u8::from((0..8).contains(&used) && (0..2_500_000).contains(&elapsed_us))
+}
+
+#[no_mangle]
+pub extern "C" fn luna_recheck8_v1(round: i32, prev: i32, pos: i32, end: i32, waiting: i32) -> u8 {
     u8::from(
-        (1..=2).contains(&round)
+        (1..8).contains(&round)
             && prev > 0
             && waiting > 0
             && i64::from(pos) - i64::from(prev) >= 2048
