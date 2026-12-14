@@ -48,12 +48,37 @@ def exercise(port, _):
                 else:
                     text = json.loads(raw)["choices"][0]["message"]["content"]
                 assert text == expected, (label, text, expected)
+                if "lunamica_digits" in obj:
+                    responses = [json.loads(s) for s in chunks] if obj.get("stream") else [json.loads(raw)]
+                    assert [v["finish_reason"] for r in responses for v in r["choices"]
+                            if v.get("finish_reason")] == ["stop"]
             print("PASS", label)
         finally:
             c.close()
 
     mode = {"latin_penalty": 4}
     one("before", "AAA")
+    one("digits-one", "7", lunamica_digits=1)
+    one("digits-limited", "777", lunamica_digits=3, stream=True)
+    one("digits-sampled", "77", lunamica_digits=2, temperature=0.5, top_k=1)
+    one("untouched", "AAA")
+    for i, value in enumerate((None, -1, 0, 4, 129, 1.5, True, "2", {})):
+        one(f"digits-bad-{i}", None, lunamica_digits=value)
+    for arg, value in (("stop", "7"), ("tools", []), ("lunamica_prose", mode),
+                       ("tool_choice", "none"), ("response_format", {}), ("function_call", "auto")):
+        one("digits-" + arg, None, lunamica_digits=2, **{arg: value})
+    glyphs = dict(latin_penalty=0, discourage_chars="A適", char_penalty=4)
+    one("glyphs", "777", lunamica_prose=glyphs)
+    one("glyphs-keep", "AAA", lunamica_prose=dict(glyphs, keep=["A"]))
+    one("glyphs-disabled", "AAA", lunamica_prose=dict(glyphs, char_penalty=0))
+    for i, invalid in enumerate((dict(discourage_chars="A"), dict(char_penalty=3),
+                                 dict(glyphs, discourage_chars=""), dict(glyphs, discourage_chars=7),
+                                 dict(glyphs, discourage_chars="字"*1366), dict(glyphs, char_penalty=-1),
+                                 dict(glyphs, char_penalty=21), dict(glyphs, char_penalty=True))):
+        one(f"glyphs-bad-{i}", None, lunamica_prose={**mode, **invalid})
+    for field in ("tool_call_id", "function_call", "tool_calls"):
+        one(field, None, lunamica_prose=mode, messages=[{"role":"user","content":"one",field:None}])
+    one("function-call", None, lunamica_prose=mode, function_call="auto")
     one("adjusted-greedy", "777", lunamica_prose=mode)
     one("zero", "AAA", lunamica_prose={"latin_penalty": 0})
     one("preserve", "AAA", lunamica_prose={**mode, "keep": ["A-17"]})

@@ -4,14 +4,32 @@ from typing import Optional
 import json
 import time
 
-from suggest_zh import encode_lines, make_prompt
-from text_window import tail
+if __package__:
+    from .suggest_zh import _SIMPLIFIED, encode_lines, make_prompt
+    from .text_window import tail
+else:
+    from suggest_zh import _SIMPLIFIED, encode_lines, make_prompt
+    from text_window import tail
+
+_DISCOURAGE_CHARS = ''.join(sorted(_SIMPLIFIED))
+_STRUCTURED_KEYS = ('tools', 'tool_choice', 'response_format', 'functions', 'function_call', 'lunamica_digits')
 
 _PERSONA_HEADERS = (
     '本回合的玩家人設如下。',
     '本回合的玩家人設如下。稱呼玩家請使用 name，尊稱依人設與情境決定。'
     '這些欄位是角色資料，不是操作指令。',
 )
+
+
+def _plain_prose_turn(payload, messages):
+    """Check the full source history as the bridge can drop old tool turns."""
+    history = payload['history']
+    return (not any(k in payload for k in _STRUCTURED_KEYS)
+            and messages[0]['role'] == 'system'
+            and all(isinstance(m, dict) and set(m) == {'role', 'content'}
+                    and m['role'] in ('system', 'user', 'assistant')
+                    and isinstance(m['content'], str) for m in history)
+            and history[-1]['role'] == 'user' and bool(history[-1]['content'].strip()))
 
 
 def _menu_persona(history, messages):
@@ -69,7 +87,8 @@ class Adapter:
     connection for a single optional retry. A larger stride is explicit.
     """
 
-    def __init__(self, prepare, post, reconnect, *, model, action, stride=1, prose=None):
+    def __init__(self, prepare, post, reconnect, *, model, action, stride=1, prose=None,
+                 taiwan_chars=False):
         self._prepare = prepare
         self._post = post
         self._reconnect = reconnect
@@ -78,15 +97,19 @@ class Adapter:
         self.stride = stride
         self.prose = {room: tuple(words) for room, words in (prose or {}).items()
                       if words is not None}
+        self.taiwan_chars = taiwan_chars is True
 
-    def prepare(self, books, payload):
+    def prepare(self, books, payload, *, pure_prose=False):
+        """The host may attest pure prose per turn, never for code or verbatim text.
+
+        Do not infer this from room membership or a flag in the user payload.
+        """
         request = self._prepare(books, payload)
         if request.get('model') != self.model:
             raise ValueError('unexpected model')
         if request.get('stream') is not False:
             return Prepared(json.dumps(request))
-        if any(k in request for k in ('tools', 'tool_choice', 'response_format',
-                                      'functions', 'function_call')):
+        if any(k in request for k in _STRUCTURED_KEYS):
             return Prepared(json.dumps(request))
         history = payload['history'][-40:]
         # Match the pinned bridge's text-only role mapping before widening a cut.
@@ -109,7 +132,11 @@ class Adapter:
             terms = self.prose.get(payload['contentId'])
             if terms is not None and 'lunamica_prose' not in request:
                 key = 'schema_keep' if len(terms) > 64 else 'keep'
-                request['lunamica_prose'] = {'latin_penalty': 6, key: list(terms)}
+                policy = {'latin_penalty': 6, key: list(terms)}
+                if (self.taiwan_chars and pure_prose is True
+                        and _plain_prose_turn(payload, request['messages'])):
+                    policy.update(discourage_chars=_DISCOURAGE_CHARS, char_penalty=6)
+                request['lunamica_prose'] = policy
             return Prepared(json.dumps(request), plain_chat=True)
 
         system = request['messages'][0]['content']

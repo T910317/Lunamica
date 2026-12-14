@@ -9,6 +9,7 @@
 #include "json.hpp"
 #include "prefix_cache.hpp"
 #include "prose_bias.hpp"
+#include "fixed_digits.hpp"
 #include "sampler.hpp"
 
 #include <algorithm>
@@ -1115,6 +1116,7 @@ struct GenerationRequest {
     int max_tokens = 0;
     SamplerConfig sc;
     ProseBias prose;
+    FixedDigits digits;
     std::vector<std::string> stop_seqs;
     std::string effort = "none";
     std::vector<std::string> tools_json;
@@ -1333,17 +1335,26 @@ bool GenerationRequest::parse(std::string& body) {
     effort = normalize_effort_string(effort);
     thinking_enabled = (effort != "none");
     allow_tool_parsing = is_chat && !tools_json.empty() && !suppress_tools;
-    if (req.contains("lunamica_prose")) {
+    const bool fixed = req.contains("lunamica_digits");
+    if (fixed || req.contains("lunamica_prose")) {
         // Never infer a language from the prompt or bias tool/structured output.
+        const auto& raw = req["messages"].as_array();
         if (!is_chat || is_anthropic || st.model.info().arch != "qwen4" || thinking_enabled ||
             !pending_images.empty() || req.contains("tools") || req.contains("tool_choice") ||
-            req.contains("response_format") || req.contains("functions") ||
+            req.contains("response_format") || req.contains("functions") || req.contains("function_call") ||
+            std::any_of(raw.begin(), raw.end(), [](const Json& m) {
+                return m.contains("tool_calls") || m.contains("tool_call_id") ||
+                       m.contains("function_call") || m["role"].as_string() == "function";
+            }) ||
             std::any_of(msgs.begin(), msgs.end(), [](const ChatMessage& m) {
                 return m.role == "tool" || !m.tool_calls.empty();
             }) ||
-            !prose.prepare(req["lunamica_prose"], st.tok, st.model.info().vocab_size)) {
+            (fixed ? (req.contains("lunamica_prose") || req.contains("stop") || req.contains("stop_sequences") ||
+                      !digits.prepare(req["lunamica_digits"], st.tok, st.model.info().vocab_size, max_tokens))
+                   : !prose.prepare(req["lunamica_prose"], st.tok, st.model.info().vocab_size))) {
             send_api_error(400, "Bad Request", "invalid_request_error",
-                           "lunamica_prose expects Qwen4 plain chat, reasoning off, latin_penalty 0..20 and optional keep strings");
+                           fixed ? "lunamica_digits needs plain Qwen4 chat, reasoning off, no stop or prose, and width 1..128 within max_tokens"
+                                 : "lunamica_prose needs plain Qwen4 chat, reasoning off, latin_penalty 0..20, optional keep and paired discourage_chars/char_penalty");
             return false;
         }
     }
@@ -1392,6 +1403,11 @@ bool GenerationRequest::parse(std::string& body) {
         }
     }
 
+    if (digits.enabled() && pre_prompt_ids.size() + static_cast<size_t>(digits.remaining()) >
+                            static_cast<size_t>(st.model.info().max_seq_len)) {
+        send_api_error(400, "Bad Request", "invalid_request_error", "insufficient context for lunamica_digits");
+        return false;
+    }
     detect_fin = (!stream && client_keep_alive);
     return true;
 }
@@ -1538,9 +1554,10 @@ bool GenerationRequest::run_locked() {
                     Sampler sampler(sc);
                     for (int id : prompt_ids) sampler.observe(id);
                     // The fused GPU argmax bypasses CPU logit adjustments, even for token 1.
-                    const bool fast_argmax = sampler.is_greedy() && !prose.enabled();
+                    const bool fast_argmax = sampler.is_greedy() && !prose.enabled() && !digits.enabled();
                     auto sample = [&](const float* values) {
-                        return sampler.sample(prose.apply(values), st.model.info().vocab_size);
+                        return sampler.sample(digits.enabled() ? digits.mask(values) : prose.apply(values),
+                                              st.model.info().vocab_size);
                     };
 
                     auto t_req = std::chrono::steady_clock::now();
@@ -2680,12 +2697,17 @@ bool GenerationRequest::run_locked() {
 
                             // Chat keeps added tokens (</think>, <tool_call>, ...): OutputFsm parses them incrementally.
                             std::string piece = st.tok.decode_token(tok_id, !is_chat);
+                            const bool digits_done = digits.enabled() && digits.consume(piece);
                             if (!piece.empty()) {
                                 if (is_chat && (piece == "<|im_start|>" || piece == "<|im_end|>" || piece == "<|endoftext|>")) {
                                     return conn_ok && !hit_stop && (gen_count < eff_max_tokens);
                                 }
                                 fsm.feed(piece, fsm_events);
                                 dispatch_fsm_events();
+                            }
+                            if (digits_done) {
+                                finish_reason = "stop";
+                                return false;
                             }
                             if (think_loop_break_armed) {
                                 if (fsm.state() == mi::text::OutputFsm::State::REASONING) {
@@ -2858,7 +2880,7 @@ bool GenerationRequest::run_locked() {
                             const int rem_toks = eff_max_tokens - gen_count;
                             // Limit a speculative step to the tokens left, so it does not advance model.position()
                             // past max_tokens and leave the model state out of step with state_tokens.
-                            const bool allow_spec = !prose.enabled() && !automatic.bypass &&
+                            const bool allow_spec = !prose.enabled() && !digits.enabled() && !automatic.bypass &&
                                 (is_inkling ? (rem_toks >= spec_max_batch) : (rem_toks >= 2));
                             if (allow_spec && sampler.is_greedy() && st.model.has_mtp()) {
                                 st.model.set_max_spec_tokens(rem_toks);
