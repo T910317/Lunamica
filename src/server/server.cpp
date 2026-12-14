@@ -120,7 +120,7 @@ struct NightTurn {
     }
 };
 
-bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t loan_us, int drain_left) {
+bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t loan_us, int drain_left, int spare_left) {
     if (st.night_invite || !st.night_short_waiting.load(std::memory_order_acquire)) return false;
     st.urgent_requests.fetch_add(1, std::memory_order_acq_rel); // suppress prewarm/idle work
     struct Close {
@@ -132,7 +132,14 @@ bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t lo
             st.night_cv.notify_all();
         }
     } close{st};
-    if (drain_left) {
+    if (spare_left) {
+        const int ready = st.night_short_waiting.load(std::memory_order_acquire);
+        if (!spare_ready(spare_left, ready, st.night_priority_waiting.load(std::memory_order_acquire)))
+            return false;
+        st.night_interactive = true;
+        if (night_enabled("MM_NIGHT_TRACE")) std::fprintf(stderr,
+            "[mixed-spare] invite remaining=%d loan_us=%lld\n", spare_left, (long long)loan_us);
+    } else if (drain_left) {
         // Tickets can register without infer_mtx. Never switch this permit
         // to unrestricted text after validating the resumable queue.
         const int ready = st.night_short_waiting.load(std::memory_order_acquire);
@@ -2032,6 +2039,10 @@ bool GenerationRequest::run_locked() {
                             if (initial > 8 && night_enabled("MM_NIGHT_TRACE"))
                                 std::fprintf(stderr, "[burst] initial=%d base=%d end=%d\n",
                                              initial, cur_pos, scheduled_end);
+                            // Reuse only slack at an already scheduled handoff. Do not
+                            // extend progress or burst credit or rearm for spare starts.
+                            const bool spare = !progress && waiting_now > 8 &&
+                                night_enabled("LUNAMICA_MIXED_SPARE");
                             int attempts = 0;
                             int64_t pause_us = 0;
                             // The old short-only allowance remains unchanged until
@@ -2073,6 +2084,7 @@ bool GenerationRequest::run_locked() {
                                     int drain_left = 0;
                                     const auto handoff = [&] {
                                         int64_t loan_us = 2000000;
+                                        int spare_left = 0;
                                         if (late8) {
                                             const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
                                                 SteadyClock::now() - before).count();
@@ -2080,10 +2092,15 @@ bool GenerationRequest::run_locked() {
                                                 st.night_priority_waiting.load(std::memory_order_relaxed))
                                                 mixed_batch = true;
                                             loan_us = allowance(checkpoint, pause_us + elapsed);
+                                            if (!loan_us && spare && mixed_batch && yield_round == 2 && !drain_left) {
+                                                loan_us = spare_loan_us(waiting_now, checkpoint - cur_pos,
+                                                                        attempts, pause_us + elapsed);
+                                                if (loan_us) spare_left = waiting_now - attempts;
+                                            }
                                             if (!loan_us) return false;
                                             ++attempts;
                                         }
-                                        return night_handoff(st, infer_lk, loan_us, std::exchange(drain_left, 0));
+                                        return night_handoff(st, infer_lk, loan_us, std::exchange(drain_left, 0), spare_left);
                                     };
                                     if (night_enabled("LUNAMICA_SHORT3")) {
                                         const int waiting = st.night_short_waiting.load(std::memory_order_relaxed);
@@ -2092,8 +2109,8 @@ bool GenerationRequest::run_locked() {
                                         const int prior = attempts;
                                         const bool finish_mixed = late8 && !progress && yield_round == 2 &&
                                             night_enabled("LUNAMICA_MIXED_DRAIN");
-                                        // Never increase the invitation count or the cumulative
-                                        // time budget. Reuse handoff() for every extra start.
+                                        // Drain stays within eight starts. All starts, including spare
+                                        // turns in larger queues, share the same cumulative time budget.
                                         const auto tail = [&](int served, int64_t ms) {
                                             if (!finish_mixed || !mixed_batch ||
                                                 !drain(1, yield_round, prior, waiting, served, ms))

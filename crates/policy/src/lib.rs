@@ -70,6 +70,20 @@ pub extern "C" fn luna_loan_us_v1(used: i32, elapsed_us: i64) -> i64 {
     }
 }
 
+/// Only for extra resumable work in an already open, second mixed handoff.
+/// Reserve 1.2 s before starting a guest. No extra wall time is allocated.
+#[no_mangle]
+pub extern "C" fn luna_spare_us_v1(initial: i32, fresh: i32, used: i32, elapsed_us: i64) -> i64 {
+    if !(8..10).contains(&used)
+        || initial <= used
+        || fresh < 4096
+        || !(0..=3_300_000).contains(&elapsed_us)
+    {
+        return 0;
+    }
+    (4_500_000 - elapsed_us).min(2_000_000)
+}
+
 /// Reward committed work in this request's uninterrupted prefill tail. Keep the old
 /// envelope up to 64 Ki tokens. Add at most four invitations and two seconds.
 #[no_mangle]
@@ -398,6 +412,26 @@ mod tests {
             assert_eq!(luna_progress_us_v1(fresh, used, elapsed, mixed), want);
         }
     }
+    #[test]
+    fn spare_requires_original_queue_and_time_for_an_interactive_turn() {
+        // Two invitations at most, without expanding the 4.5 second total.
+        assert_eq!(luna_spare_us_v1(16, 4096, 8, 2_870_000), 1_630_000);
+        assert_eq!(luna_spare_us_v1(10, 4096, 9, 3_300_000), 1_200_000);
+        assert_eq!(luna_spare_us_v1(9, 4096, 8, 0), 2_000_000);
+        for args in [
+            (8, 4096, 8, 0),
+            (9, 4096, 9, 0),
+            (16, 4095, 8, 0),
+            (16, 4096, 7, 0),
+            (16, 4096, 10, 0),
+            (16, 4096, 8, -1),
+            (16, 4096, 8, 3_300_001),
+            (i32::MAX, i32::MAX, 9, i64::MAX),
+        ] {
+            assert_eq!(luna_spare_us_v1(args.0, args.1, args.2, args.3), 0);
+        }
+    }
+
     #[test]
     fn loan_is_limited_by_the_remaining_mixed_budget() {
         for (used, elapsed, grant) in [

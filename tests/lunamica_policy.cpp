@@ -135,6 +135,50 @@ int main() {
         check(luna_progress_us_v1(fresh, used, t, mode) == expected);
         check(mi::server_detail::progress_us_cpp(fresh, used, t, mode) == expected);
     }
+    // The ninth and tenth starts must fit this handoff, never a new
+    // checkpoint or a priority ticket arriving during dispatch.
+    {
+        using namespace mi::server_detail;
+        check(spare_loan_us(16, 4096, 8, 2870000) == 1630000);
+        check(spare_ready(8, 8, 0));
+        check(!spare_ready(8, 9, 0));
+        check(!spare_ready(8, 7, 0));
+        check(!spare_ready(8, 8, 1));
+        check(!spare_ready(0, 0, 0));
+        for (int n : {-1, 0, 8, 9, 10, 16, INT32_MAX})
+        for (int fresh : {-1, 0, 4095, 4096, 6144, INT32_MAX})
+        for (int used : {-1, 0, 7, 8, 9, 10, INT32_MAX})
+        for (int64_t us : {-1LL, 0LL, 2499999LL, 2870000LL, 3300000LL, 3300001LL, 4500000LL}) {
+            const auto t = luna_spare_us_v1(n, fresh, used, us);
+            check(t == spare_us_cpp(n, fresh, used, us));
+            check(!t || (t >= 1200000 && t <= 2000000 && t + us <= 4500000));
+        }
+    }
+    {
+        using namespace mi::server_detail;
+        // Replay the second checkpoint with fixed clocks. An invitation
+        // can still be refused after the loan was calculated.
+        auto second = [&](int prior, int ms, int arrivals, bool cancel, int wanted) {
+            bool aborted = false;
+            int used = prior;
+            auto handoff = [&] {
+                if (used < 8) return mixed_loan_us(used++, 3000000) > 0;
+                if (!spare_loan_us(16, 4096, used, 3000000)) return false;
+                const int left = 16 - used++;
+                return spare_ready(left, left + arrivals, arrivals);
+            };
+            const int count = bounded_handoffs(16 - prior, aborted,
+                [&] { return cancel && used == 8; }, handoff, [&] { return ms; });
+            check(count == wanted);
+            check(aborted == cancel);
+            check(mixed_loan_us(used, 3000000) == 0);
+        };
+        second(5, 1500, 0, false, 3);
+        second(5, 1499, 0, false, 5);
+        second(6, 1500, 0, false, 3);
+        second(6, 500, 1, false, 2);
+        second(6, 500, 0, true, 2);
+    }
     // An exhausted early allowance must not permanently disarm the callback.
     // A cached prefix, a nearly finished tail or a spurious wake cannot earn a turn.
     using mi::server_detail::ProgressWindow;

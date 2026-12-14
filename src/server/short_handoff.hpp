@@ -85,6 +85,26 @@ inline int64_t mixed_loan_us(int used, int64_t elapsed_us) {
 #endif
 }
 
+inline int64_t spare_us_cpp(int initial, int fresh, int used, int64_t elapsed_us) {
+    if (used < 8 || used >= 10 || initial <= used || fresh < 4096 ||
+        elapsed_us < 0 || elapsed_us > 3300000) return 0;
+    return std::min<int64_t>(2000000, 4500000 - elapsed_us);
+}
+
+inline int64_t spare_loan_us(int initial, int fresh, int used, int64_t elapsed_us) {
+#ifdef LUNAMICA_RUST
+    return luna_spare_us_v1(initial, fresh, used, elapsed_us);
+#else
+    return spare_us_cpp(initial, fresh, used, elapsed_us);
+#endif
+}
+
+// The queue can grow outside infer_mtx. Recheck at grant and never convert
+// a spare interactive turn to unrestricted text, even if priority changes.
+inline bool spare_ready(int remaining, int waiting, int priority) {
+    return remaining > 0 && waiting == remaining && priority == 0;
+}
+
 inline int64_t burst_us_cpp(int fresh, int used, int64_t elapsed_us, uint8_t mixed, int initial) {
     if (fresh < 0 || used < 0 || elapsed_us < 0 || mixed > 1 || initial < 0) return 0;
     const int burst = mixed ? 0 : std::min(2 * (fresh / 2048), std::clamp(initial - 8, 0, 8));

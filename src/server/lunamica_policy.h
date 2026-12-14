@@ -9,6 +9,7 @@ uint8_t luna_tool_turn_v1(uint8_t eligible, uint8_t thinking, uint64_t prompt, i
 uint8_t luna_tool_prefix_v1(uint8_t eligible, int32_t start, int32_t cut, int32_t total);
 uint8_t luna_tool_span_v1(uint8_t eligible, int32_t start, int32_t cut, int32_t total);
 int64_t luna_loan_us_v1(int32_t used, int64_t elapsed_us);
+int64_t luna_spare_us_v1(int32_t initial, int32_t fresh, int32_t used, int64_t elapsed_us);
 int64_t luna_progress_us_v1(int32_t fresh, int32_t used, int64_t elapsed_us, uint8_t mixed);
 int64_t luna_burst_us_v1(int32_t fresh, int32_t used, int64_t elapsed_us, uint8_t mixed, int32_t initial);
 uint8_t luna_park_v1(uint8_t guest, int32_t generated, int64_t elapsed_us);
