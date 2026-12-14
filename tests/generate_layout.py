@@ -70,6 +70,7 @@ void test(int first,int base,int arrival,int cut,bool second,int history=0,bool 
     auto fast_begin=SteadyClock::now();
     std::vector<int> prompt_ids(base+tail_len);
     const int scheduled_end=base+(prefix ? prefix : tail_len-1);
+    const int span_cut=0;
     auto check_prefill_cancel=[&](){return cancel;};
     auto night_late_cut=[&](State&,const std::vector<int>&,int,int){++queries;return cut?base+cut:0;};
     auto poll=[&]()->bool{

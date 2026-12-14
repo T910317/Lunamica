@@ -1668,15 +1668,19 @@ bool GenerationRequest::run_locked() {
                     // handoff loop. Do not create another loan budget or change
                     // the position used by the next turn's prefix lookup.
                     const int img_tok = st.model.image_token_id();
-                    const bool yield_prefix = tool_role == 1 && !turn.guest &&
+                    const bool implicit_system = tool_role == 1 && !turn.guest &&
                         (img_tok < 0 || prompt_ids.back() != img_tok) &&
-                        night_enabled("LUNAMICA_TOOL_PREFIX") && !use_late && !shared_cut &&
+                        night_enabled("LUNAMICA_TOOL_PREFIX") && !shared_cut &&
                         merged_cuts.size() == 1 && !merged_cuts.front().explicit_cache_control &&
                         !merged_cuts.front().save_disk && cache_breakpoints.empty() &&
-                        merged_cuts.front().pos == static_cast<int>(sys_prefix_len) &&
-                        tool_prefix(1, start_idx, merged_cuts.front().pos, int(prompt_ids.size()));
-                    const int scheduled_end = yield_prefix ? merged_cuts.front().pos : int(prompt_ids.size()) - 1;
-                    if (yield_prefix) merged_cuts.clear();
+                        merged_cuts.front().pos == static_cast<int>(sys_prefix_len);
+                    const int sys_cut = implicit_system ? merged_cuts.front().pos : 0;
+                    const bool yield_prefix = implicit_system && !use_late &&
+                        tool_prefix(1, start_idx, sys_cut, int(prompt_ids.size()));
+                    const int span_cut = implicit_system && night_enabled("LUNAMICA_TOOL_SPAN") &&
+                        tool_span(1, start_idx, sys_cut, int(prompt_ids.size())) ? sys_cut : 0;
+                    const int scheduled_end = yield_prefix ? sys_cut : int(prompt_ids.size()) - 1;
+                    if (yield_prefix || span_cut) merged_cuts.clear();
 
                     auto salvage_prefill_prefix = [&](int done_pos) {
                         done_pos = std::clamp(done_pos, 0, static_cast<int>(prompt_ids.size()));
@@ -1824,7 +1828,8 @@ bool GenerationRequest::run_locked() {
                                 !turn.guest && tail_len >= 4096 &&
                                 st.model.info().arch == "qwen4" && !st.disk_cache.enabled();
                             const bool both = use_late && can_yield && night_enabled("MM_NIGHT_BOTH");
-                            const bool fast = both && night_enabled("MM_NIGHT_FAST");
+                            // The fast two-span search assumes a single native segment.
+                            const bool fast = both && !span_cut && night_enabled("MM_NIGHT_FAST");
                             const bool waiting = fast && st.urgent_requests.load(std::memory_order_acquire) > 0;
                             const auto fast_begin = fast ? SteadyClock::now() : SteadyClock::time_point{};
                             const auto age_ms = fast ? std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1865,7 +1870,7 @@ bool GenerationRequest::run_locked() {
                                         }
                                         branch = parked_branch;
                                         parked_branch = 0;
-                                    } else if (use_late) {
+                                    } else if (use_late && pos >= span_cut) {
                                         branch = night_late_cut(st, prompt_ids, pos, window);
                                     }
                                     yield_now = (!branch || both) && can_yield && pos > cur_pos &&
@@ -1914,15 +1919,55 @@ bool GenerationRequest::run_locked() {
                                     return branch != 0 || yield_now;
                                 });
                             }
-                            run_prefill_segment(
-                                st.model,
-                                prompt_ids.data() + cur_pos,
-                                scheduled_end - cur_pos,
-                                new_images,
-                                img_cursor, rem_imgs,
-                                nullptr,
-                                &tail_stats
-                            );
+                            // Share the normal callback, admission counters and restore path
+                            // across both sides of a long system cut. Never save inside a
+                            // model callback. Refill after eviction may cross this cut again.
+                            auto run_span = [&](int from, int to, StepStats& stats, size_t offset, size_t images) {
+                                auto forward = [&](int a, int b) {
+                                    run_prefill_segment(st.model, prompt_ids.data() + a, b - a,
+                                                        new_images, offset, images, nullptr, &stats);
+                                    if (st.model.was_prefill_cancelled()) return false;
+                                    if (span_cut && st.model.position() != b)
+                                        throw std::runtime_error("night: incomplete system span");
+                                    return true;
+                                };
+                                auto pin = [&](int cut) {
+                                    if (check_prefill_cancel()) {
+                                        salvage_prefill_prefix(cut);
+                                        prefill_aborted = true;
+                                        return false;
+                                    }
+                                    std::vector<int> prefix(prompt_ids.begin(), prompt_ids.begin() + cut);
+                                    const bool pinned = st.model.save_ram_snapshot(prefix, req_image_hashes, 2);
+                                    if (cut != span_cut) late_saved = pinned;
+                                    if (night_enabled("MM_NIGHT_TRACE"))
+                                        std::fprintf(stderr, "[tool-span] cut=%d prompt=%zu saved=%d shared=%d\n",
+                                                     cut, prompt_ids.size(), int(pinned), int(cut != span_cut));
+                                    if (check_prefill_cancel()) {
+                                        salvage_prefill_prefix(cut);
+                                        prefill_aborted = true;
+                                        return false;
+                                    }
+                                    if (cut < to) {
+                                        pf_stats.gpu_ms += stats.gpu_ms;
+                                        stats = StepStats{};
+                                    }
+                                    return true;
+                                };
+                                // A queued peer may have arrived during a short turn
+                                // before we reached the system cut. Take only its
+                                // matched token count, never a pointer to the peer.
+                                auto segment = [&](int a, int b) {
+                                    if (span_cut && a == span_cut && both && !branch && !late_saved) {
+                                        const int peer = night_shared_cut(st, prompt_ids, a, false);
+                                        if (peer > a && peer < b)
+                                            return advance_cut(a, b, peer, forward, pin);
+                                    }
+                                    return forward(a, b);
+                                };
+                                return advance_cut(from, to, span_cut, segment, pin);
+                            };
+                            run_span(cur_pos, scheduled_end, tail_stats, img_cursor, rem_imgs);
                             pf_stats.gpu_ms += tail_stats.gpu_ms;
                             if (use_late || can_yield) st.model.set_prefill_cancel_check(check_prefill_cancel);
                             if (bad_second || (parked_branch && !st.model.was_prefill_cancelled()))
@@ -1934,13 +1979,13 @@ bool GenerationRequest::run_locked() {
                                     throw std::runtime_error("night: invalid partial prefill boundary");
                                 auto advance = [&](int from, int to) {
                                     StepStats step{};
-                                    run_prefill_segment(st.model, prompt_ids.data() + from, to - from,
-                                                        new_images, 0, 0, nullptr, &step);
+                                    run_span(from, to, step, 0, 0);
                                     pf_stats.gpu_ms += step.gpu_ms;
-                                    if (!st.model.was_prefill_cancelled() && st.model.position() != to)
+                                    if (!prefill_aborted && !st.model.was_prefill_cancelled() && st.model.position() != to)
                                         throw std::runtime_error("night: incomplete resumed prefill");
                                 };
                                 advance(resume, branch);
+                                if (prefill_aborted) return;
                                 if (!st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
                                     std::vector<int> prefix(prompt_ids.begin(), prompt_ids.begin() + branch);
                                     late_saved = st.model.save_ram_snapshot(prefix, req_image_hashes, 2);
@@ -2077,7 +2122,7 @@ bool GenerationRequest::run_locked() {
                                         prompt_ids.size(), checkpoint, int(saved), int(handed), int(prefill_aborted),
                                         prefill_aborted ? -1 : resume, prefill_aborted ? "aborted" : source, ms);
                                 }
-                                if (!prefill_aborted && both) {
+                                if (!prefill_aborted && both && checkpoint >= span_cut) {
                                     // A peer can be queued before the last 6144 tokens or
                                     // while our guest runs. Recheck once, under prefix_mtx.
                                     // A preselected cut remains valid even if its peer left.
@@ -2125,15 +2170,14 @@ bool GenerationRequest::run_locked() {
                                     }
                                     StepStats step{};
                                     try {
-                                        run_prefill_segment(st.model, prompt_ids.data() + resume, end - resume,
-                                                            new_images, 0, 0, nullptr, &step);
+                                        run_span(resume, end, step, 0, 0);
                                     } catch (...) {
                                         if (again) st.model.set_prefill_cancel_check({});
                                         throw;
                                     }
                                     if (again) st.model.set_prefill_cancel_check(check_prefill_cancel);
                                     pf_stats.gpu_ms += step.gpu_ms;
-                                    if (!st.model.was_prefill_cancelled() && st.model.position() != end)
+                                    if (!prefill_aborted && !st.model.was_prefill_cancelled() && st.model.position() != end)
                                         throw std::runtime_error("night: incomplete yield resumption");
                                 }
                             }

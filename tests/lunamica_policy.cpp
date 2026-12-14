@@ -17,6 +17,49 @@ int main() {
         ++checks;
     };
     // A long, implicit system prefix and a short suffix share a single turn.
+    for (int eligible : {0, 1, 2})
+    for (int start : {INT32_MIN, -1, 0, 225, 226, 4321, INT32_MAX})
+    for (int cut : {-1, 0, 4095, 4096, 4321, 16629, INT32_MAX})
+    for (int total : {-1, 8192, 8416, 8417, 20724, 20725, 26500, INT32_MAX}) {
+        const bool want = eligible == 1 && start >= 0 && int64_t(cut) - start >= 4096 &&
+            int64_t(total) - cut >= 4096;
+        check(luna_tool_span_v1(eligible, start, cut, total) == want);
+        check(mi::server_detail::tool_span_cpp(eligible, start, cut, total) == want);
+    }
+    {
+        // Initial, resumed, and replayed advances must cross the same cut.
+        std::vector<int> trace;
+        auto chunk = [&](int a, int b) { trace.push_back(a); trace.push_back(b); return b != 1234; };
+        auto pin = [&](int at) { trace.push_back(-at); return at != 1200; };
+        using mi::server_detail::advance_cut;
+        check(advance_cut(225, 20724, 16629, chunk, pin));
+        check(trace == std::vector<int>({225, 16629, -16629, 16629, 20724}));
+        trace.clear();
+        check(advance_cut(6144, 16629, 16629, chunk, pin));
+        check(advance_cut(16629, 20724, 16629, chunk, pin));
+        check(trace == std::vector<int>({6144, 16629, -16629, 16629, 20724}));
+        trace.clear();
+        check(!advance_cut(225, 2500, 1234, chunk, pin));
+        check(trace == std::vector<int>({225, 1234}));
+        trace.clear();
+        check(!advance_cut(225, 2500, 1200, chunk, pin));
+        check(trace == std::vector<int>({225, 1200, -1200}));
+        trace.clear();
+        check(advance_cut(0, 1100, 0, chunk, pin));
+        check(advance_cut(1100, 1500, 16629, chunk, pin));
+        check(trace == std::vector<int>({0, 1100, 1100, 1500}));
+        trace.clear();
+        auto body = [&](int a, int b) {
+            const int peer = a == 8433 ? 12540 : 0;
+            return advance_cut(a, b, peer, chunk, pin);
+        };
+        check(advance_cut(2048, 16667, 8433, body, pin));
+        check(trace == std::vector<int>({2048, 8433, -8433, 8433, 12540, -12540, 12540, 16667}));
+        trace.clear();
+        auto cancel_after_pin = [&](int at) { trace.push_back(-at); return at != 8433; };
+        check(!advance_cut(2048, 16667, 8433, body, cancel_after_pin));
+        check(trace == std::vector<int>({2048, 8433, -8433}));
+    }
     for (int eligible : {0, 1, 2, 255})
     for (int start : {INT32_MIN, -1, 0, 225, 226, 4321, INT32_MAX})
     for (int cut : {-1, 0, 4095, 4096, 4321, 16636, INT32_MAX})

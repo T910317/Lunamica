@@ -48,6 +48,17 @@ pub extern "C" fn luna_tool_prefix_v1(eligible: u8, start: i32, cut: i32, total:
     )
 }
 
+/// A long system prefix followed by a long tail shares one scheduling window.
+#[no_mangle]
+pub extern "C" fn luna_tool_span_v1(eligible: u8, start: i32, cut: i32, total: i32) -> u8 {
+    u8::from(
+        eligible == 1
+            && start >= 0
+            && i64::from(cut) - i64::from(start) >= 4096
+            && i64::from(total) - i64::from(cut) >= 4096,
+    )
+}
+
 /// Only a mixed batch gets the longer allowance. Stop admitting with
 /// less than 400 ms left, and never grant more than one 2 s slice.
 #[no_mangle]
@@ -250,6 +261,15 @@ mod tests {
                 expected
             );
         }
+    }
+    #[test]
+    fn long_tool_suffix_uses_the_same_window() {
+        assert_eq!(luna_tool_span_v1(1, 225, 16629, 20724), 0);
+        assert_eq!(luna_tool_span_v1(1, 225, 16629, 20725), 1);
+        assert_eq!(luna_tool_span_v1(1, 12534, 16629, 20725), 0);
+        assert_eq!(luna_tool_span_v1(1, 12533, 16629, 20725), 1);
+        assert_eq!(luna_tool_span_v1(1, 225, 16629, 196288), 1);
+        assert_eq!(luna_tool_span_v1(0, 225, 16629, 196288), 0);
     }
     #[test]
     fn tool_prefix_edges() {

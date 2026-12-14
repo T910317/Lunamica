@@ -49,6 +49,29 @@ inline bool tool_prefix(uint8_t eligible, int32_t start, int32_t cut, int32_t to
 #endif
 }
 
+inline bool tool_span_cpp(uint8_t eligible, int32_t start, int32_t cut, int32_t total) {
+    return eligible == 1 && start >= 0 && int64_t(cut) - start >= 4096 && int64_t(total) - cut >= 4096;
+}
+
+inline bool tool_span(uint8_t eligible, int32_t start, int32_t cut, int32_t total) {
+#ifdef LUNAMICA_RUST
+    return luna_tool_span_v1(eligible, start, cut, total);
+#else
+    return tool_span_cpp(eligible, start, cut, total);
+#endif
+}
+
+// Advance [from, to) through an optional implicit RAM cut. A cancelled
+// segment or a failed position check must not execute the next segment.
+template <class Run, class Pin>
+bool advance_cut(int from, int to, int cut, Run run, Pin pin) {
+    if (from < cut && cut <= to) {
+        if (!run(from, cut) || !pin(cut)) return false;
+        from = cut;
+    }
+    return from == to || run(from, to);
+}
+
 inline int64_t loan_us_cpp(int used, int64_t elapsed_us) {
     if (used < 0 || used >= 8 || elapsed_us < 0 || elapsed_us > 4100000) return 0;
     return std::min<int64_t>(2000000, 4500000 - elapsed_us);
