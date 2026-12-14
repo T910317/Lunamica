@@ -5,6 +5,7 @@
 
 #include "prefix_cache.hpp"
 #include "timed_order.hpp"
+#include "guest_prefixes.hpp"
 #include "server.hpp"
 
 #include <algorithm>
@@ -95,6 +96,7 @@ struct ServerState {
     std::chrono::steady_clock::time_point night_batch_at{};
     int night_batch_size = 0;
     // Experimental text-only prefix rendezvous. Never acquire infer_mtx under prefix_mtx.
+    GuestPrefixes guest_prefixes;
     std::mutex prefix_mtx;
     std::condition_variable prefix_ready;
     std::vector<const std::vector<int>*> prefix_pending;

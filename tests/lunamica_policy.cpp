@@ -1,6 +1,7 @@
 // Differential tests at the C boundary using the historical v8 conditions.
 #include "lunamica_policy.h"
 #include "short_handoff.hpp"
+#include "guest_prefixes.hpp"
 #include "../src/core/snapshot_hold.hpp"
 #include "../src/core/kv_window.hpp"
 #include "../src/server/phrase_cost.hpp"
@@ -83,6 +84,29 @@ int main() {
                 check(reserved == (stop > first ? n : first));
             }
         }
+    }
+    // The decision is a snapshot, not another ticket or a request reference.
+    {
+        using mi::server_detail::GuestPrefixes;
+        using Wait = GuestPrefixes::Wait;
+        GuestPrefixes queue;
+        std::vector<int> tokens(343, 1);
+        Wait first(queue, tokens, 286);
+        tokens.back() = 9;
+        Wait second(queue, tokens, 286);
+        tokens.front() = 8;
+        Wait different(queue, tokens, 286);
+        check(!first.take()); // Same system prefix with a different question.
+        check(!first.take()); // No double removal.
+        check(second.take()); // One unrelated peer.
+        check(!different.take());
+        Wait single(queue, tokens, 286);
+        { Wait abandoned(queue, tokens, 285); }
+        Wait disabled(queue, tokens, 0);
+        Wait invalid(queue, tokens, tokens.size() + 1);
+        check(!single.take());
+        check(!disabled.take());
+        check(!invalid.take());
     }
     // Cold guests are allowed to forgo an implicit cache entry only under contention.
     for (int enabled : {0, 1, 2})

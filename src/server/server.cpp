@@ -1553,11 +1553,15 @@ bool GenerationRequest::run_locked() {
         night_enabled("LUNAMICA_LONG_QUEUE") && night_enabled("LUNAMICA_INTERACTIVE") &&
         api_mode == ApiMode::OPENAI_CHAT && !thinking_enabled && st.model.info().arch == "qwen4" &&
         !st.model.has_mtp() && !st.model.has_dflash() && !st.disk_cache.enabled();
+    const bool check_guest = resumable && tool_role == 2 && q4_tools.required &&
+        night_enabled("LUNAMICA_COLD_GUEST") && !st.model.has_dflash();
+    GuestPrefixes::Wait queued_prefix(st.guest_prefixes, pre_prompt_ids, check_guest ? pre_sys_prefix_len : 0);
     NightShortWait short_ticket(st, priority, resumable, allow_timed, fd, detect_fin);
     PrefixWaiter waiter(st, pre_prompt_ids, night_shared || night_late);
     // infer_mtx serializes all model, vision and state access across connections.
     std::unique_lock<std::mutex> infer_lk(st.infer_mtx);
     NightTurn turn(st, infer_lk, short_ticket);
+    const bool unrelated_peer = queued_prefix.take();
     if (turn.withdrawn) return false;
     if (turn.interactive && night_enabled("MM_NIGHT_TRACE"))
         std::fprintf(stderr, "[interactive] start prompt=%zu limit=%d tools=%zu loan_us=%lld\n",
@@ -1770,8 +1774,7 @@ bool GenerationRequest::run_locked() {
                     // prefills. Keep all explicit cuts, shared cuts and replay
                     // snapshots. The last guest still seeds its system prefix.
                     bool join_guest = false;
-                    if (turn.interactive && tool_role == 2 && q4_tools.required &&
-                        night_enabled("LUNAMICA_COLD_GUEST") && !st.model.has_dflash() &&
+                    if (turn.interactive && unrelated_peer &&
                         !use_late && !shared_cut && req_image_hashes.empty() &&
                         (img_tok < 0 || prompt_ids.back() != img_tok) &&
                         merged_cuts.size() == 1 && !merged_cuts.front().save_disk &&
@@ -2449,7 +2452,7 @@ bool GenerationRequest::run_locked() {
                                 &tail_stats
                             );
                             pf_stats.gpu_ms += tail_stats.gpu_ms;
-                            if (st.model.was_prefill_cancelled()) {
+                            if (st.model.was_prefill_cancelled() || (join_guest && check_prefill_cancel())) {
                                 salvage_prefill_prefix(st.model.position());
                                 prefill_aborted = true;
                             }
