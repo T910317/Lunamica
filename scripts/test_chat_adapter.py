@@ -93,7 +93,7 @@ class TestAdapter(unittest.TestCase):
         turn = dict(role='user', content='接續')
         data = dict(contentId='a', history=[turn])
         old = dict(role='assistant', content='工具', tool_calls=None)
-        for layout in ('status', 'result', 'user_record'):
+        for layout in ('status', 'result', 'user_record', 'choice'):
             for packet in (dict(data, contentId='b'), dict(data, tools=[]),
                            dict(data, history=[dict(turn, content='menu')]),
                            dict(data, history=[old] + [turn] * 40)):
@@ -167,6 +167,24 @@ class TestAdapter(unittest.TestCase):
             self.assertEqual(request['temperature'], 0.0 if mode in ('result','user_record') else 0.9)
             self.assertEqual(request['seed'], 157)
         self.assertEqual(raw['temperature'], 0.9)
+
+    def test_single_choice_requires_the_prior_assistant_options(self):
+        question = dict(role='user', content='請只回第二個名字')
+        options = dict(role='assistant', content='甲、乙、丙')
+        data = dict(contentId='a', history=[options, question])
+        choice = self.a.prepare(self.rooms, data, layout='choice').view()
+        self.assertEqual(choice['messages'][1:-1], [options, question])
+        self.assertEqual(choice['messages'][-1]['role'], 'system')
+        self.assertNotIn('乙', choice['messages'][-1]['content'])
+        self.assertNotIn('lunamica_prose', choice)
+        self.assertEqual(choice['temperature'], 0)
+        self.assertNotEqual(choice, self.a.prepare(self.rooms, data, layout='result').view())
+        self.assertEqual(self.a.prepare(self.rooms, dict(data, layout='choice')),
+                         self.a.prepare(self.rooms, data))
+        for history in ([question], [options,question,question],
+                        [dict(options, content='甲'*34000), question]):
+            with self.assertRaises(ValueError):
+                self.a.prepare(self.rooms, dict(data, history=history), layout='choice')
 
     def test_prose(self):
         v=self.req(ask='讀取')

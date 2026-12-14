@@ -4,6 +4,17 @@ from suggest_zh import encode_lines, make_prompt
 
 
 class Replies(unittest.TestCase):
+    def test_retry_does_not_ask_the_player_to_echo_codes(self):
+        turns = [dict(role='system',content='任務'), dict(role='assistant',content='代碼 XY-A03'),
+                 dict(role='user',content='選單')]
+        body = dict(messages=turns, stream=False)
+        retry = make_prompt(body, retry=True)
+        self.assertIn('不複誦', retry['messages'][-1]['content'])
+        self.assertNotIn('不複誦', make_prompt(body)['messages'][-1]['content'])
+        self.assertEqual(retry['messages'][1], turns[1])
+        with self.assertRaises(ValueError):
+            encode_lines("代碼是 XY-A03。\n我想看看。\n等一下。")
+
     def test_three(self):
         data = ['我來幫忙。','等我一下。','明天再說。']
         self.assertEqual(json.loads(encode_lines('\n\n'.join(data))),data)

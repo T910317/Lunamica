@@ -107,10 +107,11 @@ class Adapter:
         literal copy. 'status' requests one line of prose and a component.
         'user_record' is for values supplied entirely by the user. It omits
         the assistant's replies only from this request, never from storage.
-        Both result modes use greedy sampling without automatic prose bias.
+        'choice' selects one proposal from the immediately preceding reply.
+        All three result modes use greedy sampling without automatic prose bias.
         These are hints, not validation. The relay returns the original text.
         """
-        result = layout in ('result', 'user_record')
+        result = layout in ('result', 'user_record', 'choice')
         if layout not in (None, 'status') and (not result or pure_prose):
             raise ValueError('unsupported layout')
         request = self._prepare(books, payload)
@@ -148,6 +149,13 @@ class Adapter:
                     if any(m['role'] == 'system' for m in history):
                         raise ValueError('ambiguous record source')
                     request['temperature'] = 0.0
+                    if layout == 'choice':
+                        if len(history) < 2 or history[-2]['role'] != 'assistant':
+                            raise ValueError('choice requires the preceding assistant options')
+                        messages.append(dict(role='system', content=(
+                            '從助理上一次列出的提案中只選出一個。按使用者的正反條件逐項比對，'
+                            '保留同時符合所有條件的唯一一項。最後只原樣抄錄該項指定的內容，不加編號、引號、解釋或劇情。')))
+                        return Prepared(json.dumps(request), plain_chat=True)
                     if layout == 'user_record':
                         messages[1:] = [m for m in messages[1:] if m['role'] == 'user']
                     # Preserve the last literal at the end of a single-turn
