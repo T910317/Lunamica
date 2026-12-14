@@ -84,6 +84,21 @@ pub extern "C" fn luna_spare_us_v1(initial: i32, fresh: i32, used: i32, elapsed_
     (4_500_000 - elapsed_us).min(2_000_000)
 }
 
+/// The frozen mixed queue on a long tail earns two interactive turns
+/// per additional 4096 committed rows. No credit for replayed or cached rows.
+#[no_mangle]
+pub extern "C" fn luna_backlog_us_v1(fresh: i32, used: i32, elapsed_us: i64, initial: i32) -> i64 {
+    if fresh < 8192 || !(8..16).contains(&used) || elapsed_us < 0 || initial <= used {
+        return 0;
+    }
+    let bonus = (initial - 8).min(8).min(2 * (fresh / 4096 - 1));
+    let remaining = 4_500_000 + i64::from(bonus) * 625_000 - elapsed_us;
+    if used >= 8 + bonus || remaining < 1_200_000 {
+        return 0;
+    }
+    remaining.min(2_000_000)
+}
+
 /// Reward committed work in this request's uninterrupted prefill tail. Keep the old
 /// envelope up to 64 Ki tokens. Add at most four invitations and two seconds.
 #[no_mangle]
@@ -412,6 +427,27 @@ mod tests {
             assert_eq!(luna_progress_us_v1(fresh, used, elapsed, mixed), want);
         }
     }
+    #[test]
+    fn long_mixed_credit_is_bounded_by_progress_and_the_first_sample() {
+        for (fresh, used, elapsed, queue, want) in [
+            (8191, 8, 0, 16, 0),
+            (8192, 8, 3_600_000, 16, 2_000_000),
+            (8192, 9, 4_550_000, 16, 1_200_000),
+            (8192, 9, 4_550_001, 16, 0),
+            (8192, 10, 0, 16, 0),
+            (12288, 10, 5_000_000, 16, 2_000_000),
+            (20480, 15, 8_300_000, 16, 1_200_000),
+            (20480, 15, 8_300_001, 16, 0),
+            (20480, 16, 0, i32::MAX, 0),
+            (20480, 7, 0, 16, 0),
+            (20480, 9, 0, 9, 0),
+            (20480, 8, -1, 9, 0),
+            (i32::MAX, 15, i64::MAX, 16, 0),
+        ] {
+            assert_eq!(luna_backlog_us_v1(fresh, used, elapsed, queue), want);
+        }
+    }
+
     #[test]
     fn spare_requires_original_queue_and_time_for_an_interactive_turn() {
         // Two invitations at most, without expanding the 4.5 second total.

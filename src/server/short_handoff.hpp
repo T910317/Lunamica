@@ -120,11 +120,20 @@ inline int64_t progress_us_cpp(int fresh, int used, int64_t elapsed_us, uint8_t 
     return burst_us_cpp(fresh, used, elapsed_us, mixed, 0);
 }
 
+inline int64_t backlog_us_cpp(int fresh, int used, int64_t elapsed_us, int initial) {
+    if (fresh < 8192 || used < 8 || used >= 16 || elapsed_us < 0 || initial <= used) return 0;
+    const int bonus = std::min({initial - 8, 8, 2 * (fresh / 4096 - 1)});
+    const int64_t remaining = 4500000 + 625000 * bonus - elapsed_us;
+    if (used >= 8 + bonus || remaining < 1200000) return 0;
+    return std::min<int64_t>(remaining, 2000000);
+}
+
 // Positions are absolute. Never credit a cache hit or refill after replay.
 struct ProgressWindow {
     int base, end;
     int initial = 0;
-    int64_t grant(int pos, int used, int64_t elapsed_us, bool mixed) const {
+    int backlog = 0;
+    int64_t ordinary(int pos, int used, int64_t elapsed_us, bool mixed) const {
         if (base < 0 || pos < base || pos > end) return 0;
 #ifdef LUNAMICA_RUST
         return luna_burst_us_v1(pos - base, used, elapsed_us, mixed, initial);
@@ -132,13 +141,30 @@ struct ProgressWindow {
         return burst_us_cpp(pos - base, used, elapsed_us, mixed, initial);
 #endif
     }
+    int64_t grant(int pos, int used, int64_t elapsed_us, bool mixed) const {
+        const auto normal = ordinary(pos, used, elapsed_us, mixed);
+        if (normal || !mixed || backlog <= 8 || initial || base < 0 || pos < base || pos > end)
+            return normal;
+#ifdef LUNAMICA_RUST
+        return luna_backlog_us_v1(pos - base, used, elapsed_us, backlog);
+#else
+        return backlog_us_cpp(pos - base, used, elapsed_us, backlog);
+#endif
+    }
+    // A bonus check may expire while saving a snapshot. Never retry a
+    // permit already opened (including timeout), or after losing state.
+    bool retry(int checkpoint, int resume, bool probe, bool offered) const {
+        return backlog > 8 && probe && !offered && checkpoint == resume;
+    }
     bool recheck(int round, int used, int64_t elapsed_us, bool mixed,
-                 int prev, int pos, int waiting) const {
+                 int prev, int pos, int waiting, int priority = 0) const {
         // Each completed round consumed at least one invitation. Failed
         // invitations also count. Check the actual position again at dispatch.
         return round > 0 && used >= round && prev > base && waiting > 0 &&
             int64_t(pos) - prev >= 2048 && int64_t(end) - pos >= 512 &&
-            grant(pos, used, elapsed_us, mixed) > 0;
+            (ordinary(pos, used, elapsed_us, mixed) > 0 ||
+             (backlog > used && spare_ready(backlog - used, waiting, priority) &&
+              grant(pos, used, elapsed_us, mixed) > 0));
     }
 };
 

@@ -120,7 +120,8 @@ struct NightTurn {
     }
 };
 
-bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t loan_us, int drain_left, int spare_left) {
+bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t loan_us,
+                   int drain_left, int spare_left, bool backlog, bool& offered) {
     if (st.night_invite || !st.night_short_waiting.load(std::memory_order_acquire)) return false;
     st.urgent_requests.fetch_add(1, std::memory_order_acq_rel); // suppress prewarm/idle work
     struct Close {
@@ -138,7 +139,8 @@ bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t lo
             return false;
         st.night_interactive = true;
         if (night_enabled("MM_NIGHT_TRACE")) std::fprintf(stderr,
-            "[mixed-spare] invite remaining=%d loan_us=%lld\n", spare_left, (long long)loan_us);
+            "[%s] invite remaining=%d loan_us=%lld\n",
+            backlog ? "long-queue" : "mixed-spare", spare_left, (long long)loan_us);
     } else if (drain_left) {
         // Tickets can register without infer_mtx. Never switch this permit
         // to unrestricted text after validating the resumable queue.
@@ -153,6 +155,7 @@ bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t lo
     }
     st.night_loan_us = loan_us;
     st.night_invite = true;
+    offered = true;
     // A lost waiter cannot strand the owner. A running guest still holds
     // infer_mtx, so even a timeout cannot resume the model concurrently.
     return st.night_cv.wait_for(lk, std::chrono::seconds(2), [&] { return st.night_done; });
@@ -2035,7 +2038,9 @@ bool GenerationRequest::run_locked() {
                                 st.night_priority_waiting.load(std::memory_order_acquire) == waiting_now
                                 ? waiting_now : 0;
                             const bool progress = renew && (tail_len > 65536 + 512 || initial > 8);
-                            const ProgressWindow window{cur_pos, scheduled_end, initial};
+                            const int backlog = progress && !initial && waiting_now > 8 &&
+                                night_enabled("LUNAMICA_LONG_QUEUE") ? waiting_now : 0;
+                            const ProgressWindow window{cur_pos, scheduled_end, initial, backlog};
                             if (initial > 8 && night_enabled("MM_NIGHT_TRACE"))
                                 std::fprintf(stderr, "[burst] initial=%d base=%d end=%d\n",
                                              initial, cur_pos, scheduled_end);
@@ -2072,6 +2077,9 @@ bool GenerationRequest::run_locked() {
                                 const bool trace = night_enabled("MM_NIGHT_TRACE");
                                 int resume = checkpoint;
                                 bool handed = false;
+                                bool opened = false;
+                                const bool bonus_probe = saved && backlog && mixed_batch &&
+                                    !window.ordinary(checkpoint, attempts, pause_us, mixed_batch);
                                 const char* source = "retained";
                                 if (saved) {
                                     st.model.set_prefill_cancel_check({});
@@ -2092,6 +2100,11 @@ bool GenerationRequest::run_locked() {
                                                 st.night_priority_waiting.load(std::memory_order_relaxed))
                                                 mixed_batch = true;
                                             loan_us = allowance(checkpoint, pause_us + elapsed);
+                                            if (loan_us && backlog &&
+                                                !window.ordinary(checkpoint, attempts, pause_us + elapsed, mixed_batch)) {
+                                                // Reuse the interactive-only gate and its live queue check.
+                                                spare_left = backlog - attempts;
+                                            }
                                             if (!loan_us && spare && mixed_batch && yield_round == 2 && !drain_left) {
                                                 loan_us = spare_loan_us(waiting_now, checkpoint - cur_pos,
                                                                         attempts, pause_us + elapsed);
@@ -2100,7 +2113,12 @@ bool GenerationRequest::run_locked() {
                                             if (!loan_us) return false;
                                             ++attempts;
                                         }
-                                        return night_handoff(st, infer_lk, loan_us, std::exchange(drain_left, 0), spare_left);
+                                        bool offered = false;
+                                        const bool done = night_handoff(st, infer_lk, loan_us,
+                                            std::exchange(drain_left, 0), spare_left, backlog > 0, offered);
+                                        opened |= offered;
+                                        if (backlog && spare_left && !offered) --attempts;
+                                        return done;
                                     };
                                     if (night_enabled("LUNAMICA_SHORT3")) {
                                         const int waiting = st.night_short_waiting.load(std::memory_order_relaxed);
@@ -2197,9 +2215,11 @@ bool GenerationRequest::run_locked() {
                                     // If credit is exhausted now it may return at a later
                                     // position. Look ahead only to arm the callback. Admission
                                     // always uses actual work, including after snapshot capture.
-                                    const bool again = handed && resume == checkpoint &&
+                                    const bool skipped = window.retry(checkpoint, resume, bonus_probe, opened);
+                                    if (skipped) --yield_round; // no permit was issued at this checkpoint
+                                    const bool again = (handed || skipped) && resume == checkpoint &&
                                         (progress ? window.recheck(yield_round, attempts, pause_us, mixed_batch,
-                                                                  checkpoint, end - 512, 1)
+                                                                  checkpoint, end - 512, std::max(1, backlog - attempts))
                                          : late8 ? (yield_round < 8 && allowance(checkpoint, pause_us) > 0)
                                                  : (yield_round < 3 && night_enabled("LUNAMICA_REPEAT_YIELD")));
                                     if (again) {
@@ -2208,7 +2228,9 @@ bool GenerationRequest::run_locked() {
                                             const int queued = st.night_short_waiting.load(std::memory_order_relaxed);
                                             yield_now = progress
                                                 ? window.recheck(yield_round, attempts, pause_us, mixed_batch,
-                                                                 checkpoint, st.model.position(), queued)
+                                                                 checkpoint, st.model.position(), queued,
+                                                                 backlog ? st.night_priority_waiting.load(
+                                                                     std::memory_order_acquire) : 0)
                                                 : mi::server_detail::recheck_short(
                                                     yield_round, checkpoint, st.model.position(), end, queued, late8);
                                             return yield_now;

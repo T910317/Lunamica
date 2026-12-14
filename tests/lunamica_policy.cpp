@@ -183,6 +183,38 @@ int main() {
     // A cached prefix, a nearly finished tail or a spurious wake cannot earn a turn.
     using mi::server_detail::ProgressWindow;
     const ProgressWindow w{81920, 278310};
+    const ProgressWindow deep{81920, 278310, 0, 16};
+    check(deep.grant(81920 + 8191, 8, 0, true) == 0);
+    check(deep.grant(81920 + 8192, 8, 0, false) == 0);
+    check(deep.grant(81920 + 8192, 8, 3600000, true) == 2000000);
+    check(!deep.recheck(2, 8, 3600000, true, 86016, 88064, 8));
+    check(deep.recheck(2, 8, 3600000, true, 86016, 90112, 8));
+    // One of nine priority tickets is still pending: wait for ordinary credit.
+    check(!deep.recheck(2, 8, 3600000, true, 86016, 90112, 8, 1));
+    check(deep.recheck(2, 8, 3600000, true, 86016, 147456, 8, 1));
+    check(deep.recheck(2, 8, 4549999, true, 86016, 90112, 8, 0));
+    check(!deep.grant(90112, 8, 4550001, true));
+    check(deep.retry(90112, 90112, true, false));
+    check(!deep.retry(90112, 90112, true, true));
+    check(!deep.retry(90112, 90111, true, false));
+    check(!deep.retry(90112, 90112, false, false));
+    check(!w.retry(90112, 90112, true, false));
+    check(deep.recheck(2, 8, 4550001, true, 90112, 94208, 8, 0));
+    check(!deep.recheck(2, 8, 3600000, true, 86016, 90112, 0));
+    check(!deep.recheck(2, 8, 3600000, true, 86016, 90112, 9));
+    check(!deep.recheck(2, 8, 3600000, true, 86016, 90112, 7));
+    check(deep.recheck(2, 8, 3600000, true, 86016, 278310 - 512, 8));
+    check(!deep.recheck(2, 8, 3600000, true, 86016, 278310 - 511, 8));
+    check(!deep.recheck(6, 16, 3600000, true, 86016, 278310 - 512, 1));
+    check(deep.grant(81920 + 65536, 8, 4600000, true) == w.grant(81920 + 65536, 8, 4600000, true));
+    for (int n : {-1, 0, 8, 9, 12, 16, INT32_MAX})
+    for (int fresh : {INT32_MIN, -1, 8191, 8192, 12288, 20480, 65536, INT32_MAX})
+    for (int used : {-1, 0, 7, 8, 9, 10, 12, 15, 16, INT32_MAX})
+    for (int64_t us : {-1LL, 0LL, 4550000LL, 4550001LL, 8300000LL, 8300001LL, 9500000LL}) {
+        const auto granted = luna_backlog_us_v1(fresh, used, us, n);
+        check(granted == mi::server_detail::backlog_us_cpp(fresh, used, us, n));
+        check(!granted || (granted >= 1200000 && granted <= 2000000 && us + granted <= 9500000));
+    }
     const ProgressWindow burst{81920, 93477, 16};
     check(burst.grant(83967, 8, 0, true) == 0);
     check(burst.grant(83968, 8, 4600000, true) == 0);
