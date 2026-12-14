@@ -45,6 +45,7 @@
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace mi {
@@ -1125,6 +1126,7 @@ struct GenerationRequest {
     bool suppress_tools = false;
     ToolSchemaMap tool_schemas;
     Qwen4ToolPolicy q4_tools;
+    int tool_open_id = -1;
     std::vector<ChatMessage> msgs;
     std::vector<PendingImageRef> pending_images;
     std::vector<int> completion_prompt_ids;
@@ -1335,6 +1337,19 @@ bool GenerationRequest::parse(std::string& body) {
     effort = normalize_effort_string(effort);
     thinking_enabled = (effort != "none");
     allow_tool_parsing = is_chat && !tools_json.empty() && !suppress_tools;
+    if (q4_tools.required && allow_tool_parsing && night_enabled("LUNAMICA_TOOL_OPEN")) {
+        // Only the OpenAI Qwen4 parser can set required. Never constrain a
+        // function name or argument, and don't guess an ID from a model family.
+        const auto ids = st.tok.encode("<tool_call>", true);
+        if (ids.size() != 1 || ids[0] < 0 || ids[0] >= st.tok.vocab_size() ||
+            ids[0] >= st.model.info().vocab_size || is_eos(ids[0], st.model.info().eos_token_ids) ||
+            st.tok.decode_token(ids[0], false) != "<tool_call>") {
+            send_api_error(400, "Bad Request", "invalid_request_error",
+                           "Required tool decoding needs one tool opening token");
+            return false;
+        }
+        tool_open_id = ids[0];
+    }
     const bool fixed = req.contains("lunamica_digits");
     if (fixed || req.contains("lunamica_prose")) {
         // Never infer a language from the prompt or bias tool/structured output.
@@ -2168,9 +2183,16 @@ bool GenerationRequest::run_locked() {
                         const int remaining_ctx = std::max(0, st.model.info().max_seq_len - st.model.position());
                         const int eff_max_tokens = std::min(max_tokens, remaining_ctx);
 
+                        // Select exactly once, after any reasoning and before emit,
+                        // observe and KV advance. Keep the ordinary sampler's RNG
+                        // schedule, including when the model chose this token itself.
+                        auto constrain_start = [&](int token, bool in_text) {
+                            if (!in_text || tool_open_id < 0) return token;
+                            return std::exchange(tool_open_id, -1);
+                        };
                         int next_tok = 0;
                         if (eff_max_tokens > 0) {
-                            next_tok = fast_argmax ? argmax_tok : sample(logits);
+                            next_tok = constrain_start(fast_argmax ? argmax_tok : sample(logits), !thinking_enabled);
                         }
                         auto t_first = std::chrono::steady_clock::now();
                         double ttft_ms = std::chrono::duration<double, std::milli>(t_first - t_req).count() + restore_ms + vis_ms;
@@ -2872,6 +2894,7 @@ bool GenerationRequest::run_locked() {
                                     next_tok = sampler.is_greedy()
                                         ? next_argmax
                                         : sampler.sample(lg, st.model.info().vocab_size);
+                                    next_tok = constrain_start(next_tok, fsm.state() == mi::text::OutputFsm::State::TEXT);
                                     bool emitted_after = false;
                                     keep_going = emit_tok(next_tok, emitted_after);
                                     continue;
@@ -2881,7 +2904,8 @@ bool GenerationRequest::run_locked() {
                             const int rem_toks = eff_max_tokens - gen_count;
                             // Limit a speculative step to the tokens left, so it does not advance model.position()
                             // past max_tokens and leave the model state out of step with state_tokens.
-                            const bool allow_spec = !prose.enabled() && !digits.enabled() && !automatic.bypass &&
+                            // A multi-token step must not jump across the end of reasoning.
+                            const bool allow_spec = tool_open_id < 0 && !prose.enabled() && !digits.enabled() && !automatic.bypass &&
                                 (is_inkling ? (rem_toks >= spec_max_batch) : (rem_toks >= 2));
                             if (allow_spec && sampler.is_greedy() && st.model.has_mtp()) {
                                 st.model.set_max_spec_tokens(rem_toks);
@@ -2956,7 +2980,8 @@ bool GenerationRequest::run_locked() {
                                 st.state_tokens.push_back(next_tok);
                                 const auto single_tick = automatic.bypass ?
                                     SteadyClock::now() : SteadyClock::time_point{};
-                                next_tok = st.model.forward_greedy(next_tok);
+                                next_tok = constrain_start(st.model.forward_greedy(next_tok),
+                                                           fsm.state() == mi::text::OutputFsm::State::TEXT);
                                 if (automatic.bypass) {
                                     ++automatic.plain_steps;
                                     automatic.plain_us += std::chrono::duration_cast<std::chrono::microseconds>(
@@ -2969,7 +2994,7 @@ bool GenerationRequest::run_locked() {
                                 const auto single_tick = automatic.bypass ?
                                     SteadyClock::now() : SteadyClock::time_point{};
                                 const float* lg = st.model.forward(&next_tok, 1);
-                                next_tok = sample(lg);
+                                next_tok = constrain_start(sample(lg), fsm.state() == mi::text::OutputFsm::State::TEXT);
                                 if (automatic.bypass) {
                                     ++automatic.plain_steps;
                                     automatic.plain_us += std::chrono::duration_cast<std::chrono::microseconds>(

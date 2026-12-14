@@ -819,6 +819,13 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
     public:
         int decoded = 0;
         bool slow = true;
+        int open = -1, close_think = -1, starts = 0;
+        int greedy_steps = 0;
+        int draft_before = 0, draft_after = 0;
+        bool draft = false, loop = false;
+        bool reasoning = false;
+        std::vector<int> script;
+        size_t step = 0;
         PlainText() {
             meta.arch = "qwen4";
             meta.vocab_size = static_cast<int>(scores.size());
@@ -827,7 +834,16 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
             scores['A'] = 50;
         }
         const mi::ModelInfo& info() const override { return meta; }
-        void reset() override { pos = decoded = 0; }
+        void reset() override {
+            pos = decoded = starts = greedy_steps = draft_before = draft_after = 0;
+            step = 0;
+        }
+        bool has_mtp() const override { return draft; }
+        void forward_mtp_greedy(int id, std::vector<int>& out, mi::StepStats* stats) override {
+            if (starts || id == open) ++draft_after;
+            else ++draft_before;
+            out.push_back(forward_greedy(id, stats));
+        }
         int position() const override { return pos; }
         const float* forward(const int* ids, int n, int* best, mi::StepStats*) override {
             if (n == 1 && ids[0] == 'A') {
@@ -835,12 +851,21 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
                 if (slow) std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
             pos += n;
-            if (best) *best = 'A';
+            // Model chooses prose unless the decoder actually fed the opening token.
+            if (n == 1 && ids[0] == open) ++starts;
+            int next = 'A';
+            if (starts) next = step < script.size() ? script[step++] : 257;
+            else if (reasoning && !loop && decoded == 1) next = close_think;
+            scores.fill(0);
+            scores[next] = 50;
+            if (best) *best = next;
             return scores.data();
         }
         int forward_greedy(int id, mi::StepStats* stats) override {
-            forward(&id, 1, nullptr, stats);
-            return 'A';
+            ++greedy_steps;
+            int best = 0;
+            forward(&id, 1, &best, stats);
+            return best;
         }
     } stub;
 
@@ -854,15 +879,20 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
     cfg.enable_keep_warm = false;
     const std::string beat = ": keep-alive\n\n";
     const std::string done = "data: [DONE]\n\n";
-    auto run = [&](bool forced, bool cancel) {
+    constexpr auto open_key = "LUNAMICA_TOOL_OPEN";
+    const auto* saved = std::getenv(open_key);
+    const std::string old_open = saved ? saved : "";
+    const bool had_open = saved != nullptr;
+    ::unsetenv(open_key);
+    auto run = [&](bool forced, bool cancel, const std::string& custom = "") {
         stub.reset();
-        stub.slow = forced;
+        stub.slow = forced && custom.empty();
         int fd[2];
         if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fd) != 0) {
             check(false, "tool_stream_socketpair");
             return std::string{};
         }
-        const std::string body = std::string(R"({"model":"stub-q4","messages":[{"role":"user","content":"Hello"}],)")
+        const std::string body = !custom.empty() ? custom : std::string(R"({"model":"stub-q4","messages":[{"role":"user","content":"Hello"}],)")
             + R"("stream":true,"temperature":0,"reasoning_effort":"none","stream_options":{"include_usage":true},)"
             + R"("tools":[{"type":"function","function":{"name":"read"}}],)"
             + (forced ? R"("tool_choice":"required","max_tokens":17})" : R"("tool_choice":"none","max_tokens":3})");
@@ -900,6 +930,59 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
           retry.find("\"error\"") == std::string::npos && retry.find("\"tool_calls\"") == std::string::npos &&
           retry.find("\"completion_tokens\":3") != std::string::npos,
           "stream_retry_after_cancel_has_only_own_content_and_usage");
+    stub.open = tok.encode("<tool_call>", true).at(0);
+    stub.close_think = tok.encode("</think>", true).at(0);
+    stub.script = tok.encode("\n<function=read>\n</function>\n</tool_call>", true);
+    auto request = [&](int limit, const std::string& choice, bool stream, bool reasoning, double temp) {
+        stub.reasoning = reasoning;
+        return run(true, false, std::string(R"({"messages":[{"role":"user","content":"Just say A."}],)")
+            + R"("tools":[{"type":"function","function":{"name":"read"}}],"tool_choice":)" + choice
+            + ",\"presence_penalty\":0,\"max_tokens\":" + std::to_string(limit) + ",\"temperature\":" + std::to_string(temp)
+            + ",\"stream\":" + (stream ? "true" : "false")
+            + ",\"reasoning_effort\":\"" + (reasoning ? "medium" : "none") + "\"}");
+    };
+    const std::string required = R"("required")";
+    const std::string named = R"({"type":"function","function":{"name":"read"}})";
+    check(request(3, required, false, false, 0).starts_with("HTTP/1.1 502") && !stub.starts, "opener_disabled");
+    ::setenv(open_key, "1", 1);
+    for (bool reasoning : {false, true}) {
+        for (double temp : {0., .3}) {
+            const auto wire = request(100, required, false, reasoning, temp);
+            const auto count = stub.script.size() + (reasoning ? 3 : 1);
+            check(wire.starts_with("HTTP/1.1 200") && stub.starts == 1 &&
+                  wire.find("\"name\":\"read\"") != std::string::npos &&
+                  wire.find("\"completion_tokens\":" + std::to_string(count)) != std::string::npos,
+                  "forced_open_once_with_correct_usage");
+            check((stub.greedy_steps > 0) == (temp == 0.), "forced_open_decode_path");
+        }
+    }
+    stub.draft = true;
+    const auto spec = request(100, required, false, true, 0);
+    check(spec.starts_with("HTTP/1.1 200") && stub.starts == 1 && stub.draft_before == 0 && stub.draft_after > 0,
+          "forced_open_no_speculation_across_reasoning_boundary");
+    stub.draft = false;
+    stub.loop = true;
+    const auto loop = request(340, required, false, true, 0);
+    check(loop.starts_with("HTTP/1.1 200") && stub.starts == 1 && stub.decoded >= 250,
+          "forced_open_after_repetition_guard");
+    stub.loop = false;
+    for (int limit : {0, 1, 2, static_cast<int>(stub.script.size()) + 1}) {
+        const auto wire = request(limit, named, true, false, 0);
+        check(wire.ends_with(done) && wire.find("\"error\"") != std::string::npos &&
+              wire.find("\"choices\"") == std::string::npos, "forced_open_short_no_tool_leak");
+    }
+    const auto named_ok = request(100, named, true, false, 0);
+    check(named_ok.ends_with(done) && named_ok.find("\"name\":\"read\"") != std::string::npos &&
+          stub.starts == 1, "named_open_retry");
+    for (auto choice : {R"("none")", R"("auto")"}) {
+        const auto wire = request(3, choice, false, false, 0);
+        check(!stub.starts && wire.find("\"content\":\"AAA\"") != std::string::npos, "opener_preserves_nonforced");
+    }
+    stub.script = tok.encode("\n<function=other>\n</function>\n</tool_call>", true);
+    check(request(100, named, false, false, 0).starts_with("HTTP/1.1 502") && stub.starts == 1,
+          "opener_does_not_supply_or_rewrite_function_name");
+    if (had_open) ::setenv(open_key, old_open.c_str(), 1);
+    else ::unsetenv(open_key);
     if (had_flag) ::setenv(key, previous.c_str(), 1);
     else ::unsetenv(key);
 }
