@@ -1,0 +1,236 @@
+[
+  {
+    "cached_tokens": 2568,
+    "chains_s": [
+      14.0055,
+      14.95178,
+      14.40208
+    ],
+    "choose_hits": 3,
+    "early": 0,
+    "excess_us": 0,
+    "first_max_s": 1.8164,
+    "four_step_max_s": 14.95178,
+    "host_s": 13.0456,
+    "mode": "cross",
+    "ninth": null,
+    "order": [
+      0,
+      1,
+      2
+    ],
+    "parked": 0,
+    "paused_us": 4365525,
+    "tenth": null,
+    "turns": 7,
+    "wave": 6
+  },
+  {
+    "cached_tokens": 2140,
+    "chains_s": [
+      9.25926,
+      4.44327,
+      9.65471
+    ],
+    "choose_hits": 3,
+    "early": 3,
+    "excess_us": 0,
+    "first_max_s": 1.7757,
+    "four_step_max_s": 9.65471,
+    "host_s": 48.8711,
+    "mode": "cross",
+    "ninth": 8192,
+    "order": [
+      6,
+      7,
+      8
+    ],
+    "parked": 0,
+    "paused_us": 4847555,
+    "tenth": 8192,
+    "turns": 10,
+    "wave": 0
+  },
+  {
+    "cached_tokens": 1712,
+    "chains_s": [
+      9.61343,
+      4.78724,
+      48.93565
+    ],
+    "choose_hits": 2,
+    "early": 2,
+    "excess_us": 0,
+    "first_max_s": 1.7582,
+    "four_step_max_s": 48.93565,
+    "host_s": 48.767,
+    "mode": "sameA",
+    "ninth": 8192,
+    "order": [
+      6,
+      7,
+      8
+    ],
+    "parked": 0,
+    "paused_us": 4691934,
+    "tenth": null,
+    "turns": 9,
+    "wave": 0
+  },
+  {
+    "cached_tokens": 1712,
+    "chains_s": [
+      3.78786,
+      9.55641,
+      48.8806
+    ],
+    "choose_hits": 2,
+    "early": 2,
+    "excess_us": 0,
+    "first_max_s": 1.7535,
+    "four_step_max_s": 48.8806,
+    "host_s": 48.7112,
+    "mode": "sameB",
+    "ninth": 8192,
+    "order": [
+      7,
+      8,
+      6
+    ],
+    "parked": 0,
+    "paused_us": 4709437,
+    "tenth": null,
+    "turns": 9,
+    "wave": 1
+  },
+  {
+    "cached_tokens": 1712,
+    "chains_s": [
+      9.62343,
+      48.90823,
+      5.79432
+    ],
+    "choose_hits": 2,
+    "early": 2,
+    "excess_us": 0,
+    "first_max_s": 1.7549,
+    "four_step_max_s": 48.90823,
+    "host_s": 48.6886,
+    "mode": "sameB",
+    "ninth": 8192,
+    "order": [
+      8,
+      6,
+      7
+    ],
+    "parked": 0,
+    "paused_us": 4717243,
+    "tenth": null,
+    "turns": 9,
+    "wave": 2
+  },
+  {
+    "cached_tokens": 1852,
+    "chains_s": [
+      9.45005,
+      4.78226,
+      48.73865
+    ],
+    "choose_hits": 2,
+    "early": 2,
+    "excess_us": 15868,
+    "first_max_s": 1.7567,
+    "four_step_max_s": 48.73865,
+    "host_s": 49.048,
+    "mode": "smallA",
+    "ninth": 8192,
+    "order": [
+      6,
+      7,
+      8
+    ],
+    "parked": 1,
+    "paused_us": 5015868,
+    "tenth": 8192,
+    "turns": 10,
+    "wave": 0
+  },
+  {
+    "cached_tokens": 2140,
+    "chains_s": [
+      3.4178,
+      9.16941,
+      9.61321
+    ],
+    "choose_hits": 3,
+    "early": 3,
+    "excess_us": 0,
+    "first_max_s": 1.7528,
+    "four_step_max_s": 9.61321,
+    "host_s": 48.8139,
+    "mode": "smallB",
+    "ninth": 8192,
+    "order": [
+      7,
+      8,
+      6
+    ],
+    "parked": 0,
+    "paused_us": 4833854,
+    "tenth": 8192,
+    "turns": 10,
+    "wave": 1
+  },
+  {
+    "cached_tokens": 2140,
+    "chains_s": [
+      9.20637,
+      9.64831,
+      5.40194
+    ],
+    "choose_hits": 3,
+    "early": 3,
+    "excess_us": 0,
+    "first_max_s": 1.7695,
+    "four_step_max_s": 9.64831,
+    "host_s": 48.7698,
+    "mode": "smallB",
+    "ninth": 8192,
+    "order": [
+      8,
+      6,
+      7
+    ],
+    "parked": 0,
+    "paused_us": 4811255,
+    "tenth": 8192,
+    "turns": 10,
+    "wave": 2
+  },
+  {
+    "cached_tokens": 2140,
+    "chains_s": [
+      9.24554,
+      4.42971,
+      9.63639
+    ],
+    "choose_hits": 3,
+    "early": 3,
+    "excess_us": 0,
+    "first_max_s": 1.7744,
+    "four_step_max_s": 9.63639,
+    "host_s": 48.9166,
+    "mode": "expire",
+    "ninth": 8192,
+    "order": [
+      6,
+      7,
+      8
+    ],
+    "parked": 0,
+    "paused_us": 4831477,
+    "tenth": 8192,
+    "turns": 10,
+    "wave": 0
+  }
+]

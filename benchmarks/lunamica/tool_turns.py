@@ -24,7 +24,13 @@ def measure(row):
     check(h['prompt'] == (68842 if w % 2 else 12343))
     order = [6, 7, 8] if w % 2 else [0, 1, 2]
     j = w // 2
-    check([c['case'] for c in row['chains']] == order[j:] + order[:j])
+    return measure_ordered(row, order[j:] + order[:j], mode != 'base')
+
+
+def measure_ordered(row, order, extended):
+    """Recheck each chain in its original arrival order, including time spent waiting."""
+    h = row['host']
+    check([c['case'] for c in row['chains']] == order)
     ids = {h['req']}
     previous = 0.
     result = []
@@ -45,7 +51,7 @@ def measure(row):
             check(s['limit'] == 192 and 0 < s['prompt'] <= 768)
             large = s['stage'] in ('choose', 'place')
             check((s['prompt'] > 512) == large)
-            check(s['extended'] == int(mode != 'base' and large))
+            check(s['extended'] == int(extended and large))
             check(s['guest'] in (0, 1) and s['timed'] in (0, 1) and s['timed'] <= s['guest'])
             check(not s['guest'] or s['serial'] > 0)
             check(not s['through'] or 0 < s['serial'] <= s['through'])
