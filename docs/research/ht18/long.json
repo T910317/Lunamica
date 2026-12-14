@@ -1,0 +1,552 @@
+{
+ "qa": {
+  "rows": {
+   "main": {
+    "hash": "79ee6b9acb2268f09e13ec55cf24a3c1fef4b32cf2a2af1b292ae98377f87d1a",
+    "start": 0.0,
+    "wall": 134.39,
+    "headers": 0.0105,
+    "hit": 0,
+    "answer": [
+     "search_books",
+     {
+      "keyword": "園藝",
+      "limit": 9,
+      "available_only": true
+     }
+    ]
+   },
+   "g00": {
+    "hash": "2e94d152f48b571cd3ac36572520b5afd25b3da959fddb8fccabd882ad7ea294",
+    "start": 0.0170795,
+    "wall": 135.5957,
+    "headers": 135.0925,
+    "hit": 0,
+    "answer": [
+     "get_room",
+     {}
+    ]
+   },
+   "g01": {
+    "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20",
+    "start": 0.0376515,
+    "wall": 2.7763,
+    "headers": 2.092,
+    "hit": 0,
+    "answer": [
+     "get_weather",
+     {
+      "city": "高雄"
+     }
+    ]
+   },
+   "g02": {
+    "hash": "141c1b788368c709b38a09d4c3d134bf9bf0fb2d9c49b06da83858cf6439ad58",
+    "start": 0.0516743,
+    "wall": 89.572,
+    "headers": 88.7403,
+    "hit": 225,
+    "answer": [
+     "search_books",
+     {
+      "keyword": "攝影",
+      "limit": 14,
+      "available_only": true
+     }
+    ]
+   },
+   "g03": {
+    "hash": "8fb77d8b7e111f9738edf4117372ebb811e67bf3da07729ccf642ac15b3c9391",
+    "start": 0.0671915,
+    "wall": 1.4433,
+    "headers": 1.2382,
+    "hit": 0,
+    "answer": "341981"
+   },
+   "g04": {
+    "hash": "1942b3e73f173dd321faad43f90bde56b6128afa5a82df6f69899e21c49435e2",
+    "start": 0.0822586,
+    "wall": 4.5074,
+    "headers": 4.0083,
+    "hit": 0,
+    "answer": [
+     "get_room",
+     {}
+    ]
+   },
+   "g05": {
+    "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf",
+    "start": 0.0968985,
+    "wall": 135.9541,
+    "headers": 135.5176,
+    "hit": 176,
+    "answer": [
+     "get_weather",
+     {
+      "city": "台中"
+     }
+    ]
+   },
+   "g06": {
+    "hash": "343430e6fb43fb696e05b31400f723ee30b998c190a27d81c9499c2b7ce9b29b",
+    "start": 0.1120683,
+    "wall": 5.6138,
+    "headers": 4.4792,
+    "hit": 0,
+    "answer": [
+     "search_books",
+     {
+      "keyword": "攝影",
+      "limit": 18,
+      "available_only": true
+     }
+    ]
+   },
+   "g07": {
+    "hash": "8868c2981b46706c991a3a59603a21a0b54332fe15a29a278af6e5f9943f2f94",
+    "start": 0.1269847,
+    "wall": 1.5881,
+    "headers": 1.3852,
+    "hit": 0,
+    "answer": "342029"
+   },
+   "g08": {
+    "hash": "ea89d132c0c2163e0f38cb154831476b04869a48f5bfb209d1de5a2d76cb9c65",
+    "start": 0.1420289,
+    "wall": 111.7086,
+    "headers": 111.2065,
+    "hit": 0,
+    "answer": [
+     "get_room",
+     {}
+    ]
+   },
+   "g09": {
+    "hash": "f6c6934a05d1468aff7b4f1228789f93342f52f5b3ab600bb1e928f9fe64181c",
+    "start": 0.1569973,
+    "wall": 6.0039,
+    "headers": 5.5704,
+    "hit": 176,
+    "answer": [
+     "get_weather",
+     {
+      "city": "南投"
+     }
+    ]
+   },
+   "g10": {
+    "hash": "b06aaff4b6d7c26d6a621d13895e67c43cda7c59bfafbdd0bc4b1f45e1a18a4a",
+    "start": 0.1720079,
+    "wall": 137.0172,
+    "headers": 135.8807,
+    "hit": 0,
+    "answer": [
+     "search_books",
+     {
+      "keyword": "攝影",
+      "limit": 22,
+      "available_only": true
+     }
+    ]
+   },
+   "g11": {
+    "hash": "afc7e984f00d479df4dd85e12ea121c6b1d57c96db7959d9c01a57de73456474",
+    "start": 0.1870338,
+    "wall": 1.7354,
+    "headers": 1.5293,
+    "hit": 0,
+    "answer": "342077"
+   },
+   "g12": {
+    "hash": "12a8dd3ed805d9b8fd62a87eba9d44551cba627b688bd9901e47ca7cb4c75162",
+    "start": 0.2019969,
+    "wall": 45.5297,
+    "headers": 45.0282,
+    "hit": 0,
+    "answer": [
+     "get_room",
+     {}
+    ]
+   },
+   "g13": {
+    "hash": "a1e0e8cda638d2448b30cc01a673cadf1fae1737d1c457a3a6a8327c25831e2b",
+    "start": 0.2170094,
+    "wall": 134.8845,
+    "headers": 134.1754,
+    "hit": 0,
+    "answer": [
+     "get_weather",
+     {
+      "city": "平溪"
+     }
+    ]
+   },
+   "g14": {
+    "hash": "70d2fd7b9beea4f56825024accda73207927dc7f7dd86cabcf19d7ebb0f4c581",
+    "start": 0.2319999,
+    "wall": 67.4216,
+    "headers": 66.5888,
+    "hit": 225,
+    "answer": [
+     "search_books",
+     {
+      "keyword": "攝影",
+      "limit": 26,
+      "available_only": true
+     }
+    ]
+   },
+   "g15": {
+    "hash": "41f923e138ecf58595139930e5764f5eec6a79f41b43ebd72d135d39ae30f6f4",
+    "start": 0.2470038,
+    "wall": 1.8812,
+    "headers": 1.6771,
+    "hit": 0,
+    "answer": "342125"
+   }
+  },
+  "checkpoints": [
+   {
+    "pos": 2048,
+    "resumed": 2048,
+    "waiting": 16,
+    "served": 5,
+    "spent": 1513298,
+    "bonus": []
+   },
+   {
+    "pos": 4096,
+    "resumed": 4096,
+    "waiting": 11,
+    "served": 3,
+    "spent": 3587967,
+    "bonus": []
+   },
+   {
+    "pos": 65789,
+    "resumed": 65789,
+    "waiting": 8,
+    "served": 1,
+    "spent": 4094774,
+    "bonus": []
+   },
+   {
+    "pos": 98557,
+    "resumed": 98557,
+    "waiting": 7,
+    "served": 1,
+    "spent": 4932285,
+    "bonus": []
+   },
+   {
+    "pos": 131325,
+    "resumed": 131325,
+    "waiting": 6,
+    "served": 1,
+    "spent": 5768464,
+    "bonus": []
+   },
+   {
+    "pos": 164093,
+    "resumed": 164093,
+    "waiting": 5,
+    "served": 1,
+    "spent": 6274355,
+    "bonus": []
+   }
+  ]
+ },
+ "qb": {
+  "rows": {
+   "main": {
+    "hash": "79ee6b9acb2268f09e13ec55cf24a3c1fef4b32cf2a2af1b292ae98377f87d1a",
+    "start": 0.0,
+    "wall": 136.5434,
+    "headers": 0.0109,
+    "hit": 0,
+    "answer": [
+     "search_books",
+     {
+      "keyword": "園藝",
+      "limit": 9,
+      "available_only": true
+     }
+    ]
+   },
+   "g00": {
+    "hash": "2e94d152f48b571cd3ac36572520b5afd25b3da959fddb8fccabd882ad7ea294",
+    "start": 0.0176112,
+    "wall": 20.7277,
+    "headers": 20.2263,
+    "hit": 0,
+    "answer": [
+     "get_room",
+     {}
+    ]
+   },
+   "g01": {
+    "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20",
+    "start": 0.0372819,
+    "wall": 2.7906,
+    "headers": 2.1049,
+    "hit": 0,
+    "answer": [
+     "get_weather",
+     {
+      "city": "高雄"
+     }
+    ]
+   },
+   "g02": {
+    "hash": "141c1b788368c709b38a09d4c3d134bf9bf0fb2d9c49b06da83858cf6439ad58",
+    "start": 0.0526484,
+    "wall": 5.1932,
+    "headers": 4.055,
+    "hit": 0,
+    "answer": [
+     "search_books",
+     {
+      "keyword": "攝影",
+      "limit": 14,
+      "available_only": true
+     }
+    ]
+   },
+   "g03": {
+    "hash": "8fb77d8b7e111f9738edf4117372ebb811e67bf3da07729ccf642ac15b3c9391",
+    "start": 0.0674774,
+    "wall": 1.4503,
+    "headers": 1.2438,
+    "hit": 0,
+    "answer": "341981"
+   },
+   "g04": {
+    "hash": "1942b3e73f173dd321faad43f90bde56b6128afa5a82df6f69899e21c49435e2",
+    "start": 0.0829278,
+    "wall": 13.148,
+    "headers": 12.8879,
+    "hit": 168,
+    "answer": [
+     "get_room",
+     {}
+    ]
+   },
+   "g05": {
+    "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf",
+    "start": 0.097353,
+    "wall": 17.0818,
+    "headers": 16.6448,
+    "hit": 176,
+    "answer": [
+     "get_weather",
+     {
+      "city": "台中"
+     }
+    ]
+   },
+   "g06": {
+    "hash": "343430e6fb43fb696e05b31400f723ee30b998c190a27d81c9499c2b7ce9b29b",
+    "start": 0.1126228,
+    "wall": 5.9726,
+    "headers": 5.1347,
+    "hit": 225,
+    "answer": [
+     "search_books",
+     {
+      "keyword": "攝影",
+      "limit": 18,
+      "available_only": true
+     }
+    ]
+   },
+   "g07": {
+    "hash": "8868c2981b46706c991a3a59603a21a0b54332fe15a29a278af6e5f9943f2f94",
+    "start": 0.1274921,
+    "wall": 1.5992,
+    "headers": 1.3919,
+    "hit": 0,
+    "answer": "342029"
+   },
+   "g08": {
+    "hash": "ea89d132c0c2163e0f38cb154831476b04869a48f5bfb209d1de5a2d76cb9c65",
+    "start": 0.1425682,
+    "wall": 13.3519,
+    "headers": 13.0891,
+    "hit": 168,
+    "answer": [
+     "get_room",
+     {}
+    ]
+   },
+   "g09": {
+    "hash": "f6c6934a05d1468aff7b4f1228789f93342f52f5b3ab600bb1e928f9fe64181c",
+    "start": 0.1575188,
+    "wall": 6.3668,
+    "headers": 5.9288,
+    "hit": 176,
+    "answer": [
+     "get_weather",
+     {
+      "city": "南投"
+     }
+    ]
+   },
+   "g10": {
+    "hash": "b06aaff4b6d7c26d6a621d13895e67c43cda7c59bfafbdd0bc4b1f45e1a18a4a",
+    "start": 0.172546,
+    "wall": 21.4044,
+    "headers": 20.5739,
+    "hit": 225,
+    "answer": [
+     "search_books",
+     {
+      "keyword": "攝影",
+      "limit": 22,
+      "available_only": true
+     }
+    ]
+   },
+   "g11": {
+    "hash": "afc7e984f00d479df4dd85e12ea121c6b1d57c96db7959d9c01a57de73456474",
+    "start": 0.1875456,
+    "wall": 1.7465,
+    "headers": 1.5404,
+    "hit": 0,
+    "answer": "342077"
+   },
+   "g12": {
+    "hash": "12a8dd3ed805d9b8fd62a87eba9d44551cba627b688bd9901e47ca7cb4c75162",
+    "start": 0.2025329,
+    "wall": 9.3805,
+    "headers": 8.8741,
+    "hit": 0,
+    "answer": [
+     "get_room",
+     {}
+    ]
+   },
+   "g13": {
+    "hash": "a1e0e8cda638d2448b30cc01a673cadf1fae1737d1c457a3a6a8327c25831e2b",
+    "start": 0.2175306,
+    "wall": 16.5239,
+    "headers": 15.8232,
+    "hit": 0,
+    "answer": [
+     "get_weather",
+     {
+      "city": "平溪"
+     }
+    ]
+   },
+   "g14": {
+    "hash": "70d2fd7b9beea4f56825024accda73207927dc7f7dd86cabcf19d7ebb0f4c581",
+    "start": 0.2325365,
+    "wall": 10.1888,
+    "headers": 9.3515,
+    "hit": 225,
+    "answer": [
+     "search_books",
+     {
+      "keyword": "攝影",
+      "limit": 26,
+      "available_only": true
+     }
+    ]
+   },
+   "g15": {
+    "hash": "41f923e138ecf58595139930e5764f5eec6a79f41b43ebd72d135d39ae30f6f4",
+    "start": 0.2475288,
+    "wall": 1.893,
+    "headers": 1.6873,
+    "hit": 0,
+    "answer": "342125"
+   }
+  },
+  "checkpoints": [
+   {
+    "pos": 2048,
+    "resumed": 2048,
+    "waiting": 16,
+    "served": 5,
+    "spent": 1521259,
+    "bonus": []
+   },
+   {
+    "pos": 4096,
+    "resumed": 4096,
+    "waiting": 11,
+    "served": 3,
+    "spent": 3942471,
+    "bonus": []
+   },
+   {
+    "pos": 8192,
+    "resumed": 8192,
+    "waiting": 8,
+    "served": 2,
+    "spent": 5290368,
+    "bonus": [
+     [
+      8,
+      1807385
+     ],
+     [
+      7,
+      1299184
+     ]
+    ]
+   },
+   {
+    "pos": 12288,
+    "resumed": 12288,
+    "waiting": 6,
+    "served": 2,
+    "spent": 5816991,
+    "bonus": [
+     [
+      6,
+      1709510
+     ],
+     [
+      5,
+      1447505
+     ]
+    ]
+   },
+   {
+    "pos": 16384,
+    "resumed": 16384,
+    "waiting": 4,
+    "served": 2,
+    "spent": 6959074,
+    "bonus": [
+     [
+      4,
+      2000000
+     ],
+     [
+      3,
+      1730512
+     ]
+    ]
+   },
+   {
+    "pos": 20733,
+    "resumed": 20733,
+    "waiting": 2,
+    "served": 2,
+    "spent": 8301283,
+    "bonus": [
+     [
+      2,
+      2000000
+     ],
+     [
+      1,
+      2000000
+     ]
+    ]
+   }
+  ]
+ }
+}
