@@ -1,0 +1,4 @@
+a ordinary cases=2 guests=16 tools=12 fresh_answers=2 extra=0.00000 recover_s=0.20555 end_to_end_s=1.03421 retry_s=5.17290
+a stream cases=4 guests=32 tools=24 fresh_answers=4 extra=2048.00000 recover_s=1.52515 end_to_end_s=2.35539 retry_s=5.16855
+b ordinary cases=2 guests=16 tools=12 fresh_answers=2 extra=0.00000 recover_s=0.20265 end_to_end_s=1.02857 retry_s=5.16720
+b stream cases=4 guests=32 tools=24 fresh_answers=4 extra=0.00000 recover_s=0.20385 end_to_end_s=1.02677 retry_s=5.16705

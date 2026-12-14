@@ -1371,12 +1371,33 @@ void test_yielded_prefill_stream() {
         ScopedPrefillHeartbeat active(writer, true);
         for (int i = 0; i < 2; ++i) {
             char msg[32] = {};
-            const bool ready = ::poll(&end, 1, 850) == 1;
-            check(ready && ::recv(fd[1], msg, ping.size(), MSG_WAITALL) == ssize_t(ping.size()) &&
-                  std::string(msg, ping.size()) == ping, "yield_stream_owner_heartbeat");
+            const auto deadline = SteadyClock::now() + std::chrono::milliseconds(850);
+            size_t used = 0;
+            bool expired = false;
+            while (used < ping.size()) {
+                const auto n = recv_some_interruptible(fd[1], msg + used, ping.size() - used, deadline, expired);
+                if (n <= 0) break;
+                used += size_t(n);
+            }
+            check(!expired && std::string(msg, used) == ping, "yield_stream_owner_heartbeat");
         }
         check(writer.ok(), "yield_stream_fin_not_cancel");
     }
+    {
+        std::lock_guard<std::mutex> lk(writer.mtx);
+        check(writer.idle_ping.count() == 0, "yield_stream_restore_off");
+    }
+    writer.set_parked(true);
+    {
+        ScopedPrefillHeartbeat active(writer, true);
+        std::lock_guard<std::mutex> lk(writer.mtx);
+        check(writer.idle_ping.count() == 200, "yield_stream_active_interval");
+    }
+    {
+        std::lock_guard<std::mutex> lk(writer.mtx);
+        check(writer.idle_ping.count() == 1000, "yield_stream_restore_parked_interval");
+    }
+    writer.set_parked(false);
     const std::string payload = "data: " + std::string(256 * 1024, 's') + "\n\n";
     check(writer.enqueue(payload), "yield_stream_payload_queued");
     {
