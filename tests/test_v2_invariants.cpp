@@ -682,6 +682,45 @@ void test_wave5a_state_radix_and_io() {
               "radix_index_unindex_on_release");
     }
 
+    // HT21: real unaligned system split and resume, with a retained tail.
+    // The second allocation runs without publishing an intermediate prefix.
+    for (int start : {16384, 16637, 20733}) for (bool cancel : {false, true}) {
+        mi::RadixKvPool pool;
+        auto allow = [](uint32_t, uint32_t) { return true; };
+        std::vector<uint32_t> seq;
+        std::vector<mi::RadixKvPool::CowCopyOp> cows;
+        constexpr int end = 196287, window = 16384;
+        std::vector<int> ids(end);
+        for (int i = 0; i < end; ++i) ids[i] = i % 27001;
+        check(pool.ensure_writable_range(seq, 0, start, cows, allow), "window_seed");
+        pool.commit_tokens(seq, 0, ids.data(), start);
+        auto kept = seq;
+        pool.retain_pages(kept);
+        check(pool.ensure_writable_range(seq, start, window, cows, allow), "window_initial");
+        check(cows.size() == (start % 32 ? 1u : 0u), "window_shared_tail");
+        pool.finish_cow_ops(cows);
+        const auto initial = seq;
+        if (!cancel) {
+            auto deny = [](uint32_t, uint32_t) { return false; };
+            check(!pool.ensure_writable_range(seq, start + window, end - start - window, cows, deny),
+                  "window_failed_extension");
+            check(seq == initial && cows.empty(), "window_rollback_initial");
+            check(pool.ensure_writable_range(seq, start + window, end - start - window, cows, allow),
+                  "window_continue");
+            check(cows.empty() && std::equal(initial.begin(), initial.end(), seq.begin()),
+                  "window_same_tail");
+        }
+        const int stop = cancel ? start + 4096 : end;
+        pool.commit_tokens(seq, start, ids.data() + start, stop - start);
+        std::vector<uint32_t> hit;
+        check(pool.match_radix_prefix(ids.data(), ids.size(), hit) == size_t(stop / 32) &&
+              std::equal(hit.begin(), hit.end(), seq.begin()), "window_radix_after_commit");
+        check(pool.page(kept.back()).filled == (start % 32 ? start % 32 : 32), "window_kept_tail");
+        pool.release_pages(seq);
+        pool.release_pages(kept);
+        check(pool.free_pages() == pool.total_pages(), "window_release_all");
+    }
+
     // 2. RadixKvPool partial OOM rollback trims newly registered trailing empty slabs and calls trim_cb.
     {
         mi::RadixKvPool pool;
