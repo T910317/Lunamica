@@ -214,6 +214,11 @@ struct ProgressWindow {
     uint64_t interactive_through = 0;
     bool last_loan = false;
     uint8_t advance_mode = 0;
+    // Only the lifetime of this owner's temporary save changes. Repeated
+    // saves and parked readers still veto retirement in the state bank.
+    bool release_small_save(bool enabled, uint8_t tool_role) const {
+        return enabled && advance_mode && !initial && !backlog && tool_role == 1;
+    }
     int64_t advance(int pos, int used, int64_t elapsed_us, bool mixed) const {
         if (!advance_mode || !mixed || initial || backlog || base < 0 || pos < base || pos > end)
             return 0;

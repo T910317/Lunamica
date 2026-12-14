@@ -2242,7 +2242,9 @@ bool GenerationRequest::run_locked() {
                                 st.cached_position.store(checkpoint, std::memory_order_relaxed);
                                 auto before = SteadyClock::now();
                                 uint64_t yield_tag = 0;
-                                const bool temporary = backlog && night_enabled("LUNAMICA_TRANSIENT_YIELD") &&
+                                const bool temporary = night_enabled("LUNAMICA_TRANSIENT_YIELD") &&
+                                    (backlog || (window.advance_mode && window.release_small_save(
+                                        night_enabled("LUNAMICA_SMALL_YIELD_SAVE"), tool_role))) &&
                                     st.model.info().arch == "qwen4" && st.state_image_hashes.empty();
                                 const bool saved = temporary
                                     ? st.model.save_yield_snapshot(st.state_tokens, yield_tag)

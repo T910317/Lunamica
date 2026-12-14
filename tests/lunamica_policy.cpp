@@ -361,7 +361,12 @@ int main() {
     {
         ProgressWindow p{253, 196287};
         check(!p.advance(8445, 8, 0, true));
+        check(!p.release_small_save(true, 1));
         p.advance_mode = 1;
+        check(p.release_small_save(true, 1));
+        check(!p.release_small_save(false, 1));
+        check(!p.release_small_save(true, 0));
+        check(!p.release_small_save(true, 2));
         check(!p.recheck(3, 8, 0, true, 6397, 8444, 1));
         check(p.recheck(3, 8, 0, true, 6397, 8445, 1));
         check(!p.recheck(3, 8, 0, true, 6397, 8445, 1, 1));
@@ -387,12 +392,14 @@ int main() {
         check(!p.advance(p.base + 8192, 8, 0, true));
         p.base = 253;
         p.backlog = 10;
+        check(!p.release_small_save(true, 1));
         check(!p.advance(8445, 8, 0, true));
         p.backlog = 0; p.initial = 12;
         check(!p.advance(8445, 8, 0, true));
         p.initial = 0; p.end = 68842;
         check(!p.advance(8445, 9, 4333777, true));
         p.advance_mode = 2;
+        check(p.release_small_save(true, 1));
         check(p.advance(8445, 9, 4333777, true) == 666223);
         check(!p.advance(8445, 10, 0, true));
         check(!p.ordinary(65536+253, 10, 0, true));
