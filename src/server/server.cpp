@@ -68,28 +68,45 @@ struct NightShortWait {
     bool pending;
     const bool interactive;
     uint64_t serial = 0;
-    NightShortWait(ServerState& s, bool candidate, bool extra, bool allow_timed)
+    bool watched = false;
+    NightShortWait(ServerState& s, bool candidate, bool extra, bool allow_timed, int fd, bool detect_fin)
         : st(s), pending(candidate || extra), interactive(!candidate && extra) {
         const auto publish = [&] {
             if (candidate) st.night_priority_waiting.fetch_add(1, std::memory_order_relaxed);
             if (pending) st.night_short_waiting.fetch_add(1, std::memory_order_release);
         };
+        const int probe = pending && night_enabled("LUNAMICA_PRUNE_CANCELLED") ? fd : -1;
         if (interactive && night_enabled("LUNAMICA_EARLY_CREDIT")) {
-            serial = st.night_timed_order.publish(publish);
+            serial = st.night_timed_order.publish(publish, probe, detect_fin, true);
         } else if (candidate && allow_timed) {
             serial = st.night_timed_order.publish([&] {
                 st.night_timed_waiting.fetch_add(1, std::memory_order_relaxed);
                 publish();
-            });
+            }, probe, detect_fin, false);
         } else {
             publish();
         }
+        watched = probe >= 0 && serial;
+    }
+    static void decrement(ServerState& st, bool interactive, bool timed) {
+        st.night_short_waiting.fetch_sub(1, std::memory_order_relaxed);
+        if (timed && !interactive) st.night_timed_waiting.fetch_sub(1, std::memory_order_relaxed);
+        if (!interactive) st.night_priority_waiting.fetch_sub(1, std::memory_order_relaxed);
+    }
+    // Only the prefill owner may sweep, under infer_mtx before an offer.
+    static void prune(ServerState& st) {
+        if (!night_enabled("LUNAMICA_PRUNE_CANCELLED")) return;
+        const int removed = st.night_timed_order.sweep(is_client_disconnected,
+            [&](bool interactive) { decrement(st, interactive, true); });
+        if (removed && night_enabled("MM_NIGHT_TRACE"))
+            std::fprintf(stderr, "[queue-retire] cancelled=%d\n", removed);
+    }
+    bool withdrawn() const {
+        return pending && watched && !st.night_timed_order.watching(serial);
     }
     void retire() {
         if (!pending) return;
-        st.night_short_waiting.fetch_sub(1, std::memory_order_relaxed);
-        if (serial && !interactive) st.night_timed_waiting.fetch_sub(1, std::memory_order_relaxed);
-        if (!interactive) st.night_priority_waiting.fetch_sub(1, std::memory_order_relaxed);
+        if (!watched || st.night_timed_order.forget(serial)) decrement(st, interactive, serial != 0);
         pending = false;
     }
     ~NightShortWait() { retire(); }
@@ -98,17 +115,21 @@ struct NightShortWait {
 struct NightTurn {
     ServerState& st;
     bool guest = false;
+    bool withdrawn = false;
     bool interactive = false;
     int64_t loan_us = 0;
     SteadyClock::time_point started{};
     NightTurn(ServerState& s, std::unique_lock<std::mutex>& lk, NightShortWait& ticket) : st(s) {
         if (st.night_invite) {
             st.night_cv.wait(lk, [&] {
-                return !st.night_invite ||
+                return !st.night_invite || ticket.withdrawn() ||
                     (ticket.pending && !st.night_done && ticket_matches(ticket.interactive, ticket.serial,
                         st.night_interactive, st.night_timed_through, st.night_interactive_through) &&
                         (!st.night_interactive_through || before_deadline(SteadyClock::now(), st.night_deadline)));
             });
+        }
+        withdrawn = ticket.withdrawn();
+        if (!withdrawn) {
             guest = st.night_invite;
             interactive = guest && st.night_interactive;
             if (interactive) {
@@ -1532,11 +1553,12 @@ bool GenerationRequest::run_locked() {
         night_enabled("LUNAMICA_LONG_QUEUE") && night_enabled("LUNAMICA_INTERACTIVE") &&
         api_mode == ApiMode::OPENAI_CHAT && !thinking_enabled && st.model.info().arch == "qwen4" &&
         !st.model.has_mtp() && !st.model.has_dflash() && !st.disk_cache.enabled();
-    NightShortWait short_ticket(st, priority, resumable, allow_timed);
+    NightShortWait short_ticket(st, priority, resumable, allow_timed, fd, detect_fin);
     PrefixWaiter waiter(st, pre_prompt_ids, night_shared || night_late);
     // infer_mtx serializes all model, vision and state access across connections.
     std::unique_lock<std::mutex> infer_lk(st.infer_mtx);
     NightTurn turn(st, infer_lk, short_ticket);
+    if (turn.withdrawn) return false;
     if (turn.interactive && night_enabled("MM_NIGHT_TRACE"))
         std::fprintf(stderr, "[interactive] start prompt=%zu limit=%d tools=%zu loan_us=%lld\n",
                      pre_prompt_ids.size(), max_tokens, tools_json.size(),
@@ -2083,6 +2105,7 @@ bool GenerationRequest::run_locked() {
                                     st.night_timed_waiting.load(std::memory_order_acquire) == p;
                                 return QueueSample{n, p, safe ? last : 0, last};
                             };
+                            if (sample_queue) NightShortWait::prune(st);
                             const auto queue = !sample_queue ? QueueSample{} :
                                 (early_credit || night_enabled("LUNAMICA_TIMED_TEXT"))
                                     ? st.night_timed_order.sample(observe) : observe(0);

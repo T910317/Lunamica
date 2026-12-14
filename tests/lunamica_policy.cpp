@@ -314,6 +314,29 @@ int main() {
     const ProgressWindow w{81920, 278310};
     const ProgressWindow deep{81920, 278310, 0, 16};
     {
+        mi::server_detail::TimedOrder order;
+        int priority = 0, interactive = 0;
+        auto text = order.publish([&] { ++priority; }, 31, true, false);
+        auto stream = order.publish([&] { ++interactive; }, 32, false, true);
+        auto live = order.publish([&] { ++priority; }, 33, true, false);
+        const auto remove = [&](bool tool) { --(tool ? interactive : priority); };
+        const auto fin = [](int fd, bool detect) { return fd != 33 && detect; };
+        check(order.sweep(fin, remove) == 1);
+        check(order.sweep(fin, remove) == 0);
+        check(priority == 1 && interactive == 1);
+        check(!order.watching(text) && order.watching(live) && order.watching(stream));
+        check(!order.forget(text)); // original waiter must not decrement twice
+        auto later = order.publish([&] { ++priority; }, 31, true, false);
+        check(later > live && !order.forget(text) && order.watching(later));
+        check(!mi::server_detail::ticket_matches(false, later, true, live));
+        check(order.forget(live));
+        --priority;
+        check(order.sweep([](int, bool) { return true; }, remove) == 2);
+        check(priority == 0 && interactive == 0 && !order.forget(stream));
+        auto untouched = order.publish([&] { ++priority; });
+        check(!order.watching(untouched) && order.sweep(fin, remove) == 0 && priority == 1);
+    }
+    {
         // Pause after obtaining a ticket but before publishing its counters.
         // The snapshot must not pair that serial with the old counters.
         mi::server_detail::TimedOrder order;

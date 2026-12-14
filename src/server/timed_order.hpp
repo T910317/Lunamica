@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <mutex>
+#include <unordered_map>
 #include <stdexcept>
 
 namespace mi::server_detail {
@@ -11,15 +12,49 @@ namespace mi::server_detail {
 class TimedOrder {
     std::mutex gate;
     uint64_t next = 0;
+    // The connection thread keeps fd open until its ticket is retired.
+    // No request pointer is shared. Only probe under gate, without blocking.
+    struct Watch { int fd; bool detect_fin, interactive; };
+    std::unordered_map<uint64_t, Watch> watchers;
 
 public:
     template<class Publish>
-    uint64_t publish(Publish counters) {
+    uint64_t publish(Publish counters, int fd = -1, bool detect_fin = false, bool interactive = false) {
         std::lock_guard<std::mutex> lock(gate);
         if (next == UINT64_MAX) throw std::overflow_error("priority ticket overflow");
         const auto serial = ++next;
+        if (fd >= 0) watchers.emplace(serial, Watch{fd, detect_fin, interactive});
         counters();
         return serial;
+    }
+
+    bool watching(uint64_t serial) {
+        std::lock_guard<std::mutex> lock(gate);
+        return watchers.count(serial) != 0;
+    }
+
+    bool forget(uint64_t serial) {
+        std::lock_guard<std::mutex> lock(gate);
+        return watchers.erase(serial) != 0;
+    }
+
+    // Sweeping and retiring compete for the same entry. Only the winner
+    // decrements counters. A later connection can reuse the fd, never the ID.
+    template<class Gone, class Retire>
+    int sweep(Gone gone, Retire retire) {
+        std::lock_guard<std::mutex> lock(gate);
+        int removed = 0;
+        for (auto it = watchers.begin(); it != watchers.end();) {
+            const auto& w = it->second;
+            if (!gone(w.fd, w.detect_fin)) {
+                ++it;
+                continue;
+            }
+            retire(w.interactive);
+            it = watchers.erase(it);
+            ++removed;
+        }
+        return removed;
     }
 
     template<class Snapshot>
