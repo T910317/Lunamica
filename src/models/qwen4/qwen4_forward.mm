@@ -1,4 +1,5 @@
 #include "qwen4_impl.hpp"
+#include "../../core/kv_window.hpp"
 
 namespace mi {
 
@@ -1331,7 +1332,17 @@ const float* Qwen4Model::forward(const int* tokens, int n_tokens, int* out_argma
     const bool mtp_pend_row = I.mtp.on && (I.mtp.pend == 1 || (I.mtp.pend == 2 && tokens[0] != I.mtp.guess));
     const int mtp_start = mtp_pend_row ? (old_pos - 1) : old_pos;
     OnUnwind on_fail([&]() { I.fail_reset(); });
-    I.prepare_kv_write(old_pos, n_tokens, /*is_mtp=*/false);
+    // Only defer allocation on the cancellable, single-stream GPU text path.
+    const char* window_flag = n_tokens >= 32768 ? std::getenv("LUNAMICA_KV_WINDOW") : nullptr;
+    const int first = first_kv_reservation(old_pos, n_tokens, I.ctx_limit, chunk,
+        window_flag && std::strcmp(window_flag, "1") == 0 && I.prefill_cancel_fn &&
+        I.ane == nullptr && !I.mtp.on && !I.df.on && I.dump.dir.empty());
+    const char* trace_window = first < n_tokens ? std::getenv("MM_NIGHT_TRACE") : nullptr;
+    const bool trace_reservation = trace_window && std::strcmp(trace_window, "1") == 0;
+    I.prepare_kv_write(old_pos, first, /*is_mtp=*/false);
+    if (trace_reservation)
+        std::fprintf(stderr, "[kv-window] start=%d count=%d first=%d free=%u\n", old_pos, n_tokens,
+                     first, static_cast<unsigned>(I.kv_pool.free_pages()));
     if (I.mtp.on) I.prepare_kv_write(mtp_start, old_pos + n_tokens - mtp_start, /*is_mtp=*/true);
     static const char* const prof_env = std::getenv("MOMETAL_QWEN4_PROFILE");
     I.prof_on = prof_env != nullptr;
@@ -1348,6 +1359,14 @@ const float* Qwen4Model::forward(const int* tokens, int n_tokens, int* out_argma
             break;
         }
         const int rem = n_tokens - done;
+        // A yield at the boundary must not allocate the unused tail. The
+        // preceding GPU chunk has completed and the next rebinds the pages.
+        if (done == first) {
+            I.prepare_kv_write(old_pos + done, rem, /*is_mtp=*/false);
+            if (trace_reservation)
+                std::fprintf(stderr, "[kv-window] extend=%d count=%d free=%u\n", old_pos + done, rem,
+                             static_cast<unsigned>(I.kv_pool.free_pages()));
+        }
         if (use_ane && I.ane->has_out() && rem > 2 * chunk) {
             const int R = I.ane->rows();
             const int max_sub = std::max(1, chunk / R);

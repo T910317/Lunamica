@@ -2,6 +2,7 @@
 #include "lunamica_policy.h"
 #include "short_handoff.hpp"
 #include "../src/core/snapshot_hold.hpp"
+#include "../src/core/kv_window.hpp"
 #include "timed_order.hpp"
 #include <atomic>
 #include <chrono>
@@ -20,6 +21,32 @@ int main() {
         }
         ++checks;
     };
+    {
+        using mi::first_kv_reservation;
+        check(first_kv_reservation(16637, 179651, 196608, 2048, true) == 16384);
+        check(first_kv_reservation(20733, 175555, 196608, 2048, false) == 175555);
+        check(first_kv_reservation(0, 70164, 196608, 2048, true) == 70164);
+        check(first_kv_reservation(0, 196609, 196608, 2048, true) == 196609);
+        for (int chunk : {0, 512, 1024, 1536, 2048, 4096, 32768})
+        for (int slack : {0, 1, 320, 4096, 4097})
+        for (int n : {16383, 16384, 16385, 32767, 32768, 179651})
+        for (bool enabled : {false, true}) {
+            const int base = 196608 - n - slack;
+            const int first = first_kv_reservation(base, n, 196608, chunk, enabled);
+            const bool split = enabled && n >= 32768 && slack <= 4096 &&
+                               chunk > 0 && 16384 % chunk == 0;
+            check(first == (split ? 16384 : n));
+            if (!split) continue;
+            for (int stop : {chunk, 16384, 16384 + chunk, n}) {
+                int reserved = first;
+                for (int i = 0; i < stop; i += chunk) {
+                    if (i == first) reserved = n;
+                    check(std::min(n, i + chunk) <= reserved);
+                }
+                check(reserved == (stop > first ? n : first));
+            }
+        }
+    }
     // A long, implicit system prefix and a short suffix share a single turn.
     for (int eligible : {0, 1, 2})
     for (int start : {INT32_MIN, -1, 0, 225, 226, 4321, INT32_MAX})
