@@ -333,6 +333,23 @@ int main() {
         --priority;
         check(order.sweep([](int, bool) { return true; }, remove) == 2);
         check(priority == 0 && interactive == 0 && !order.forget(stream));
+        // A peer disconnects during the first guest. A concurrent waiter and
+        // the owner must never both count that disconnect.
+        for (int n = 0; n < 40; ++n) {
+            std::atomic<int> entries{0};
+            auto id = order.publish([&] { ++entries; }, 42, true, true);
+            bool disconnected = false;
+            auto gone = [&](int fd, bool fin) { return disconnected && fd == 42 && fin; };
+            auto retire = [&](bool) { --entries; };
+            check(order.sweep(gone, retire) == 0 && order.watching(id));
+            disconnected = true;
+            auto thread = std::async(std::launch::async, [&] {
+                if (order.forget(id)) --entries;
+            });
+            order.sweep(gone, retire);
+            thread.get();
+            check(!order.watching(id) && entries == 0);
+        }
         auto untouched = order.publish([&] { ++priority; });
         check(!order.watching(untouched) && order.sweep(fin, remove) == 0 && priority == 1);
     }

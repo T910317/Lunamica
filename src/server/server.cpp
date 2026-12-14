@@ -2179,6 +2179,13 @@ bool GenerationRequest::run_locked() {
                                     // Time spent on long-request prefill is never charged.
                                     int drain_left = 0;
                                     const auto handoff = [&] {
+                                        // A peer may leave during a guest's decode. Recheck
+                                        // before charging the next attempt, without changing
+                                        // the original ticket cutoff or time allowance.
+                                        if (sample_queue && night_enabled("LUNAMICA_PRUNE_CANCELLED")) {
+                                            NightShortWait::prune(st);
+                                            if (!st.night_short_waiting.load(std::memory_order_acquire)) return false;
+                                        }
                                         int64_t loan_us = 2000000;
                                         int spare_left = 0;
                                         SteadyClock::time_point priced_at{};
