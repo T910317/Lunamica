@@ -2569,9 +2569,11 @@ bool GenerationRequest::run_locked() {
                         // (c) RAM snapshot after prefill and before generation (pin_priority=1): a follow-up whose
                         // assistant turn tokenizes differently from what was generated can roll back to here.
                         // Skipped when the N-1 snapshot was saved above, to save a slot.
+                        bool stored_prompt = false;
                         if (!saved_n_minus_1 && st.state_tokens.size() >= 32 &&
                             static_cast<int>(st.state_tokens.size()) == st.model.position()) {
-                            st.model.save_ram_snapshot(st.state_tokens, st.state_image_hashes, /*pin_priority=*/1);
+                            stored_prompt = st.model.save_ram_snapshot(
+                                st.state_tokens, st.state_image_hashes, /*pin_priority=*/1);
                         }
 
                         // Clamp max_tokens to the context left, so decode cannot run past max_seq_len.
@@ -3461,7 +3463,26 @@ bool GenerationRequest::run_locked() {
                         // (d) RAM snapshot of the end-of-turn state (pin_priority=1), before infer_mtx is released
                         if (conn_ok && static_cast<int>(st.state_tokens.size()) == st.model.position()) {
                             // Shared branch + N-1 replace the usual pair N-1 + end of turn.
-                            if (!late_saved && st.state_tokens.size() >= 32) {
+                            // A parked request clears turn.interactive before releasing the lock.
+                            // Only skip the extra save when the full input was actually captured.
+                            bool keep_prompt = false;
+                            if (turn.interactive && extended_tool) {
+                                const bool plain = !shared_cut && !use_late && !history_cut &&
+                                    cache_breakpoints.empty() && tool_breakpoint_indices.empty() &&
+                                    std::none_of(msgs.begin(), msgs.end(),
+                                        [](const auto& m) { return m.cache_breakpoint; });
+                                const bool clean = !aborted_by_shutdown && !malformed_block &&
+                                    fsm.state() != mi::text::OutputFsm::State::TOOL_CALL &&
+                                    (finish_reason == "stop" || finish_reason == "tool_calls") &&
+                                    q4_tools.valid_finish(emitted_tools.size(), finish_reason, full_content, false);
+                                keep_prompt = prompt_only(night_enabled("LUNAMICA_PROMPT_ONLY"),
+                                    turn.interactive, extended_tool, stored_prompt, plain, clean);
+                                if (trace_turn)
+                                    std::fprintf(stderr, "[prompt-save] n=%zu cached=%d stored=%d plain=%d clean=%d skip=%d\n",
+                                        prompt_ids.size(), start_idx, int(stored_prompt), int(plain),
+                                        int(clean), int(keep_prompt));
+                            }
+                            if (!late_saved && !keep_prompt && st.state_tokens.size() >= 32) {
                                 st.model.save_ram_snapshot(st.state_tokens, st.state_image_hashes, /*pin_priority=*/1);
                             }
                             want_disk_save = st.disk_cache.enabled() &&

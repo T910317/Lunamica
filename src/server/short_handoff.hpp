@@ -37,6 +37,21 @@ inline uint8_t tool_turn(uint8_t eligible, uint8_t thinking, uint64_t prompt, in
 #endif
 }
 
+inline bool prompt_only_cpp(uint8_t enabled, uint8_t timed, uint8_t extended,
+                            uint8_t stored, uint8_t plain, uint8_t clean) {
+    return enabled == 1 && timed == 1 && extended == 1 &&
+           stored == 1 && plain == 1 && clean == 1;
+}
+
+inline bool prompt_only(uint8_t enabled, uint8_t timed, uint8_t extended,
+                        uint8_t stored, uint8_t plain, uint8_t clean) {
+#ifdef LUNAMICA_RUST
+    return luna_prompt_only_v1(enabled, timed, extended, stored, plain, clean);
+#else
+    return prompt_only_cpp(enabled, timed, extended, stored, plain, clean);
+#endif
+}
+
 inline bool auto_guest_cpp(uint8_t enabled, uint8_t eligible, uint8_t thinking, uint8_t required,
                            uint64_t prompt, int64_t limit) {
     return enabled == 1 && eligible == 1 && !thinking && !required && prompt > 512 &&

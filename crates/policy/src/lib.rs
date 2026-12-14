@@ -57,6 +57,20 @@ pub extern "C" fn luna_auto_guest_v1(
     )
 }
 
+/// Under a timed loan, an automatic tool follow-up can reuse the exact input
+/// even when its serialized tool history no longer matches generated tokens.
+#[no_mangle]
+pub extern "C" fn luna_prompt_only_v1(
+    enabled: u8,
+    timed: u8,
+    extended: u8,
+    stored: u8,
+    plain: u8,
+    clean: u8,
+) -> u8 {
+    u8::from([enabled, timed, extended, stored, plain, clean] == [1; 6])
+}
+
 /// Schedule the fresh prefix instead of a tail too small to offer a turn.
 /// Leave at least one token before the final (logits-producing) token.
 #[no_mangle]
@@ -508,6 +522,18 @@ mod tests {
         assert_eq!(luna_tool_prefix_v1(1, 225, 4321, 8417), 0);
         assert_eq!(luna_tool_prefix_v1(1, i32::MIN, i32::MAX, 1), 0);
         assert_eq!(luna_tool_prefix_v1(0, 225, 16636, 16666), 0);
+    }
+    #[test]
+    fn prompt_only_needs_all_six_conditions() {
+        assert_eq!(luna_prompt_only_v1(1, 1, 1, 1, 1, 1), 1);
+        for bad in [0, 2, 255] {
+            assert_eq!(luna_prompt_only_v1(bad, 1, 1, 1, 1, 1), 0);
+            assert_eq!(luna_prompt_only_v1(1, bad, 1, 1, 1, 1), 0);
+            assert_eq!(luna_prompt_only_v1(1, 1, bad, 1, 1, 1), 0);
+            assert_eq!(luna_prompt_only_v1(1, 1, 1, bad, 1, 1), 0);
+            assert_eq!(luna_prompt_only_v1(1, 1, 1, 1, bad, 1), 0);
+            assert_eq!(luna_prompt_only_v1(1, 1, 1, 1, 1, bad), 0);
+        }
     }
     #[test]
     fn additional_auto_guests_are_opt_in_and_bounded() {

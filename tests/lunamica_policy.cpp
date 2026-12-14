@@ -680,6 +680,20 @@ int main() {
         add(16);
         check(first() == 0);
     }
+    // A missing prompt capture, a park, a shared/explicit cut or a bad finish
+    // must keep the ordinary output save. An invalid flag is never true.
+    for (int enabled : {0, 1, 2})
+    for (int timed : {0, 1, 255})
+    for (int extended : {0, 1, 2})
+    for (int stored : {0, 1, 2})
+    for (int plain : {0, 1, 2})
+    for (int clean : {0, 1, 2}) {
+        bool want = enabled == 1 && timed == 1 && extended == 1 &&
+                    stored == 1 && plain == 1 && clean == 1;
+        check(luna_prompt_only_v1(enabled, timed, extended, stored, plain, clean) == want);
+        check(mi::server_detail::prompt_only_cpp(enabled, timed, extended, stored, plain, clean) == want);
+        check(mi::server_detail::prompt_only(enabled, timed, extended, stored, plain, clean) == want);
+    }
     for (int active : {0, 1, 2})
     for (int eligible : {0, 1, 255})
     for (int thinking : {0, 1, 2})

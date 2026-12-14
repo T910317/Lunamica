@@ -8,6 +8,8 @@ uint8_t luna_interactive_v1(uint8_t mode, uint64_t prompt, int64_t limit);
 uint8_t luna_tool_turn_v1(uint8_t eligible, uint8_t thinking, uint64_t prompt, int64_t limit);
 uint8_t luna_auto_guest_v1(uint8_t enabled, uint8_t eligible, uint8_t thinking, uint8_t required,
                            uint64_t prompt, int64_t limit);
+uint8_t luna_prompt_only_v1(uint8_t enabled, uint8_t timed, uint8_t extended,
+                            uint8_t stored, uint8_t plain, uint8_t clean);
 uint8_t luna_tool_prefix_v1(uint8_t eligible, int32_t start, int32_t cut, int32_t total);
 uint8_t luna_cold_guest_v1(uint8_t eligible, int32_t start, int32_t cut, int32_t total, int32_t behind);
 uint8_t luna_tool_span_v1(uint8_t eligible, int32_t start, int32_t cut, int32_t total);
