@@ -178,7 +178,7 @@ struct NightTurn {
 
 bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t loan_us,
                    SteadyClock::time_point priced_at, int drain_left, int spare_left,
-                   const ProgressWindow& window, bool sampled, bool& offered) {
+                   const ProgressWindow& window, bool sampled, uint64_t advance_cutoff, bool& offered) {
     if (st.night_invite || !st.night_short_waiting.load(std::memory_order_acquire)) return false;
     st.urgent_requests.fetch_add(1, std::memory_order_acq_rel); // suppress prewarm/idle work
     struct Close {
@@ -192,7 +192,16 @@ bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t lo
             st.night_cv.notify_all();
         }
     } close{st};
-    if (spare_left) {
+    if (advance_cutoff) {
+        // No ordinary fallback for a borrowed turn. Charge from the grant
+        // decision even with a single waiter, and reject replacement tickets.
+        if (!sampled || !window.advance_mode || drain_left || spare_left ||
+            priced_at == SteadyClock::time_point{}) return false;
+        st.night_interactive_through = st.night_timed_order.oldest_interactive(
+            st.night_short_waiting, st.night_priority_waiting, advance_cutoff);
+        if (!st.night_interactive_through) return false;
+        st.night_interactive = true;
+    } else if (spare_left) {
         const int ready = st.night_short_waiting.load(std::memory_order_acquire);
         const int priority = st.night_priority_waiting.load(std::memory_order_acquire);
         if (!spare_ready(spare_left, ready, priority)) {
@@ -2188,10 +2197,16 @@ bool GenerationRequest::run_locked() {
                             const int backlog = progress && !initial && waiting_now > 8 &&
                                 night_enabled("LUNAMICA_LONG_QUEUE") ? waiting_now : 0;
                             const uint64_t through = backlog ? queue.through : 0;
-                            const ProgressWindow window{cur_pos, scheduled_end, initial, backlog,
+                            ProgressWindow window{cur_pos, scheduled_end, initial, backlog,
                                                         first_priority, through,
                                                         backlog && early_credit ? queue.last : 0,
                                                         night_enabled("LUNAMICA_LAST_LOAN")};
+                            if (progress && sample_queue && early_credit && !backlog && !initial &&
+                                waiting_now > 0 && waiting_now <= 8 &&
+                                night_enabled("LUNAMICA_PRUNE_CANCELLED") &&
+                                night_enabled("LUNAMICA_OLDEST_GUEST") &&
+                                night_enabled("LUNAMICA_ADVANCE_TURNS"))
+                                window.advance_mode = night_enabled("LUNAMICA_SPLIT_TENTH") ? 2 : 1;
                             if (initial > 8 && night_enabled("MM_NIGHT_TRACE"))
                                 std::fprintf(stderr, "[burst] initial=%d base=%d end=%d\n",
                                              initial, cur_pos, scheduled_end);
@@ -2209,6 +2224,8 @@ bool GenerationRequest::run_locked() {
                                 if (mixed_batch) return mixed_loan_us(attempts, total_us);
                                 return admit8(attempts, total_us) ? 2000000 : 0;
                             };
+                            uint64_t round_cutoff = 0;
+                            int last_sweep = cur_pos;
                             int last_checkpoint = cur_pos;
                             while (yield_now && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
                                 yield_now = false;
@@ -2260,6 +2277,7 @@ bool GenerationRequest::run_locked() {
                                         }
                                         int64_t loan_us = 2000000;
                                         int spare_left = 0;
+                                        uint64_t advance_cutoff = 0;
                                         SteadyClock::time_point priced_at{};
                                         if (late8) {
                                             priced_at = SteadyClock::now();
@@ -2269,6 +2287,11 @@ bool GenerationRequest::run_locked() {
                                                 st.night_priority_waiting.load(std::memory_order_relaxed))
                                                 mixed_batch = true;
                                             loan_us = allowance(checkpoint, pause_us + elapsed);
+                                            if (!loan_us && round_cutoff) {
+                                                loan_us = window.advance(checkpoint, attempts,
+                                                                         pause_us + elapsed, mixed_batch);
+                                                if (loan_us) advance_cutoff = round_cutoff;
+                                            }
                                             if (loan_us && backlog &&
                                                 !window.ordinary(checkpoint, attempts, pause_us + elapsed, mixed_batch)) {
                                                 // Reuse the interactive-only gate and its live queue check.
@@ -2284,9 +2307,14 @@ bool GenerationRequest::run_locked() {
                                         }
                                         bool offered = false;
                                         const bool done = night_handoff(st, infer_lk, loan_us, priced_at,
-                                            std::exchange(drain_left, 0), spare_left, window, sample_queue, offered);
+                                            std::exchange(drain_left, 0), spare_left, window, sample_queue,
+                                            advance_cutoff, offered);
                                         opened |= offered;
-                                        if (backlog && spare_left && !offered) --attempts;
+                                        if (advance_cutoff && trace)
+                                            std::fprintf(stderr, "[advance] cut=%d turn=%d us=%lld cutoff=%llu offered=%d done=%d\n",
+                                                checkpoint, attempts, (long long)loan_us, (unsigned long long)advance_cutoff,
+                                                int(offered), int(done));
+                                        if ((advance_cutoff || (backlog && spare_left)) && !offered) --attempts;
                                         return done;
                                     };
                                     if (night_enabled("LUNAMICA_SHORT3")) {
@@ -2388,7 +2416,12 @@ bool GenerationRequest::run_locked() {
                                     // probe to a bonus grant. Count actual offers, not the prediction.
                                     const bool skipped = window.retry(checkpoint, resume, saved && mixed_batch,
                                                                       opened, attempts);
-                                    if (skipped) --yield_round; // no permit was issued at this checkpoint
+                                    if (skipped) {
+                                        --yield_round; // no permit was issued at this checkpoint
+                                        // If a small queue changed while saving, use only
+                                        // ordinary earned progress for the rest of this host.
+                                        window.advance_mode = 0;
+                                    }
                                     const bool again = (handed || skipped) && resume == checkpoint &&
                                         (progress ? window.recheck(yield_round, attempts, pause_us, mixed_batch,
                                                                   checkpoint, end - 512, std::max(1, backlog - attempts))
@@ -2398,6 +2431,26 @@ bool GenerationRequest::run_locked() {
                                         st.model.set_prefill_cancel_check([&, checkpoint, end, yield_round, late8]() {
                                             if (check_prefill_cancel()) return true;
                                             const int queued = st.night_short_waiting.load(std::memory_order_relaxed);
+                                            if (window.advance_mode && queued > 0) {
+                                                // Decide and freeze the upper ticket under the same
+                                                // gate, before yielding or saving a snapshot.
+                                                const int pos = st.model.position();
+                                                if (window.sweep_due(std::max(checkpoint, last_sweep), pos, attempts,
+                                                        pause_us, mixed_batch, queued,
+                                                        st.night_priority_waiting.load(std::memory_order_acquire))) {
+                                                    NightShortWait::prune(st);
+                                                    last_sweep = pos;
+                                                }
+                                                yield_now = st.night_timed_order.sample([&](uint64_t last) {
+                                                    if (!window.recheck(yield_round, attempts, pause_us, mixed_batch,
+                                                        checkpoint, pos, st.night_short_waiting.load(std::memory_order_acquire),
+                                                        st.night_priority_waiting.load(std::memory_order_acquire)))
+                                                        return false;
+                                                    round_cutoff = last;
+                                                    return true;
+                                                });
+                                                return yield_now;
+                                            }
                                             yield_now = progress
                                                 ? window.recheck(yield_round, attempts, pause_us, mixed_batch,
                                                                  checkpoint, st.model.position(), queued,

@@ -19,6 +19,7 @@ int64_t luna_last_us_v1(int32_t fresh, int32_t used, int64_t elapsed_us, int32_t
 uint8_t luna_timed_text_v1(int32_t initial, int32_t priority, int32_t left, int32_t waiting,
                            int32_t live, int32_t safe);
 int64_t luna_progress_us_v1(int32_t fresh, int32_t used, int64_t elapsed_us, uint8_t mixed);
+int64_t luna_advance_us_v1(int32_t fresh, int32_t span, int32_t used, int64_t elapsed_us, uint8_t mode);
 int64_t luna_burst_us_v1(int32_t fresh, int32_t used, int64_t elapsed_us, uint8_t mixed, int32_t initial);
 uint8_t luna_park_v1(uint8_t guest, int32_t generated, int64_t elapsed_us);
 uint8_t luna_park_v2(uint8_t guest, int32_t generated, int64_t elapsed_us, int64_t loan_us);

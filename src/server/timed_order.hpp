@@ -32,17 +32,20 @@ public:
     // Called by the prefill owner with infer_mtx held, after pruning.
     // Zero retains the ordinary class-only offer. Restrict the candidate
     // set only if every waiter has a live interactive ticket.
-    uint64_t oldest_interactive(const std::atomic<int>& waiting, const std::atomic<int>& priority) {
+    // A nonzero cutoff is a metered advance. Even the last remaining
+    // waiter must be watched and must have existed before this round.
+    uint64_t oldest_interactive(const std::atomic<int>& waiting, const std::atomic<int>& priority,
+                                uint64_t cutoff = 0) {
         std::lock_guard<std::mutex> lock(gate);
         const int n = waiting.load(std::memory_order_acquire);
-        if (n < 2 || n > 8 || watchers.size() != static_cast<size_t>(n) ||
+        if (n < (cutoff ? 1 : 2) || n > 8 || watchers.size() != static_cast<size_t>(n) ||
             priority.load(std::memory_order_acquire)) return 0;
         uint64_t oldest = UINT64_MAX;
         for (const auto& entry : watchers) {
             if (!entry.second.interactive) return 0;
             if (entry.first < oldest) oldest = entry.first;
         }
-        return oldest;
+        return cutoff && oldest > cutoff ? 0 : oldest;
     }
 
     bool watching(uint64_t serial) {

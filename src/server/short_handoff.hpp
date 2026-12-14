@@ -195,6 +195,15 @@ inline bool ticket_matches(bool interactive, uint64_t serial, bool metered, uint
     return interactive == metered;
 }
 
+inline int64_t advance_us_cpp(int fresh, int span, int used, int64_t elapsed_us, uint8_t mode) {
+    if (mode < 1 || mode > 2 || used < 8 || used >= 10 || elapsed_us < 0 ||
+        fresh < 8192 || int64_t(span) - fresh < 512 || span < 66048) return 0;
+    const bool two = span >= 98816;
+    if (!two && mode == 1 && used == 9) return 0;
+    const int64_t left = (two ? 5500000 : 5000000) - elapsed_us;
+    return left >= 400000 ? std::min<int64_t>(left, 2000000) : 0;
+}
+
 // Positions are absolute. Never credit a cache hit or refill after replay.
 struct ProgressWindow {
     int base, end;
@@ -204,6 +213,16 @@ struct ProgressWindow {
     uint64_t through = 0;
     uint64_t interactive_through = 0;
     bool last_loan = false;
+    uint8_t advance_mode = 0;
+    int64_t advance(int pos, int used, int64_t elapsed_us, bool mixed) const {
+        if (!advance_mode || !mixed || initial || backlog || base < 0 || pos < base || pos > end)
+            return 0;
+#ifdef LUNAMICA_RUST
+        return luna_advance_us_v1(pos - base, end - base, used, elapsed_us, advance_mode);
+#else
+        return advance_us_cpp(pos - base, end - base, used, elapsed_us, advance_mode);
+#endif
+    }
     bool timed_text(int left, int waiting, int priority, int safe) const {
         if (!through) return false;
 #ifdef LUNAMICA_RUST
@@ -246,10 +265,18 @@ struct ProgressWindow {
         return backlog_us_cpp(pos - base, used, elapsed_us, backlog);
 #endif
     }
+    // A dead priority ticket can hide all interactive waiters until
+    // ordinary credit returns. Only sweep when that would block an advance.
+    bool sweep_due(int prev, int pos, int used, int64_t elapsed_us, bool mixed,
+                   int waiting, int priority) const {
+        return (priority > 0 || waiting > 8) && int64_t(pos) - prev >= 2048 &&
+               advance(pos, used, elapsed_us, mixed) && !ordinary(pos, used, elapsed_us, mixed);
+    }
     // A bonus check may expire while saving a snapshot. Never retry a
     // permit already opened (including timeout), or after losing state.
     bool retry(int checkpoint, int resume, bool saved_mixed, bool offered, int used) const {
-        return backlog > 8 && (used >= 8 || (interactive_through && used > 0)) &&
+        const bool missed_advance = advance_mode && !initial && !backlog && used >= 8 && used < 10;
+        return (missed_advance || (backlog > 8 && (used >= 8 || (interactive_through && used > 0)))) &&
                saved_mixed && !offered && checkpoint == resume;
     }
     bool recheck(int round, int used, int64_t elapsed_us, bool mixed,
@@ -259,6 +286,7 @@ struct ProgressWindow {
         return round > 0 && used >= round && prev > base && waiting > 0 &&
             int64_t(pos) - prev >= 2048 && int64_t(end) - pos >= 512 &&
             (ordinary(pos, used, elapsed_us, mixed) > 0 ||
+             (waiting <= 8 && priority == 0 && advance(pos, used, elapsed_us, mixed) > 0) ||
              (backlog > used && (spare_ready(backlog - used, waiting, priority) ||
               timed_text(backlog - used, waiting, priority, safe)) &&
               grant(pos, used, elapsed_us, mixed) > 0));

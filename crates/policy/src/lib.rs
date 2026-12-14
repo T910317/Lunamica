@@ -228,6 +228,36 @@ pub extern "C" fn luna_burst_us_v1(
     }
 }
 
+/// Price only a metered interactive advance. Span excludes cached tokens.
+/// Mode 1 brings forward up to two scheduled turns. Mode 2 also lets a
+/// one-credit span fit a tenth start, never a longer cumulative deadline.
+#[no_mangle]
+pub extern "C" fn luna_advance_us_v1(
+    fresh: i32,
+    span: i32,
+    used: i32,
+    elapsed_us: i64,
+    mode: u8,
+) -> i64 {
+    if !(1..=2).contains(&mode)
+        || !(8..10).contains(&used)
+        || elapsed_us < 0
+        || fresh < 8192
+        || i64::from(fresh) + 512 > i64::from(span)
+    {
+        return 0;
+    }
+    let levels = ((span - 512) / 32768 - 1).clamp(0, 2);
+    if levels == 0 || (mode == 1 && used >= 8 + levels) {
+        return 0;
+    }
+    let left = 4_500_000 + i64::from(levels) * 500_000 - elapsed_us;
+    if left < 400_000 {
+        return 0;
+    }
+    left.min(2_000_000)
+}
+
 /// Stop borrowing the model at the next committed token boundary. This
 /// does not change the generation limit or the client's finish reason.
 #[no_mangle]
@@ -365,6 +395,31 @@ pub extern "C" fn luna_bypass_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn advance_uses_only_the_uncached_tail_and_one_cumulative_clock() {
+        for (fresh, span, turns, us, level, want) in [
+            (8191, 68842, 8, 0, 1, 0),
+            (8192, 66047, 8, 0, 1, 0),
+            (8192, 66048, 8, 4600000, 1, 400000),
+            (8192, 68842, 8, 4600001, 1, 0),
+            (8192, 68842, 8, 0, 1, 2000000),
+            (8192, 68842, 9, 4333777, 1, 0),
+            (8192, 68842, 9, 4333777, 2, 666223),
+            (8192, 68842, 9, 4600001, 2, 0),
+            (8192, 98815, 9, 5100000, 2, 0),
+            (8192, 98816, 9, 5100000, 1, 400000),
+            (8192, 196287, 9, 5100001, 2, 0),
+            (8192, 196287, 10, 0, 2, 0),
+            (8192, 196287, 7, 0, 2, 0),
+            (65536, 66047, 8, 0, 2, 0),
+            (8192, 68842, 9, -1, 2, 0),
+            (8192, 68842, 8, 0, 0, 0),
+            (8192, 68842, 8, 0, 3, 0),
+        ] {
+            assert_eq!(luna_advance_us_v1(fresh, span, turns, us, level), want);
+        }
+    }
+
     #[test]
     fn second_mixed_round_can_finish_a_small_queue() {
         for (on, round, before, waiting, served, ms, want) in [

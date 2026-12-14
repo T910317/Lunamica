@@ -348,6 +348,58 @@ int main() {
     // An exhausted early allowance must not permanently disarm the callback.
     // A cached prefix, a nearly finished tail or a spurious wake cannot earn a turn.
     using mi::server_detail::ProgressWindow;
+    for (int fresh : {-1, 8191, 8192, 65536, 98304, INT32_MAX})
+    for (int span : {INT32_MIN, 0, 66047, 66048, 68842, 98815, 98816, 196287, INT32_MAX})
+    for (int used : {-1, 7, 8, 9, 10, 16})
+    for (int64_t spent : {INT64_C(-1), INT64_C(0), INT64_C(4333777), INT64_C(4600000),
+                          INT64_C(4600001), INT64_C(5100000), INT64_C(5100001), INT64_MAX})
+    for (uint8_t mode : {0, 1, 2, 3}) {
+        const auto actual = luna_advance_us_v1(fresh, span, used, spent, mode);
+        check(actual == mi::server_detail::advance_us_cpp(fresh, span, used, spent, mode));
+        if (actual) check(actual >= 400000 && actual <= 2000000);
+    }
+    {
+        ProgressWindow p{253, 196287};
+        check(!p.advance(8445, 8, 0, true));
+        p.advance_mode = 1;
+        check(!p.recheck(3, 8, 0, true, 6397, 8444, 1));
+        check(p.recheck(3, 8, 0, true, 6397, 8445, 1));
+        check(!p.recheck(3, 8, 0, true, 6397, 8445, 1, 1));
+        check(!p.recheck(3, 8, 0, true, 6397, 8445, 9));
+        check(p.sweep_due(6397, 8445, 8, 3830018, true, 3, 1));
+        check(p.sweep_due(6397, 8445, 8, 3830018, true, 9, 0));
+        check(!p.sweep_due(6397, 8445, 8, 3830018, true, 8, 0));
+        check(!p.sweep_due(6398, 8445, 8, 3830018, true, 3, 1));
+        check(!p.sweep_due(6397, 8445, 8, 5100001, true, 3, 1));
+        check(!p.sweep_due(6397, 8445, 7, 0, true, 3, 1));
+        check(!p.sweep_due(6397, 8445, 8, 3830018, false, 3, 1));
+        check(!p.sweep_due(6397, 65789, 8, 0, true, 3, 1));
+        check(!p.advance(8445, 8, 0, false));
+        check(p.advance(8445, 9, 5100000, true) == 400000);
+        check(!p.advance(8445, 9, 5100001, true));
+        check(!p.advance(8445, 10, 0, true));
+        check(!p.recheck(4, 10, 0, true, 8445, 253 + 98304, 1));
+        check(p.recheck(4, 10, 0, true, 8445, 253 + 131072, 1));
+        check(!p.advance(196287-511, 8, 0, true));
+        check(p.advance(196287-512, 8, 0, true) == 2000000);
+        check(!p.advance(INT32_MIN, 8, 0, true));
+        p.base = 131072;
+        check(!p.advance(p.base + 8192, 8, 0, true));
+        p.base = 253;
+        p.backlog = 10;
+        check(!p.advance(8445, 8, 0, true));
+        p.backlog = 0; p.initial = 12;
+        check(!p.advance(8445, 8, 0, true));
+        p.initial = 0; p.end = 68842;
+        check(!p.advance(8445, 9, 4333777, true));
+        p.advance_mode = 2;
+        check(p.advance(8445, 9, 4333777, true) == 666223);
+        check(!p.advance(8445, 10, 0, true));
+        check(!p.ordinary(65536+253, 10, 0, true));
+        check(p.retry(8445, 8445, true, false, 8));
+        check(!p.retry(8445, 8444, true, false, 8));
+        check(!p.retry(8445, 8445, true, true, 8));
+    }
     const ProgressWindow w{81920, 278310};
     const ProgressWindow deep{81920, 278310, 0, 16};
     {
@@ -595,10 +647,16 @@ int main() {
         auto first = [&] { return q.oldest_interactive(total, priority); };
         const auto a = add(5);
         check(first() == 0);
+        check(q.oldest_interactive(total, priority, a) == a);
+        const auto frozen = q.sample([](uint64_t last) { return last; });
+        check(frozen == a);
+        ++priority; check(!q.oldest_interactive(total, priority, a)); --priority;
         const auto b = add(6), c = add(7);
         check(first() == a);
         check(q.forget(a)); --total;
         const auto continuation = add(8);
+        check(!q.oldest_interactive(total, priority, frozen));
+        check(q.oldest_interactive(total, priority, b) == b);
         check(first() == b);
         check(!mi::server_detail::ticket_matches(true, continuation, true, 0, first()));
         check(q.sweep([](int fd, bool) { return fd == 6; }, [&](bool extra) {
