@@ -1452,6 +1452,12 @@ bool GenerationRequest::run_locked() {
     const bool night_replay = night_text && night_enabled("MM_NIGHT_REPLAY");
     const bool night_late = night_text && night_enabled("MM_NIGHT_LATE");
     const bool night_yield = night_text && tools_json.empty() && night_enabled("MM_NIGHT_YIELD");
+    // Leave text priority, late history, and the existing mandatory-tool path intact.
+    const bool tool_sched = night_text && allow_tool_parsing && !q4_tools.selected.empty() &&
+        night_enabled("LUNAMICA_TOOL_YIELD") && night_enabled("MM_NIGHT_YIELD") &&
+        api_mode == ApiMode::OPENAI_CHAT && st.model.info().arch == "qwen4" &&
+        !st.model.has_mtp() && !st.disk_cache.enabled();
+    const auto tool_role = tool_turn(tool_sched, thinking_enabled, pre_prompt_ids.size(), max_tokens);
 #ifdef LUNAMICA_RUST
     const bool priority = luna_short_v1(night_yield, pre_prompt_ids.size(), max_tokens);
 #else
@@ -1461,8 +1467,9 @@ bool GenerationRequest::run_locked() {
         night_enabled("MM_NIGHT_YIELD") && night_enabled("LUNAMICA_REPEAT_YIELD") &&
         night_enabled("LUNAMICA_LATE_SHORT8") && api_mode == ApiMode::OPENAI_CHAT &&
         !thinking_enabled && st.model.info().arch == "qwen4" && !st.model.has_mtp() &&
-        !st.disk_cache.enabled() && (tools_json.empty() || q4_tools.required) &&
-        interactive_candidate(tools_json.empty() ? 1 : 2, pre_prompt_ids.size(), max_tokens);
+        !st.disk_cache.enabled() && (tool_role == 2 ||
+            ((tools_json.empty() || q4_tools.required) &&
+             interactive_candidate(tools_json.empty() ? 1 : 2, pre_prompt_ids.size(), max_tokens)));
     NightShortWait short_ticket(st, priority, resumable);
     PrefixWaiter waiter(st, pre_prompt_ids, night_shared || night_late);
     // infer_mtx serializes all model, vision and state access across connections.
@@ -1801,7 +1808,8 @@ bool GenerationRequest::run_locked() {
                             // prefills one.
                             StepStats tail_stats{};
                             int branch = 0;
-                            const bool can_yield = night_yield && !turn.guest && tail_len >= 4096 &&
+                            const bool can_yield = (night_yield || tool_role == 1) &&
+                                !turn.guest && tail_len >= 4096 &&
                                 st.model.info().arch == "qwen4" && !st.disk_cache.enabled();
                             const bool both = use_late && can_yield && night_enabled("MM_NIGHT_BOTH");
                             const bool fast = both && night_enabled("MM_NIGHT_FAST");

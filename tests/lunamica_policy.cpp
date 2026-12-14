@@ -98,6 +98,18 @@ int main() {
     check(w.recheck(11, 11, 6100000, true, 273920, 277798, 1));
     check(!w.recheck(12, 12, 0, true, 273920, 277798, 1));
     check(!w.recheck(8, 8, 0, true, 81920, INT32_MIN, 1));
+    for (int enabled : {0, 1, 2, 255})
+    for (int thinking : {0, 1, 2, 255})
+    for (uint64_t n : {0ull, 1ull, 512ull, 513ull, 4095ull, 4096ull, 196288ull})
+    for (int k : {INT32_MIN, 0, 1, 64, 384, 385, INT32_MAX}) {
+        int want = 0;
+        if (enabled == 1 && thinking <= 1 && k > 0) {
+            if (n >= 4096) want = 1;
+            if (!thinking && n >= 1 && n <= 512 && k <= 384) want = 2;
+        }
+        check(luna_tool_turn_v1(enabled, thinking, n, k) == want);
+        check(mi::server_detail::tool_turn_cpp(enabled, thinking, n, k) == want);
+    }
     for (int mode : {0, 1, 2, 3, 255})
     for (uint64_t n : {0ull, 1ull, 42ull, 512ull, 513ull, ~0ull})
     for (int k : {INT32_MIN, -1, 0, 1, 64, 65, 288, 384, 385, 1500, 1501, INT32_MAX}) {

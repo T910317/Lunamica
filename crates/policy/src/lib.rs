@@ -20,6 +20,22 @@ pub extern "C" fn luna_interactive_v1(mode: u8, prompt: u64, limit: i64) -> u8 {
     )
 }
 
+/// Tool scheduling: 0 normal, 1 potential prefill host, 2 resumable guest.
+/// The host must also have a long uncached tail at the actual prefill site.
+#[no_mangle]
+pub extern "C" fn luna_tool_turn_v1(eligible: u8, thinking: u8, prompt: u64, limit: i64) -> u8 {
+    if eligible != 1 || thinking > 1 || limit <= 0 {
+        return 0;
+    }
+    if prompt >= 4096 {
+        return 1;
+    }
+    if thinking == 0 && luna_interactive_v1(2, prompt, limit) == 1 {
+        return 2;
+    }
+    0
+}
+
 /// Only a mixed batch gets the longer allowance. Stop admitting with
 /// less than 400 ms left, and never grant more than one 2 s slice.
 #[no_mangle]
@@ -166,6 +182,27 @@ pub extern "C" fn luna_bypass_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tool_turn_boundaries() {
+        // Off, long prefill host, or bounded interactive guest.
+        for (eligible, thinking, prompt, limit, want) in [
+            (0, 0, 512, 256, 0),
+            (2, 0, 4096, 256, 0),
+            (1, 2, 4096, 256, 0),
+            (1, 0, 0, 256, 0),
+            (1, 0, 512, 384, 2),
+            (1, 0, 513, 384, 0),
+            (1, 0, 512, 385, 0),
+            (1, 1, 512, 100, 0),
+            (1, 0, 4095, 256, 0),
+            (1, 0, 4096, 256, 1),
+            (1, 1, 4096, 512, 1),
+            (1, 0, 4096, 0, 0),
+            (1, 0, 196288, 256, 1),
+        ] {
+            assert_eq!(luna_tool_turn_v1(eligible, thinking, prompt, limit), want);
+        }
+    }
     #[test]
     fn interactive_boundaries() {
         for (mode, prompt, limit, want) in [

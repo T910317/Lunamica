@@ -22,6 +22,20 @@ inline bool interactive_candidate(uint8_t mode, uint64_t prompt, int64_t limit) 
 #endif
 }
 
+inline uint8_t tool_turn_cpp(uint8_t eligible, uint8_t thinking, uint64_t prompt, int64_t limit) {
+    if (eligible != 1 || thinking > 1 || limit <= 0) return 0;
+    if (prompt >= 4096) return 1;
+    return !thinking && interactive_cpp(2, prompt, limit) ? 2 : 0;
+}
+
+inline uint8_t tool_turn(uint8_t eligible, uint8_t thinking, uint64_t prompt, int64_t limit) {
+#ifdef LUNAMICA_RUST
+    return luna_tool_turn_v1(eligible, thinking, prompt, limit);
+#else
+    return tool_turn_cpp(eligible, thinking, prompt, limit);
+#endif
+}
+
 inline int64_t loan_us_cpp(int used, int64_t elapsed_us) {
     if (used < 0 || used >= 8 || elapsed_us < 0 || elapsed_us > 4100000) return 0;
     return std::min<int64_t>(2000000, 4500000 - elapsed_us);
