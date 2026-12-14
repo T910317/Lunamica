@@ -2066,6 +2066,8 @@ bool GenerationRequest::run_locked() {
                                     st.model.set_prefill_cancel_check({});
                                     st.model.set_max_spec_tokens(0);
                                     model_dirty = false;
+                                    ScopedPrefillHeartbeat heartbeat(sse_writer,
+                                        stream && headers_sent && night_enabled("LUNAMICA_YIELD_PING"));
                                     // Count actual invitations, including any timed-out one.
                                     // Time spent on long-request prefill is never charged.
                                     int drain_left = 0;

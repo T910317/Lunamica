@@ -1349,6 +1349,56 @@ void test_qwen4_chat_tools() {
           "none_does_not_inject_instructions_or_leave_previous_selection");
 }
 
+void test_yielded_prefill_stream() {
+    using namespace mi::server_detail;
+    int fd[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fd)) {
+        check(false, "yield_stream_socketpair");
+        return;
+    }
+    int cap = 4096;
+    check(::setsockopt(fd[0], SOL_SOCKET, SO_SNDBUF, &cap, sizeof(cap)) == 0, "yield_stream_buffer");
+    check(::shutdown(fd[1], SHUT_WR) == 0, "yield_stream_peer_still_reads");
+    AsyncSseWriter writer;
+    writer.start(fd[0]);
+    pollfd end{fd[1], POLLIN, 0};
+    {
+        ScopedPrefillHeartbeat inactive(writer, false);
+        check(::poll(&end, 1, 280) == 0, "yield_stream_off_quiet");
+    }
+    const std::string ping = ": keep-alive\n\n";
+    {
+        ScopedPrefillHeartbeat active(writer, true);
+        for (int i = 0; i < 2; ++i) {
+            char msg[32] = {};
+            const bool ready = ::poll(&end, 1, 850) == 1;
+            check(ready && ::recv(fd[1], msg, ping.size(), MSG_WAITALL) == ssize_t(ping.size()) &&
+                  std::string(msg, ping.size()) == ping, "yield_stream_owner_heartbeat");
+        }
+        check(writer.ok(), "yield_stream_fin_not_cancel");
+    }
+    const std::string payload = "data: " + std::string(256 * 1024, 's') + "\n\n";
+    check(writer.enqueue(payload), "yield_stream_payload_queued");
+    {
+        ScopedPrefillHeartbeat blocked(writer, true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(260));
+        check(writer.ok(), "yield_stream_backpressure_survives");
+    }
+    const std::string done = "data: [DONE]\n\n";
+    check(writer.enqueue(done), "yield_stream_completion_queued");
+    std::string wire;
+    std::thread reader([&] {
+        char chunk[8192];
+        for (ssize_t n; (n = ::read(fd[1], chunk, sizeof(chunk))) > 0;) wire.append(chunk, size_t(n));
+    });
+    writer.finish();
+    ::close(fd[0]);
+    reader.join();
+    ::close(fd[1]);
+    while (wire.starts_with(ping)) wire.erase(0, ping.size());
+    check(writer.ok() && wire == payload + done, "yield_stream_resume_exactly_once");
+}
+
 void test_paused_decode_stream() {
     int fd[2];
     if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fd)) {
@@ -1676,6 +1726,7 @@ int main() {
     test_wave5a_state_radix_and_io();
     test_wave8a_pure_cpp_text_and_fsm();
     test_paused_decode_stream();
+    test_yielded_prefill_stream();
     test_wave8b_pure_cpp_http_keepalive_and_tool_choice();
     test_lfm3_chat_template_and_fsm();
     std::printf("test_v2_invariants: %d passed, %d failed\n", g_pass, g_fail);

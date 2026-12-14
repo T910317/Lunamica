@@ -156,7 +156,7 @@ struct AsyncSseWriter {
     std::deque<std::string> queue;
     size_t queued_bytes = 0;
     bool closing = false;
-    bool parked = false;
+    std::chrono::milliseconds idle_ping{0};
     std::atomic<bool> broken{false};
     std::thread worker;
 
@@ -171,9 +171,10 @@ struct AsyncSseWriter {
                     const auto ready = [&]() {
                         return !queue.empty() || closing || broken.load(std::memory_order_relaxed);
                     };
-                    cv.wait(lk, [&] { return parked || ready(); });
-                    if (parked && !ready() && !cv.wait_for(lk, std::chrono::seconds(1),
-                                                         [&] { return !parked || ready(); })) {
+                    cv.wait(lk, [&] { return idle_ping.count() || ready(); });
+                    const auto interval = idle_ping;
+                    if (interval.count() && !ready() && !cv.wait_for(lk, interval,
+                                                         [&] { return idle_ping != interval || ready(); })) {
                         // Heartbeats contain no parser output. Only the writer touches the socket.
                         lk.unlock();
                         constexpr std::string_view ping = ": keep-alive\n\n";
@@ -204,12 +205,17 @@ struct AsyncSseWriter {
         });
     }
 
-    void set_parked(bool value) {
+    std::chrono::milliseconds set_idle_ping(std::chrono::milliseconds interval) {
         {
             std::lock_guard<std::mutex> lk(mtx);
-            parked = value;
+            std::swap(interval, idle_ping);
         }
         cv.notify_one();
+        return interval;
+    }
+
+    void set_parked(bool value) {
+        set_idle_ping(std::chrono::milliseconds(value ? 1000 : 0));
     }
 
     bool enqueue(std::string data) {
@@ -243,6 +249,22 @@ struct AsyncSseWriter {
     }
 
     ~AsyncSseWriter() { finish(); }
+};
+
+// A yielded prefill cannot run its usual 200 ms callback. Keep probing on
+// the existing writer only. A read-side FIN still permits a full reply.
+class ScopedPrefillHeartbeat {
+    AsyncSseWriter* writer;
+    std::chrono::milliseconds previous{0};
+public:
+    ScopedPrefillHeartbeat(AsyncSseWriter& out, bool active) : writer(active ? &out : nullptr) {
+        if (writer) previous = writer->set_idle_ping(std::chrono::milliseconds(200));
+    }
+    ~ScopedPrefillHeartbeat() {
+        if (writer) writer->set_idle_ping(previous);
+    }
+    ScopedPrefillHeartbeat(const ScopedPrefillHeartbeat&) = delete;
+    ScopedPrefillHeartbeat& operator=(const ScopedPrefillHeartbeat&) = delete;
 };
 
 inline void drain_and_halfclose_on_error(int fd) {
