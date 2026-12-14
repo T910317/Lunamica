@@ -133,3 +133,26 @@ the original tool argument string. Each body hash uses SHA-256 over
 requests, arrivals outside 150 ms of schedule and late starts after the
 host completes. It withholds effective input rate for cache hits or failed
 answers. That rate includes the pauses spent serving guests.
+
+### HT07 progress and parked requests
+
+Use `python3 -B benchmarks/lunamica/prefill_limit.py docs/research/ht07/limit.json`
+to replay both HT07 traces offline. Keep the HT06 Q8 optimization on for
+both runs. Set `LUNAMICA_PROGRESS_YIELD` to 0 then 1. Use the same nine
+arrival offsets as HT06. This switch requires repeated late short handoffs.
+Previously cached positions and earlier explicit cuts do not earn more
+invitations. Measure host time as well as how many guests finish early.
+
+For the separate snapshot experiment, keep progress enabled and vary
+`LUNAMICA_HOLD_PARKED` between 0 and 1. Use the isolated model alias with
+the same options, a fresh process per arm, and empty disk caches. Before
+the interactive smoke test, fill the RAM ring. Submit five consecutive
+prompts of 4681 tokens. For each, submit one 40-token short request about
+420 ms after the host starts and verify that the server logs one successful
+handoff. Use unrelated prefixes. The five prompts each leave a high-priority
+checkpoint in the six-slot ring. Then run the original smoke workload, keep
+the digit-only check intact and immediately repeat its long input to check
+reuse. A failed digit-only answer is still a failure even if RAM restoration
+succeeds. Keep partial and missing restorations and record the longest gap
+between content deltas, excluding SSE comments. The hold never blocks
+memory-pressure shedding or a higher-priority checkpoint.
