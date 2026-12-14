@@ -1964,10 +1964,13 @@ bool GenerationRequest::run_locked() {
                             const bool late8 = first_yield && night_enabled("LUNAMICA_REPEAT_YIELD") &&
                                 night_enabled("LUNAMICA_LATE_SHORT8");
                             const bool renew = late8 && night_enabled("LUNAMICA_PROGRESS_YIELD");
-                            // Sample once before the first handoff. Subsequent arrivals
-                            // cannot grow the ceiling, even if they keep the queue full.
-                            const int initial = renew && night_enabled("LUNAMICA_BURST")
+                            // A mixed queue keeps the existing allowance. Freeze the
+                            // priority count here and recheck the mixture at each loan.
+                            const int waiting_now = renew && night_enabled("LUNAMICA_BURST")
                                 ? st.night_short_waiting.load(std::memory_order_acquire) : 0;
+                            const int initial = waiting_now > 8 &&
+                                st.night_priority_waiting.load(std::memory_order_acquire) == waiting_now
+                                ? waiting_now : 0;
                             const bool progress = renew && (tail_len > 65536 + 512 || initial > 8);
                             const ProgressWindow window{cur_pos, scheduled_end, initial};
                             if (initial > 8 && night_enabled("MM_NIGHT_TRACE"))

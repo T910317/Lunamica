@@ -66,8 +66,9 @@ pub extern "C" fn luna_progress_us_v1(fresh: i32, used: i32, elapsed_us: i64, mi
     luna_burst_us_v1(fresh, used, elapsed_us, mixed, 0)
 }
 
-/// The first queue sample cannot grow. Credit earned by a large backlog
-/// and credit earned by a very long prompt share the same upper bound.
+/// Only short text can use the frozen queue sample. Once an interactive
+/// request appears, fall back to the original mixed budget. Never add the
+/// long-context and burst allowances together.
 #[no_mangle]
 pub extern "C" fn luna_burst_us_v1(
     fresh: i32,
@@ -79,12 +80,16 @@ pub extern "C" fn luna_burst_us_v1(
     if fresh < 0 || elapsed_us < 0 || mixed > 1 || initial < 0 {
         return 0;
     }
-    let burst = (initial - 8).clamp(0, 4).min(fresh / 2048);
-    let extra = (fresh / 32_768 - 1).clamp(burst, 4);
-    if !(0..8 + extra).contains(&used) {
+    let burst = if mixed == 0 {
+        (initial - 8).clamp(0, 8).min(2 * (fresh / 2048))
+    } else {
+        0
+    };
+    let extra = (fresh / 32_768 - 1).clamp(0, 4);
+    if !(0..8 + extra.max(burst)).contains(&used) {
         return 0;
     }
-    let spent = elapsed_us - i64::from(extra) * 500_000;
+    let spent = elapsed_us - i64::from((2 * extra).max(burst)) * 250_000;
     if mixed == 1 {
         luna_loan_us_v1(0, spent.max(0))
     } else {
@@ -214,13 +219,23 @@ mod tests {
         for (rows, used, elapsed, mixed, initial, expected) in [
             (2047, 8, 0, 1, 16, 0),
             (2048, 8, 0, 1, 8, 0),
-            (2048, 8, 4_600_000, 1, 9, 400_000),
+            (2048, 8, 4_600_000, 1, 9, 0),
+            (2048, 8, 2_749_999, 0, 9, 2_000_000),
+            (2048, 8, 2_750_000, 0, 9, 0),
+            (2048, 9, 2_999_999, 0, 16, 2_000_000),
+            (2048, 10, 0, 0, 16, 0),
             (2048, 8, 4_600_001, 1, 9, 0),
             (4096, 9, 0, 1, 9, 0),
-            (4096, 9, 5_100_000, 1, 10, 400_000),
+            (4096, 9, 5_100_000, 1, 10, 0),
+            (4096, 8, 0, 1, 16, 0),
             (6144, 10, 3_999_999, 0, 15, 2_000_000),
             (6144, 10, 4_000_000, 0, 15, 0),
-            (8192, 11, 6_100_000, 1, 16, 400_000),
+            (8192, 11, 6_100_000, 1, 16, 0),
+            (8192, 15, 4_499_999, 0, 16, 2_000_000),
+            (8192, 15, 4_500_000, 0, 16, 0),
+            (8192, 16, 0, 0, i32::MAX, 0),
+            (196288, 15, 4_499_999, 0, i32::MAX, 2_000_000),
+            (196288, 11, 6_100_000, 1, 16, 400_000),
             (8192, 12, 0, 1, 16, 0),
             (98304, 10, 0, 1, 8, 0),
             (98304, 9, 5_100_000, 1, 8, 400_000),
