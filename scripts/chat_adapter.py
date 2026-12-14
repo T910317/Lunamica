@@ -99,11 +99,19 @@ class Adapter:
                       if words is not None}
         self.taiwan_chars = taiwan_chars is True
 
-    def prepare(self, books, payload, *, pure_prose=False):
+    def prepare(self, books, payload, *, pure_prose=False, layout=None):
         """The host may attest pure prose per turn, never for code or verbatim text.
 
         Do not infer this from room membership or a flag in the user payload.
+        layout is also host-only. 'result' requests the current values or a
+        literal copy. 'status' requests one line of prose and a component.
+        'user_record' is for values supplied entirely by the user. It omits
+        the assistant's replies only from this request, never from storage.
+        These are hints, not validation. The relay returns the original text.
         """
+        result = layout in ('result', 'user_record')
+        if layout not in (None, 'status') and (not result or pure_prose):
+            raise ValueError('unsupported layout')
         request = self._prepare(books, payload)
         if request.get('model') != self.model:
             raise ValueError('unexpected model')
@@ -130,6 +138,31 @@ class Adapter:
                                           *tail(source, stride=self.stride)])
         if history[-1]['content'] != self.action:
             terms = self.prose.get(payload['contentId'])
+            messages = request['messages']
+            if (layout and terms is not None and 'lunamica_prose' not in request
+                    and _plain_prose_turn(payload, messages)):
+                if result:
+                    if len(history) != len(payload['history']) or messages[1:] != source:
+                        raise ValueError('result requires the complete supplied history')
+                    if any(m['role'] == 'system' for m in history):
+                        raise ValueError('ambiguous record source')
+                    if layout == 'user_record':
+                        messages[1:] = [m for m in messages[1:] if m['role'] == 'user']
+                    # Preserve the last literal at the end of a single-turn
+                    # request. For revisions, put the rule after the dialogue.
+                    position = 1 if len(messages) == 2 else len(messages)
+                    messages.insert(position, dict(role='system', content=(
+                        '本輪只輸出使用者指定的結果。不要演出、稱呼、敘述、狀態框、解釋或排版裝飾。'
+                        '按使用者最後一次更正逐欄更新，未更正的欄位照舊。依指定順序及分隔符號直接輸出。'
+                        '逐字保留使用者原寫法，包括日期、時間、字形、代碼、空格與指定的空白行，不自行換算。'
+                        '要求相鄰的兩行之間只換行一次。')))
+                    return Prepared(json.dumps(request), plain_chat=True)
+                if messages[-1] != history[-1]:
+                    raise ValueError('status requires the complete last turn')
+                messages.append(dict(role='system', content=(
+                    '本輪只輸出純文字兩行，中間只有一個換行字元，兩行緊鄰。'
+                    '第一行是完整正文，第二行用本輪指定的狀態元件。排版示意，請替換兩行：'
+                    '\n正文\n<狀態元件 />')))
             if terms is not None and 'lunamica_prose' not in request:
                 key = 'schema_keep' if len(terms) > 64 else 'keep'
                 policy = {'latin_penalty': 6, key: list(terms)}

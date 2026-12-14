@@ -39,6 +39,122 @@ class TestAdapter(unittest.TestCase):
             dict(role='user',content=last*32000),dict(role='assistant',content='準備'),
             dict(role='user',content=ask)]))
 
+    def test_status_hint_is_per_turn_and_keeps_original_text(self):
+        turn = dict(role='user', content='接下來呢？')
+        payload = dict(contentId='a', history=[turn], layout='status')
+        before = self.a.prepare(self.rooms, payload).view()
+        self.assertEqual(before['messages'][0]['content'], 'rule\nDisplay(time)')
+        marked = self.a.prepare(self.rooms, payload, layout='status')
+        self.assertEqual(marked.view()['messages'][:-1], before['messages'])
+        self.assertEqual(marked.view()['messages'][-1]['role'], 'system')
+        self.assertIn('兩行', marked.view()['messages'][-1]['content'])
+        self.assertEqual(marked.view()['lunamica_prose'], before['lunamica_prose'])
+        raw = '我準備好了。\n\n<Display time="11:20" />'
+        self.assertEqual(self.a.post(raw, '/infer', marked)['reply'], raw)
+        self.assertEqual(self.a.prepare(self.rooms, payload).view(), before)
+        self.assertEqual(self.rooms['a'], ('rule', 'Display(time)'))
+
+    def test_result_turn_does_not_bias_or_rewrite_identifiers(self):
+        text = '  x = "合适A01"  '
+        history = [dict(role='user', content='原版 B09'),
+                   dict(role='assistant', content='收到 B09'),
+                   dict(role='user', content='更正為\n' + text)]
+        data = dict(contentId='a', history=history)
+        adapter = Adapter(prepare, self.a._post, None, model='lab', action='menu',
+                          prose={'a': ('Display',)}, taiwan_chars=True)
+        plain = adapter.prepare(self.rooms, data)
+        body = adapter.prepare(self.rooms, data, layout='result')
+        self.assertNotIn('lunamica_prose', body.view())
+        messages = body.view()['messages']
+        self.assertEqual(messages[:-1], plain.view()['messages'])
+        self.assertEqual(messages[-1]['role'], 'system')
+        self.assertNotIn('A01', messages[-1]['content'])
+        self.assertEqual(adapter.post(text, '/infer', body)['reply'], text)
+        self.assertIn('lunamica_prose', plain.view())
+        self.assertEqual(adapter.prepare(self.rooms, data), plain)
+        with self.assertRaises(ValueError):
+            adapter.prepare(self.rooms, data, layout='result', pure_prose=True)
+
+    def test_result_never_silently_reads_partial_history(self):
+        newest = dict(role='user', content='列出目前欄位')
+        for history in ([dict(role='user',content='舊記錄')]*40 + [newest],
+                        [dict(role='user',content='甲'*33024), newest],
+                        [dict(role='user',content='甲'*32001)]):
+            with self.assertRaises(ValueError):
+                data = dict(contentId='a', history=history)
+                self.a.prepare(self.rooms, data, layout='result')
+        self.assertEqual(self.calls, [])
+        kept = [dict(role='user', content='甲'*32000), newest]
+        data = dict(contentId='a', history=kept)
+        body = self.a.prepare(self.rooms, data, layout='result')
+        self.assertEqual(body.view()['messages'][1:-1], kept)
+
+    def test_layout_leaves_other_routes_unchanged(self):
+        turn = dict(role='user', content='接續')
+        data = dict(contentId='a', history=[turn])
+        old = dict(role='assistant', content='工具', tool_calls=None)
+        for layout in ('status', 'result', 'user_record'):
+            for packet in (dict(data, contentId='b'), dict(data, tools=[]),
+                           dict(data, history=[dict(turn, content='menu')]),
+                           dict(data, history=[old] + [turn] * 40)):
+                self.assertEqual(self.a.prepare(self.rooms, packet, layout=layout),
+                                 self.a.prepare(self.rooms, packet))
+            for extra in ({'stream': True}, {'tools': []}, {'response_format': {}},
+                          {'lunamica_digits': 4}, {'lunamica_prose': {'latin_penalty': 0}}):
+                raw = dict(prepare(self.rooms, data), **extra)
+                a = Adapter(lambda *args: raw, None, None, model='lab', action='menu',
+                            prose={'a': ()})
+                self.assertEqual(a.prepare(self.rooms, data, layout=layout).view(), raw)
+        with self.assertRaises(ValueError):
+            self.a.prepare(self.rooms, data, layout='unrecognised')
+        with self.assertRaises(ValueError):
+            too_long = dict(data, history=[dict(turn, content='甲' * 32001)])
+            self.a.prepare(self.rooms, too_long, layout='status')
+
+    def test_user_record_is_explicit_and_does_not_change_history(self):
+        h = [dict(role='user', content='保留甲'),
+             dict(role='assistant', content='擅自改成乙'),
+             dict(role='user', content='請列出')]
+        payload = dict(contentId='a', history=h, layout='user_record')
+        original = self.a.prepare(self.rooms, payload)
+        result = self.a.prepare(self.rooms, payload, layout='result')
+        record = self.a.prepare(self.rooms, payload, layout='user_record')
+        self.assertEqual(result.view()['messages'][1:-1], h)
+        self.assertEqual(record.view()['messages'][1:-1], [h[0], h[-1]])
+        self.assertEqual(self.a.prepare(self.rooms, payload), original)
+        self.assertNotIn('lunamica_prose', record.view())
+        self.assertEqual(original.view()['messages'][1:], h)
+        with self.assertRaises(ValueError):
+            self.a.prepare(self.rooms, payload, layout='user_record', pure_prose=True)
+
+    def test_result_refuses_ambiguous_role_mapping(self):
+        def mapped(rooms, packet):
+            items = [dict(m, role='user') if m['role']=='system' else m
+                     for m in packet['history']]
+            return prepare(rooms, dict(packet, history=items))
+        a = Adapter(mapped, None, None, model='lab', action='menu', prose={'a': ()})
+        mixed = [dict(role='user', content='訂單 A'), dict(role='system', content='更正為 B'),
+                 dict(role='user', content='列出訂單')]
+        data = dict(contentId='a', history=mixed)
+        for mode in ('user_record', 'result'):
+            with self.assertRaisesRegex(ValueError, 'ambiguous record source'):
+                a.prepare(self.rooms, data, layout=mode)
+
+    def test_single_literal_ends_on_the_users_exact_text(self):
+        turn = dict(role='user', content='保留原標記\n[A]')
+        data = dict(contentId='a', history=[turn])
+        out = self.a.prepare(self.rooms, data, layout='result').view()
+        self.assertEqual([m['role'] for m in out['messages']], ['system','system','user'])
+        self.assertEqual(out['messages'][-1], turn)
+
+    def test_literal_retains_paragraph_breaks(self):
+        raw = 'QA7\n\n原文  A'
+        data = dict(contentId='a', history=[dict(role='user', content='逐字抄寫：\n' + raw)])
+        result = self.a.prepare(self.rooms, data, layout='result')
+        self.assertEqual(result.view()['messages'][-1]['content'], '逐字抄寫：\n' + raw)
+        self.assertIn('空白行', result.view()['messages'][1]['content'])
+        self.assertEqual(self.a.post(raw, '/infer', result)['reply'], raw)
+
     def test_prose(self):
         v=self.req(ask='讀取')
         self.assertEqual(v.view()['messages'][1]['content'],'甲'*32000)
