@@ -194,10 +194,32 @@ inline bool extra_short_cpp(int waiting, int served, int64_t ms) {
     return served >= 3 && served < 7 && served < waiting && ms >= 0 && ms < 1500;
 }
 
+inline bool drain_cpp(uint8_t eligible, int round, int prior, int waiting, int served, int64_t ms) {
+    return eligible == 1 && round == 2 && prior >= 3 && prior <= 4 &&
+        waiting <= 8 - prior && served >= 3 && served < waiting && ms >= 1500 && ms < 3000;
+}
+
+inline bool drain(uint8_t eligible, int round, int prior, int waiting, int served, int64_t ms) {
+#ifdef LUNAMICA_RUST
+    return luna_drain_v1(eligible, round, prior, waiting, served, ms);
+#else
+    return drain_cpp(eligible, round, prior, waiting, served, ms);
+#endif
+}
+
+inline bool drain_ready(int remaining, int waiting, int priority) {
+    return remaining >= 1 && remaining <= 2 && waiting == remaining && priority == 0;
+}
+
+struct NoTail {
+    bool operator()(int, int64_t) const { return false; }
+};
+
 // One original snapshot; never extend the count in response to new arrivals.
 // The clock limits new starts. It does not interrupt an already admitted guest.
-template <class Cancel, class Handoff, class Elapsed>
-int bounded_handoffs(int waiting, bool& aborted, Cancel cancelled, Handoff handoff, Elapsed elapsed) {
+template <class Cancel, class Handoff, class Elapsed, class Tail = NoTail>
+int bounded_handoffs(int waiting, bool& aborted, Cancel cancelled, Handoff handoff, Elapsed elapsed,
+                     Tail tail = {}) {
     int served = short3_handoffs(waiting, aborted, cancelled, handoff);
     if (served < 3 || aborted) return served;
 #ifdef LUNAMICA_RUST
@@ -205,7 +227,9 @@ int bounded_handoffs(int waiting, bool& aborted, Cancel cancelled, Handoff hando
 #else
     const auto extra = extra_short_cpp;
 #endif
-    while (extra(waiting, served, elapsed())) {
+    while (served < waiting && served < 7) {
+        const auto ms = elapsed();
+        if (!extra(waiting, served, ms) && !tail(served, ms)) break;
         if (cancelled()) {
             aborted = true;
             break;

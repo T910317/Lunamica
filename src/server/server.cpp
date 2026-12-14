@@ -120,7 +120,7 @@ struct NightTurn {
     }
 };
 
-bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t loan_us) {
+bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t loan_us, int drain_left) {
     if (st.night_invite || !st.night_short_waiting.load(std::memory_order_acquire)) return false;
     st.urgent_requests.fetch_add(1, std::memory_order_acq_rel); // suppress prewarm/idle work
     struct Close {
@@ -132,7 +132,18 @@ bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t lo
             st.night_cv.notify_all();
         }
     } close{st};
-    st.night_interactive = st.night_priority_waiting.load(std::memory_order_relaxed) == 0;
+    if (drain_left) {
+        // Tickets can register without infer_mtx. Never switch this permit
+        // to unrestricted text after validating the resumable queue.
+        const int ready = st.night_short_waiting.load(std::memory_order_acquire);
+        if (!drain_ready(drain_left, ready, st.night_priority_waiting.load(std::memory_order_acquire)))
+            return false;
+        st.night_interactive = true;
+        if (night_enabled("MM_NIGHT_TRACE")) std::fprintf(stderr,
+            "[mixed-drain] invite remaining=%d loan_us=%lld\n", drain_left, (long long)loan_us);
+    } else {
+        st.night_interactive = st.night_priority_waiting.load(std::memory_order_relaxed) == 0;
+    }
     st.night_loan_us = loan_us;
     st.night_invite = true;
     // A lost waiter cannot strand the owner. A running guest still holds
@@ -2057,6 +2068,7 @@ bool GenerationRequest::run_locked() {
                                     model_dirty = false;
                                     // Count actual invitations, including any timed-out one.
                                     // Time spent on long-request prefill is never charged.
+                                    int drain_left = 0;
                                     const auto handoff = [&] {
                                         int64_t loan_us = 2000000;
                                         if (late8) {
@@ -2069,18 +2081,33 @@ bool GenerationRequest::run_locked() {
                                             if (!loan_us) return false;
                                             ++attempts;
                                         }
-                                        return night_handoff(st, infer_lk, loan_us);
+                                        return night_handoff(st, infer_lk, loan_us, std::exchange(drain_left, 0));
                                     };
                                     if (night_enabled("LUNAMICA_SHORT3")) {
                                         const int waiting = st.night_short_waiting.load(std::memory_order_relaxed);
                                         const auto start = SteadyClock::now();
                                         const bool extend = night_enabled("LUNAMICA_EXTRA_SHORT");
+                                        const int prior = attempts;
+                                        const bool finish_mixed = late8 && !progress && yield_round == 2 &&
+                                            night_enabled("LUNAMICA_MIXED_DRAIN");
+                                        // Never increase the invitation count or the cumulative
+                                        // time budget. Reuse handoff() for every extra start.
+                                        const auto tail = [&](int served, int64_t ms) {
+                                            if (!finish_mixed || !mixed_batch ||
+                                                !drain(1, yield_round, prior, waiting, served, ms))
+                                                return false;
+                                            const int queued = st.night_short_waiting.load(std::memory_order_acquire);
+                                            const int priority = st.night_priority_waiting.load(std::memory_order_acquire);
+                                            if (!drain_ready(waiting - served, queued, priority)) return false;
+                                            drain_left = waiting - served;
+                                            return true;
+                                        };
                                         const int served = extend
                                             ? bounded_handoffs(waiting, prefill_aborted, check_prefill_cancel,
                                                 handoff, [&] {
                                                     return std::chrono::duration_cast<std::chrono::milliseconds>(
                                                         SteadyClock::now() - start).count();
-                                                })
+                                                }, tail)
                                             : short3_handoffs(waiting, prefill_aborted, check_prefill_cancel, handoff);
                                         handed = served > 0;
                                         if (trace) std::fprintf(stderr,

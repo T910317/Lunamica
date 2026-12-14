@@ -267,6 +267,49 @@ int main() {
         check(luna_extra_short_v1(n, served, ms) == want);
         check(mi::server_detail::extra_short_cpp(n, served, ms) == want);
     }
+    for (int enabled : {0, 1, 2})
+    for (int round : {1, 2, 3})
+    for (int prior : {INT32_MIN, 2, 3, 4, 5, INT32_MAX})
+    for (int n : {INT32_MIN, 3, 4, 5, 6, INT32_MAX})
+    for (int served : {-1, 2, 3, 4, 5, INT32_MAX})
+    for (int ms : {-1, 1499, 1500, 2999, 3000, INT32_MAX}) {
+        const bool want = enabled == 1 && round == 2 && ms >= 1500 && ms < 3000 &&
+            ((prior == 3 && n == 5 && (served == 3 || served == 4)) ||
+             ((prior == 3 || prior == 4) && n == 4 && served == 3));
+        check(luna_drain_v1(enabled, round, prior, n, served, ms) == want);
+        check(mi::server_detail::drain_cpp(enabled, round, prior, n, served, ms) == want);
+    }
+    // A new priority ticket may arrive during the cancel check. A drain
+    // permit can still go only to a resumable guest, never the newcomer.
+    for (int expected : {-1, 0, 1, 2, 3})
+    for (int current : {0, 1, 2, 3})
+    for (int priority : {0, 1, 2}) {
+        check(mi::server_detail::drain_ready(expected, current, priority) ==
+              ((expected == 1 || expected == 2) && current == expected && priority == 0));
+    }
+    // The last two turns still count failed invitations and honour both clocks.
+    for (int n : {4, 5, 6})
+    for (int fail : {2, 3, 4, 5})
+    for (int cancel : {2, 3, 4, 5})
+    for (int total : {4100000, 4100001}) {
+        int calls = 0, queue = n;
+        bool aborted = false;
+        int served = mi::server_detail::bounded_handoffs(queue, aborted,
+            [&] { return calls == cancel; },
+            [&] {
+                if (calls >= 3 && !mi::server_detail::mixed_loan_us(3 + calls, total)) return false;
+                queue = 16;
+                return calls++ != fail;
+            },
+            [] { return 2100; },
+            [&](int done, int64_t ms) { return mi::server_detail::drain(1, 2, 3, n, done, ms); });
+        int cap = n > 5 ? 3 : n;
+        int expected = std::min({cap, fail, cancel, total <= 4100000 ? 5 : 3});
+        check(served == expected);
+        check(aborted == (expected == cancel && cancel < cap));
+        check(calls == expected + (fail == expected && fail < cancel && fail < cap &&
+              (fail < 3 || total <= 4100000)));
+    }
     for (int n : {-1, 0, 2, 3, 4, 7, 9})
     for (int slow : {0, 180, 400, 512})
     for (int cancel : {0, 2, 3, 4, 7})

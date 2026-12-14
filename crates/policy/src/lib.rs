@@ -156,6 +156,27 @@ pub extern "C" fn luna_extra_short_v1(waiting: i32, served: i32, elapsed_ms: i64
     u8::from((3..7).contains(&served) && served < waiting && (0..1500).contains(&elapsed_ms))
 }
 
+/// After the normal 1500 ms gate closes, let a second mixed round use
+/// the rest of its original eight turns. The global clock still applies.
+#[no_mangle]
+pub extern "C" fn luna_drain_v1(
+    eligible: u8,
+    round: i32,
+    prior: i32,
+    waiting: i32,
+    served: i32,
+    elapsed_ms: i64,
+) -> u8 {
+    u8::from(
+        eligible == 1
+            && round == 2
+            && (3..=4).contains(&prior)
+            && (4..=8 - prior).contains(&waiting)
+            && (3..waiting).contains(&served)
+            && (1500..3000).contains(&elapsed_ms),
+    )
+}
+
 /// The caller checks whether yielding is possible and parses the configured row count.
 #[no_mangle]
 pub extern "C" fn luna_first_v1(
@@ -224,6 +245,25 @@ pub extern "C" fn luna_bypass_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn second_mixed_round_can_finish_a_small_queue() {
+        for (on, round, before, waiting, served, ms, want) in [
+            (1, 2, 4, 4, 3, 1500, 1),
+            (1, 2, 3, 5, 3, 2200, 1),
+            (1, 2, 3, 5, 4, 2999, 1),
+            (1, 2, 3, 4, 3, 3000, 0),
+            (1, 2, 3, 4, 3, 1499, 0),
+            (1, 2, 4, 5, 3, 1700, 0),
+            (1, 2, 3, 4, 4, 1700, 0),
+            (0, 2, 4, 4, 3, 1700, 0),
+            (1, 1, 4, 4, 3, 1700, 0),
+            (1, 3, 4, 4, 3, 1700, 0),
+            (1, 2, i32::MAX, 4, 3, 1700, 0),
+        ] {
+            assert_eq!(luna_drain_v1(on, round, before, waiting, served, ms), want);
+        }
+    }
+
     #[test]
     fn initial_burst_only_earns_time_for_committed_rows() {
         // The ninth waiter can unlock one ticket, no matter how many arrive later.
