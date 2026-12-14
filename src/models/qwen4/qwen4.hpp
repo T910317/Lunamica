@@ -293,6 +293,8 @@ public:
     int restore_best_ram_snapshot(const std::vector<int>& target_tokens, std::vector<int>& out_tokens,
                                   const std::vector<uint64_t>& target_image_hashes = {},
                                   std::vector<uint64_t>* out_image_hashes = nullptr) override;
+    bool save_yield_snapshot(const std::vector<int>& tokens, uint64_t& tag) override;
+    void finish_yield_snapshot(uint64_t tag) noexcept override;
     void clear_ram_snapshots() override;
     uint64_t hold_latest_snapshot() noexcept override;
     void release_snapshot_hold(uint64_t generation) noexcept override;
@@ -313,6 +315,8 @@ public:
     int loop_passes() const;
 
 private:
+    bool capture_ram_snapshot(const std::vector<int>& tokens, const std::vector<uint64_t>& image_hashes,
+                              int pin_priority, uint64_t* tag);
     // One speculative round; sampler null: greedy acceptance.
     void mtp_round(int anchor_token, Sampler* sampler, std::vector<int>& out_tokens, StepStats* stats);
     void dflash_round(int anchor_token, Sampler* sampler, std::vector<int>& out_tokens, StepStats* stats);

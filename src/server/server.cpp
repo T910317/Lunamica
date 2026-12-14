@@ -2128,13 +2128,24 @@ bool GenerationRequest::run_locked() {
                                 st.state_image_hashes.clear();
                                 st.cached_position.store(checkpoint, std::memory_order_relaxed);
                                 auto before = SteadyClock::now();
-                                const bool saved = st.model.save_ram_snapshot(st.state_tokens, st.state_image_hashes, 2);
+                                uint64_t yield_tag = 0;
+                                const bool temporary = backlog && night_enabled("LUNAMICA_TRANSIENT_YIELD") &&
+                                    st.model.info().arch == "qwen4" && st.state_image_hashes.empty();
+                                const bool saved = temporary
+                                    ? st.model.save_yield_snapshot(st.state_tokens, yield_tag)
+                                    : st.model.save_ram_snapshot(st.state_tokens, st.state_image_hashes, 2);
                                 const bool trace = night_enabled("MM_NIGHT_TRACE");
                                 int resume = checkpoint;
                                 bool handed = false;
                                 bool opened = false;
                                 const char* source = "retained";
                                 if (saved) {
+                                    // Always leave the checkpoint pinned until the lock has
+                                    // returned and the host has restored or cancelled.
+                                    ScopedYieldSnapshot retire(st.model, yield_tag);
+                                    if (trace && temporary)
+                                        std::fprintf(stderr, "[yield-snapshot] pos=%d id=%llu\n", checkpoint,
+                                                     static_cast<unsigned long long>(yield_tag));
                                     st.model.set_prefill_cancel_check({});
                                     st.model.set_max_spec_tokens(0);
                                     model_dirty = false;

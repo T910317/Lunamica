@@ -496,6 +496,23 @@ void Qwen4Model::release_snapshot_hold(uint64_t generation) noexcept {
 }
 
 bool Qwen4Model::save_ram_snapshot(const std::vector<int>& tokens, const std::vector<uint64_t>& image_hashes, int pin_priority) {
+    return capture_ram_snapshot(tokens, image_hashes, pin_priority, nullptr);
+}
+
+bool Qwen4Model::save_yield_snapshot(const std::vector<int>& tokens, uint64_t& tag) {
+    tag = 0;
+    return capture_ram_snapshot(tokens, {}, 2, &tag);
+}
+
+void Qwen4Model::finish_yield_snapshot(uint64_t tag) noexcept {
+    const bool retired = mi::retire_checkpoint(impl_->ram_snapshots, tag);
+    if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && std::strcmp(v, "1") == 0)
+        std::fprintf(stderr, "[yield-snapshot] id=%llu retired=%d\n",
+                     static_cast<unsigned long long>(tag), int(retired));
+}
+
+bool Qwen4Model::capture_ram_snapshot(const std::vector<int>& tokens, const std::vector<uint64_t>& image_hashes,
+                                      int pin_priority, uint64_t* tag) {
     Impl& I = *impl_;
     I.flush_pending_commit();
     I.flush_df_pending_commit();
@@ -527,7 +544,7 @@ bool Qwen4Model::save_ram_snapshot(const std::vector<int>& tokens, const std::ve
         if (!mi::state_bank::poll_capture_cb(s.save_cb, [&]() { invalidate_slot(s); })) continue;
         if (s.position == I.pos && s.rope_delta == I.rope_delta &&
             s.tokens == tokens && s.image_hashes == image_hashes) {
-            s.pin_priority = std::max(s.pin_priority, pin_priority);
+            mi::retain_snapshot(s, pin_priority);
             s.last_used_seq = ++I.ram_snap_seq;
             return true;
         }
@@ -544,6 +561,7 @@ bool Qwen4Model::save_ram_snapshot(const std::vector<int>& tokens, const std::ve
 
     Impl::RamSnapshot& slot = I.ram_snapshots[target_idx];
     slot.hold = {};
+    slot.transient = 0;
     if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && std::strcmp(v,"1") == 0) {
         std::fprintf(stderr, "[night] slots=%zu bytes=%zu target=%zu old=%d old_priority=%d new=%d priority=%d\n",
                      max_slots_by_budget, slot_bytes, target_idx, slot.valid ? slot.position : -1,
@@ -633,6 +651,7 @@ bool Qwen4Model::save_ram_snapshot(const std::vector<int>& tokens, const std::ve
     slot.pin_priority = pin_priority;
     slot.last_used_seq = ++I.ram_snap_seq;
     slot.valid = true;
+    if (tag) *tag = mi::tag_checkpoint(slot, I.yield_serial);
     return true;
 }
 

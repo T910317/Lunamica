@@ -24,6 +24,7 @@
 #include <fstream>
 #include <sstream>
 #include "state_bank.hpp"
+#include "snapshot_hold.hpp"
 #include "state_io.hpp"
 #include "tokenizer.hpp"
 #include "vm_stats.hpp"
@@ -463,6 +464,35 @@ void test_streaming_micache_hasher_and_governor() {
 }
 
 void test_state_bank_and_ane_policy() {
+    {
+        struct Entry {
+            bool valid = true;
+            int pin_priority = 2;
+            uint64_t last_used_seq = 0;
+            mi::SnapshotHold hold{};
+            uint64_t transient = 0;
+        };
+        std::vector<Entry> ring(6);
+        uint64_t serial = 0;
+        for (size_t i = 0; i < ring.size(); ++i) ring[i].last_used_seq = i + 1;
+        const auto victim = [&] {
+            return mi::state_bank::select_capture_slot(ring, 6, [](const auto& s) { return s.valid; });
+        };
+        const auto tag = mi::tag_checkpoint(ring[5], serial);
+        check(victim() == 0, "yield_live_keeps_priority");
+        ring[5].last_used_seq = 8; // restore is an LRU touch
+        check(mi::retire_checkpoint(ring, tag) && victim() == 5, "yield_retired_before_old_tool_root");
+        mi::retain_snapshot(ring[5], 1);
+        check(ring[5].pin_priority == 1 && victim() == 5, "yield_promote_ordinary");
+        mi::retain_snapshot(ring[5], 2);
+        check(ring[5].pin_priority == 2 && victim() == 0, "yield_promote_explicit");
+        const auto renewed = mi::tag_checkpoint(ring[5], serial);
+        mi::retain_snapshot(ring[5], 1);
+        check(!mi::retire_checkpoint(ring, renewed) && victim() == 0, "yield_other_save_revokes_tag");
+        const auto lost = mi::tag_checkpoint(ring[5], serial);
+        ring[5].valid = false;
+        check(!mi::retire_checkpoint(ring, lost) && victim() == 5, "yield_pressure_invalid_first");
+    }
     // 1. 32-slab 1M-token RadixKvPool schedule invariants
     mi::RadixKvPool pool;
     for (uint32_t s = 0; s < mi::RadixKvPool::MAX_SLABS; ++s) {

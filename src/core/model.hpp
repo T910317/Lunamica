@@ -185,6 +185,13 @@ public:
 
     // Optional: adds workspace or repository tokens to the suffix corpus used for speculative drafting
     virtual void add_suffix_corpus(const int* tokens, int n_tokens) { (void)tokens; (void)n_tokens; }
+
+    // Non-participating backends keep their usual priority and return no tag.
+    virtual bool save_yield_snapshot(const std::vector<int>& tokens, uint64_t& tag) {
+        tag = 0;
+        return save_ram_snapshot(tokens, {}, 2);
+    }
+    virtual void finish_yield_snapshot(uint64_t) noexcept {}
 };
 
 } // namespace mi

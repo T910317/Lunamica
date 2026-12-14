@@ -74,6 +74,67 @@ int main() {
         check(mi::server_detail::tool_prefix_cpp(eligible, start, cut, total) == valid);
     }
     {
+        struct Entry {
+            bool valid = true;
+            int pin_priority = 2;
+            mi::SnapshotHold hold{};
+            uint64_t transient = 0;
+        };
+        struct Host {
+            uint64_t observed = 0;
+            void finish_yield_snapshot(uint64_t n) noexcept { observed += n; }
+        } host;
+        {
+            mi::ScopedYieldSnapshot cleanup(host, 0);
+        }
+        check(host.observed == 0);
+        try {
+            mi::ScopedYieldSnapshot cleanup(host, 11);
+            throw 1;
+        } catch (int) {}
+        check(host.observed == 11);
+        {
+            mi::ScopedYieldSnapshot cleanup(host, 5);
+        }
+        check(host.observed == 16);
+        std::vector<Entry> ring(2);
+        uint64_t serial = 0;
+        const auto token = mi::tag_checkpoint(ring[0], serial);
+        check(token && !mi::retire_checkpoint(ring, 0));
+        check(!mi::retire_checkpoint(ring, token + 1));
+        check(mi::retire_checkpoint(ring, token));
+        check(ring[0].valid && ring[0].pin_priority == 0 && !ring[0].transient);
+        check(!mi::retire_checkpoint(ring, token));
+        check(ring[1].pin_priority == 2);
+        ring[0] = {};
+        const auto stale = mi::tag_checkpoint(ring[0], serial);
+        const auto live = mi::tag_checkpoint(ring[0], serial);
+        check(stale != live && !mi::retire_checkpoint(ring, stale));
+        check(ring[0].pin_priority == 2 && ring[0].transient == live);
+        ring[0].hold = {42, 1};
+        check(!mi::retire_checkpoint(ring, live));
+        check(ring[0].pin_priority == 2 && !ring[0].transient && ring[0].hold.generation == 42);
+        ring[0].hold = {};
+        check(!mi::retire_checkpoint(ring, live));
+        const auto duplicate = mi::tag_checkpoint(ring[0], serial);
+        mi::retain_snapshot(ring[0], 2);
+        check(!mi::retire_checkpoint(ring, duplicate) && ring[0].pin_priority == 2);
+        const auto evicted = mi::tag_checkpoint(ring[0], serial);
+        ring[0].valid = false;
+        check(!mi::retire_checkpoint(ring, evicted) && ring[0].pin_priority == 2);
+        ring.clear();
+        check(!mi::retire_checkpoint(ring, evicted));
+        ring.emplace_back();
+        const auto newer = mi::tag_checkpoint(ring[0], serial);
+        check(!mi::retire_checkpoint(ring, evicted));
+        ring[0].pin_priority = 3;
+        check(!mi::retire_checkpoint(ring, newer) && ring[0].pin_priority == 3);
+        ring[0].pin_priority = 2;
+        serial = UINT64_MAX;
+        check(!mi::tag_checkpoint(ring[0], serial) && !ring[0].transient);
+        check(serial == UINT64_MAX && ring[0].pin_priority == 2);
+    }
+    {
         struct Slot {
             bool valid;
             int pin_priority;

@@ -318,10 +318,12 @@ struct Qwen4Model::Impl {
         int pin_priority = 0;
         uint64_t last_used_seq = 0;
         mi::SnapshotHold hold{};
+        uint64_t transient = 0;
         bool valid = false;
     };
     std::vector<RamSnapshot> ram_snapshots;
     uint64_t ram_snap_seq = 0;
+    uint64_t yield_serial = 0; // never reset when the ring is cleared
     uint64_t mem_shedder_id = 0;
     std::atomic<uint8_t> pending_pressure_shed{0};
 

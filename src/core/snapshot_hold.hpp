@@ -12,6 +12,47 @@ struct SnapshotHold {
     uint32_t readers = 0;
 };
 
+// A host checkpoint is pinned only while the host lends out the model.
+// This tag is independent of LRU touches and parked-reader generations.
+// Nothing here owns a slot, a command buffer, or a KV page.
+template<class Slot>
+uint64_t tag_checkpoint(Slot& slot, uint64_t& serial) noexcept {
+    slot.transient = serial == UINT64_MAX ? 0 : ++serial;
+    return slot.transient;
+}
+
+template<class Slot>
+void retain_snapshot(Slot& slot, int priority) noexcept {
+    slot.transient = 0; // another save now relies on this exact prefix
+    if (slot.pin_priority < priority) slot.pin_priority = priority;
+}
+
+template<class Ring>
+bool retire_checkpoint(Ring& ring, uint64_t token) noexcept {
+    if (!token) return false;
+    for (auto& slot : ring) {
+        if (slot.transient != token) continue;
+        slot.transient = 0;
+        if (!slot.valid || slot.pin_priority != 2 || slot.hold.readers) return false;
+        slot.pin_priority = 0;
+        return true;
+    }
+    return false;
+}
+
+template<class Model>
+class ScopedYieldSnapshot {
+    Model& owner;
+    const uint64_t token;
+public:
+    ScopedYieldSnapshot(Model& model, uint64_t id) noexcept : owner(model), token(id) {}
+    ScopedYieldSnapshot(const ScopedYieldSnapshot&) = delete;
+    ScopedYieldSnapshot& operator=(const ScopedYieldSnapshot&) = delete;
+    ~ScopedYieldSnapshot() {
+        if (token) owner.finish_yield_snapshot(token);
+    }
+};
+
 template<class Ring>
 uint64_t hold_latest(Ring& ring, uint64_t seq) noexcept {
     if (!seq) return 0;
