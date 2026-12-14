@@ -58,17 +58,18 @@ int plan(int rem, int done, Stats* stats){
     assert(M0+M1+M2==triple);
     return triple;
 }
-void test(int first,int base,int arrival,int cut,bool second,int history=0,bool urgent=false){
+void test(int first,int base,int arrival,int cut,bool second,int history=0,bool urgent=false,int prefix=0){
     State st; Stats tail_stats{first,0,0};
     const int cur_pos=base,tail_len=8287;
     const bool late_history=history>0;
     const int history_cut=base+history;
     st.urgent_requests=urgent;
-    const bool waiting=false,recent=true,fast=true, both=true,use_late=true,can_yield=true;
+    const bool waiting=false,recent=true,fast=!prefix,both=!prefix,use_late=!prefix,can_yield=true;
     int parked_branch=0,branch=0,queries=0;
     bool bad_second=false,yield_now=false,first_observed=false,cancel=false;
     auto fast_begin=SteadyClock::now();
     std::vector<int> prompt_ids(base+tail_len);
+    const int scheduled_end=base+(prefix ? prefix : tail_len-1);
     auto check_prefill_cancel=[&](){return cancel;};
     auto night_late_cut=[&](State&,const std::vector<int>&,int,int){++queries;return cut?base+cut:0;};
     auto poll=[&]()->bool{
@@ -76,6 +77,14 @@ void test(int first,int base,int arrival,int cut,bool second,int history=0,bool 
     + cb
     + r"""
     };
+    if(prefix){
+        st.night_short_waiting=1;
+        st.model.p=scheduled_end-511;
+        assert(!poll() && !yield_now && !queries);
+        st.model.p=scheduled_end-512;
+        assert(poll() && yield_now && !queries && !branch);
+        return;
+    }
     int one=plan(tail_len-1,0,&tail_stats);
     st.model.p=base+one; assert(one==first);
     st.night_short_waiting=arrival==1;
@@ -106,6 +115,7 @@ void test(int first,int base,int arrival,int cut,bool second,int history=0,bool 
 }
 int main(){
     int cases=0;
+    for(int base:{0,225}) test(0,base,1,0,false,0,false,7000);
     for(int first:{1536,1792,2048,2304,2560,3072})
     for(int base:{0,333,4096}) for(int arrival=0;arrival<5;++arrival)
     for(int cut:{0,6000,6144,6655,6656,8217}) for(bool enabled:{false,true}){

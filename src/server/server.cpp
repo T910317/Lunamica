@@ -1664,7 +1664,19 @@ bool GenerationRequest::run_locked() {
                                          shared_cut, prompt_ids.size());
                         }
                     }
+                    // Move only a single implicit system cut into the existing
+                    // handoff loop. Do not create another loan budget or change
+                    // the position used by the next turn's prefix lookup.
                     const int img_tok = st.model.image_token_id();
+                    const bool yield_prefix = tool_role == 1 && !turn.guest &&
+                        (img_tok < 0 || prompt_ids.back() != img_tok) &&
+                        night_enabled("LUNAMICA_TOOL_PREFIX") && !use_late && !shared_cut &&
+                        merged_cuts.size() == 1 && !merged_cuts.front().explicit_cache_control &&
+                        !merged_cuts.front().save_disk && cache_breakpoints.empty() &&
+                        merged_cuts.front().pos == static_cast<int>(sys_prefix_len) &&
+                        tool_prefix(1, start_idx, merged_cuts.front().pos, int(prompt_ids.size()));
+                    const int scheduled_end = yield_prefix ? merged_cuts.front().pos : int(prompt_ids.size()) - 1;
+                    if (yield_prefix) merged_cuts.clear();
 
                     auto salvage_prefill_prefix = [&](int done_pos) {
                         done_pos = std::clamp(done_pos, 0, static_cast<int>(prompt_ids.size()));
@@ -1857,7 +1869,7 @@ bool GenerationRequest::run_locked() {
                                         branch = night_late_cut(st, prompt_ids, pos, window);
                                     }
                                     yield_now = (!branch || both) && can_yield && pos > cur_pos &&
-                                        int(prompt_ids.size()) - 1 - pos >= 512 &&
+                                        scheduled_end - pos >= 512 &&
                                         st.night_short_waiting.load(std::memory_order_relaxed) > 0;
                                     if (late_history && !branch && !yield_now && !parked_branch &&
                                         !bad_second && pos > cur_pos && pos < int(history_cut) &&
@@ -1905,7 +1917,7 @@ bool GenerationRequest::run_locked() {
                             run_prefill_segment(
                                 st.model,
                                 prompt_ids.data() + cur_pos,
-                                tail_len - 1,
+                                scheduled_end - cur_pos,
                                 new_images,
                                 img_cursor, rem_imgs,
                                 nullptr,
@@ -1953,7 +1965,7 @@ bool GenerationRequest::run_locked() {
                                 night_enabled("LUNAMICA_LATE_SHORT8");
                             const bool progress = late8 && tail_len > 65536 + 512 &&
                                 night_enabled("LUNAMICA_PROGRESS_YIELD");
-                            const ProgressWindow window{cur_pos, int(prompt_ids.size()) - 1};
+                            const ProgressWindow window{cur_pos, scheduled_end};
                             int attempts = 0;
                             int64_t pause_us = 0;
                             // The old short-only allowance remains unchanged until
@@ -1971,7 +1983,7 @@ bool GenerationRequest::run_locked() {
                                 // Qwen4 has now committed the completed chunks, truncated
                                 // page tables, and clamped the DFlash ring. No live logits.
                                 const int checkpoint = st.model.position();
-                                const int end = int(prompt_ids.size()) - 1;
+                                const int end = scheduled_end;
                                 if (checkpoint <= last_checkpoint || checkpoint >= end || !req_image_hashes.empty())
                                     throw std::runtime_error("night: invalid yield boundary");
                                 last_checkpoint = checkpoint;
@@ -2119,12 +2131,36 @@ bool GenerationRequest::run_locked() {
                                 const int checkpoint = st.model.position();
                                 finish_branch(checkpoint, checkpoint);
                             }
+                            if (yield_prefix && !prefill_aborted &&
+                                (st.model.was_prefill_cancelled() || check_prefill_cancel())) {
+                                salvage_prefill_prefix(st.model.position());
+                                prefill_aborted = true;
+                            }
+                            // Keep the original short tail's single forward and N / end-of-turn snapshots.
+                            const bool short_suffix = yield_prefix && int(prompt_ids.size()) - scheduled_end < 256;
+                            if (yield_prefix && !prefill_aborted) {
+                                if (st.model.position() != scheduled_end)
+                                    throw std::runtime_error("night: incomplete tool prefix");
+                                std::vector<int> prefix(prompt_ids.begin(), prompt_ids.begin() + scheduled_end);
+                                const bool system_saved = st.model.save_ram_snapshot(prefix, req_image_hashes, 2);
+                                if (night_enabled("MM_NIGHT_TRACE"))
+                                    std::fprintf(stderr, "[tool-prefix] cut=%d prompt=%zu saved=%d\n",
+                                                 scheduled_end, prompt_ids.size(), int(system_saved));
+                                StepStats suffix{};
+                                const int end = int(prompt_ids.size()) - (short_suffix ? 0 : 1);
+                                logits = run_prefill_segment(st.model, prompt_ids.data() + scheduled_end,
+                                    end - scheduled_end, new_images, 0, 0,
+                                    short_suffix && fast_argmax ? &argmax_tok : nullptr, &suffix);
+                                pf_stats.gpu_ms += suffix.gpu_ms;
+                                if (!st.model.was_prefill_cancelled() && st.model.position() != end)
+                                    throw std::runtime_error("night: incomplete tool suffix");
+                            }
                             if (prefill_aborted) {
                                 // Already salvaged above.
                             } else if (st.model.was_prefill_cancelled() || check_prefill_cancel()) {
                                 salvage_prefill_prefix(st.model.position());
                                 prefill_aborted = true;
-                            } else {
+                            } else if (!short_suffix) {
                                 if (static_cast<int>(prompt_ids.size() - 1) == st.model.position()) {
                                     std::vector<int> pre_toks(prompt_ids.begin(), prompt_ids.end() - 1);
                                     const bool stored = st.model.save_ram_snapshot(pre_toks, req_image_hashes,

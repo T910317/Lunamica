@@ -36,6 +36,18 @@ pub extern "C" fn luna_tool_turn_v1(eligible: u8, thinking: u8, prompt: u64, lim
     0
 }
 
+/// Schedule the fresh prefix instead of a tail too small to offer a turn.
+/// Leave at least one token before the final (logits-producing) token.
+#[no_mangle]
+pub extern "C" fn luna_tool_prefix_v1(eligible: u8, start: i32, cut: i32, total: i32) -> u8 {
+    u8::from(
+        eligible == 1
+            && start >= 0
+            && i64::from(cut) - i64::from(start) >= 4096
+            && (2..4096).contains(&(i64::from(total) - i64::from(cut))),
+    )
+}
+
 /// Only a mixed batch gets the longer allowance. Stop admitting with
 /// less than 400 ms left, and never grant more than one 2 s slice.
 #[no_mangle]
@@ -182,6 +194,16 @@ pub extern "C" fn luna_bypass_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tool_prefix_edges() {
+        assert_eq!(luna_tool_prefix_v1(1, 225, 16636, 16666), 1);
+        assert_eq!(luna_tool_prefix_v1(1, 225, 4321, 4323), 1);
+        assert_eq!(luna_tool_prefix_v1(1, 226, 4321, 4323), 0);
+        assert_eq!(luna_tool_prefix_v1(1, 225, 4321, 4322), 0);
+        assert_eq!(luna_tool_prefix_v1(1, 225, 4321, 8417), 0);
+        assert_eq!(luna_tool_prefix_v1(1, i32::MIN, i32::MAX, 1), 0);
+        assert_eq!(luna_tool_prefix_v1(0, 225, 16636, 16666), 0);
+    }
     #[test]
     fn tool_turn_boundaries() {
         // Off, long prefill host, or bounded interactive guest.

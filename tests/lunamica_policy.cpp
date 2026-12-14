@@ -16,6 +16,16 @@ int main() {
         }
         ++checks;
     };
+    // A long, implicit system prefix and a short suffix share a single turn.
+    for (int eligible : {0, 1, 2, 255})
+    for (int start : {INT32_MIN, -1, 0, 225, 226, 4321, INT32_MAX})
+    for (int cut : {-1, 0, 4095, 4096, 4321, 16636, INT32_MAX})
+    for (int total : {-1, 0, 4322, 4323, 8416, 8417, 16666, INT32_MAX}) {
+        const bool valid = eligible == 1 && start >= 0 && int64_t(cut) - start >= 4096 &&
+            int64_t(total) - cut >= 2 && int64_t(total) - cut < 4096;
+        check(luna_tool_prefix_v1(eligible, start, cut, total) == valid);
+        check(mi::server_detail::tool_prefix_cpp(eligible, start, cut, total) == valid);
+    }
     {
         struct Slot {
             bool valid;

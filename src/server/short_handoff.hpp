@@ -36,6 +36,19 @@ inline uint8_t tool_turn(uint8_t eligible, uint8_t thinking, uint64_t prompt, in
 #endif
 }
 
+inline bool tool_prefix_cpp(uint8_t eligible, int32_t start, int32_t cut, int32_t total) {
+    const int64_t tail = int64_t(total) - cut;
+    return eligible == 1 && start >= 0 && int64_t(cut) - start >= 4096 && tail >= 2 && tail < 4096;
+}
+
+inline bool tool_prefix(uint8_t eligible, int32_t start, int32_t cut, int32_t total) {
+#ifdef LUNAMICA_RUST
+    return luna_tool_prefix_v1(eligible, start, cut, total);
+#else
+    return tool_prefix_cpp(eligible, start, cut, total);
+#endif
+}
+
 inline int64_t loan_us_cpp(int used, int64_t elapsed_us) {
     if (used < 0 || used >= 8 || elapsed_us < 0 || elapsed_us > 4100000) return 0;
     return std::min<int64_t>(2000000, 4500000 - elapsed_us);
