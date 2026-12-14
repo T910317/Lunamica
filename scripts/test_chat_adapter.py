@@ -152,8 +152,21 @@ class TestAdapter(unittest.TestCase):
         data = dict(contentId='a', history=[dict(role='user', content='逐字抄寫：\n' + raw)])
         result = self.a.prepare(self.rooms, data, layout='result')
         self.assertEqual(result.view()['messages'][-1]['content'], '逐字抄寫：\n' + raw)
-        self.assertIn('空白行', result.view()['messages'][1]['content'])
+        self.assertIn('空白', result.view()['messages'][1]['content'])
+        self.assertNotIn('禁止空白行', result.view()['messages'][1]['content'])
+        self.assertEqual(result.view()['messages'][-1], data['history'][0])
         self.assertEqual(self.a.post(raw, '/infer', result)['reply'], raw)
+
+    def test_result_sampling_never_changes_chat_defaults(self):
+        data = dict(contentId='a', history=[dict(role='user', content='整理')])
+        raw = dict(prepare(self.rooms, data), temperature=0.9, seed=157)
+        a = Adapter(lambda *args: raw, None, None, model='lab', action='menu',
+                    prose={'a': ()})
+        for mode in ('result', 'user_record', 'status', None):
+            request = a.prepare(self.rooms, data, layout=mode).view()
+            self.assertEqual(request['temperature'], 0.0 if mode in ('result','user_record') else 0.9)
+            self.assertEqual(request['seed'], 157)
+        self.assertEqual(raw['temperature'], 0.9)
 
     def test_prose(self):
         v=self.req(ask='讀取')

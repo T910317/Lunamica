@@ -107,6 +107,7 @@ class Adapter:
         literal copy. 'status' requests one line of prose and a component.
         'user_record' is for values supplied entirely by the user. It omits
         the assistant's replies only from this request, never from storage.
+        Both result modes use greedy sampling without automatic prose bias.
         These are hints, not validation. The relay returns the original text.
         """
         result = layout in ('result', 'user_record')
@@ -146,6 +147,7 @@ class Adapter:
                         raise ValueError('result requires the complete supplied history')
                     if any(m['role'] == 'system' for m in history):
                         raise ValueError('ambiguous record source')
+                    request['temperature'] = 0.0
                     if layout == 'user_record':
                         messages[1:] = [m for m in messages[1:] if m['role'] == 'user']
                     # Preserve the last literal at the end of a single-turn
@@ -154,8 +156,7 @@ class Adapter:
                     messages.insert(position, dict(role='system', content=(
                         '本輪只輸出使用者指定的結果。不要演出、稱呼、敘述、狀態框、解釋或排版裝飾。'
                         '按使用者最後一次更正逐欄更新，未更正的欄位照舊。依指定順序及分隔符號直接輸出。'
-                        '逐字保留使用者原寫法，包括日期、時間、字形、代碼、空格與指定的空白行，不自行換算。'
-                        '要求相鄰的兩行之間只換行一次。')))
+                        '逐字保留使用者原寫法，包括日期、時間、字形、代碼及空白，不自行換算。相鄰兩行只換行一次。')))
                     return Prepared(json.dumps(request), plain_chat=True)
                 if messages[-1] != history[-1]:
                     raise ValueError('status requires the complete last turn')
