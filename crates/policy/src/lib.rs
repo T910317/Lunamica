@@ -36,6 +36,27 @@ pub extern "C" fn luna_tool_turn_v1(eligible: u8, thinking: u8, prompt: u64, lim
     0
 }
 
+/// Additional eligibility only. The v1 text, forced-tool and long host
+/// boundaries stay unchanged. Any guest still shares the existing loan limits.
+#[no_mangle]
+pub extern "C" fn luna_auto_guest_v1(
+    enabled: u8,
+    eligible: u8,
+    thinking: u8,
+    required: u8,
+    prompt: u64,
+    limit: i64,
+) -> u8 {
+    u8::from(
+        enabled == 1
+            && eligible == 1
+            && thinking == 0
+            && required == 0
+            && (513..=768).contains(&prompt)
+            && (1..=384).contains(&limit),
+    )
+}
+
 /// Schedule the fresh prefix instead of a tail too small to offer a turn.
 /// Leave at least one token before the final (logits-producing) token.
 #[no_mangle]
@@ -433,6 +454,30 @@ mod tests {
         assert_eq!(luna_tool_prefix_v1(1, i32::MIN, i32::MAX, 1), 0);
         assert_eq!(luna_tool_prefix_v1(0, 225, 16636, 16666), 0);
     }
+    #[test]
+    fn additional_auto_guests_are_opt_in_and_bounded() {
+        for (enabled, eligible, thinking, required, prompt, limit, want) in [
+            (1, 1, 0, 0, 512, 192, 0),
+            (1, 1, 0, 0, 513, 1, 1),
+            (1, 1, 0, 0, 568, 192, 1),
+            (1, 1, 0, 0, 655, 192, 1),
+            (1, 1, 0, 0, 768, 384, 1),
+            (1, 1, 0, 0, 769, 192, 0),
+            (1, 1, 0, 0, 4096, 192, 0),
+            (1, 1, 0, 0, 568, 0, 0),
+            (1, 1, 0, 0, 568, 385, 0),
+            (0, 1, 0, 0, 568, 192, 0),
+            (1, 0, 0, 0, 568, 192, 0),
+            (1, 1, 1, 0, 568, 192, 0),
+            (1, 1, 0, 1, 568, 192, 0),
+        ] {
+            assert_eq!(
+                luna_auto_guest_v1(enabled, eligible, thinking, required, prompt, limit),
+                want
+            );
+        }
+    }
+
     #[test]
     fn tool_turn_boundaries() {
         // Off, long prefill host, or bounded interactive guest.

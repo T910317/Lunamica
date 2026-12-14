@@ -112,6 +112,25 @@ struct NightShortWait {
     ~NightShortWait() { retire(); }
 };
 
+// Declared before infer_lk. The receipt is emitted only after releasing
+// the model lock, including on early exits (zero response sequence).
+struct TurnReceipt {
+    bool active = false;
+    uint64_t request = 0, serial = 0, through = 0;
+    size_t prompt = 0;
+    int limit = 0;
+    bool priority = false, resumable = false, extended = false, guest = false, timed = false;
+    int64_t wait_us = 0, parked_us = -1;
+    ~TurnReceipt() {
+        if (!active) return;
+        std::fprintf(stderr, "[turn-trace] req=%llu serial=%llu prompt=%zu limit=%d "
+            "priority=%d resumable=%d extended=%d guest=%d timed=%d through=%llu wait_us=%lld parked_us=%lld\n",
+            (unsigned long long)request, (unsigned long long)serial, prompt, limit,
+            int(priority), int(resumable), int(extended), int(guest), int(timed),
+            (unsigned long long)through, (long long)wait_us, (long long)parked_us);
+    }
+};
+
 struct NightTurn {
     ServerState& st;
     bool guest = false;
@@ -159,7 +178,7 @@ struct NightTurn {
 
 bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t loan_us,
                    SteadyClock::time_point priced_at, int drain_left, int spare_left,
-                   const ProgressWindow& window, bool& offered) {
+                   const ProgressWindow& window, bool sampled, bool& offered) {
     if (st.night_invite || !st.night_short_waiting.load(std::memory_order_acquire)) return false;
     st.urgent_requests.fetch_add(1, std::memory_order_acq_rel); // suppress prewarm/idle work
     struct Close {
@@ -198,6 +217,14 @@ bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t lo
             "[mixed-drain] invite remaining=%d loan_us=%lld\n", drain_left, (long long)loan_us);
     } else {
         st.night_interactive = st.night_priority_waiting.load(std::memory_order_relaxed) == 0;
+        if (sampled && st.night_interactive && priced_at != SteadyClock::time_point{} &&
+            !window.backlog && !window.initial &&
+            night_enabled("LUNAMICA_OLDEST_GUEST")) {
+            // The existing through fence admits only the oldest live ticket.
+            // Bounded by this invitation's deadline and cleared by Close.
+            st.night_interactive_through = st.night_timed_order.oldest_interactive(
+                st.night_short_waiting, st.night_priority_waiting);
+        }
     }
     if (st.night_interactive_through) {
         st.night_issued = priced_at;
@@ -1535,6 +1562,9 @@ bool GenerationRequest::run_locked() {
         api_mode == ApiMode::OPENAI_CHAT && st.model.info().arch == "qwen4" &&
         !st.model.has_mtp() && !st.disk_cache.enabled();
     const auto tool_role = tool_turn(tool_sched, thinking_enabled, pre_prompt_ids.size(), max_tokens);
+    const bool extended_tool = auto_guest(night_enabled("LUNAMICA_AUTO_GUEST"),
+        tool_sched && !st.model.has_dflash(), thinking_enabled, q4_tools.required,
+        pre_prompt_ids.size(), max_tokens);
 #ifdef LUNAMICA_RUST
     const bool priority = luna_short_v1(night_yield, pre_prompt_ids.size(), max_tokens);
 #else
@@ -1544,7 +1574,7 @@ bool GenerationRequest::run_locked() {
         night_enabled("MM_NIGHT_YIELD") && night_enabled("LUNAMICA_REPEAT_YIELD") &&
         night_enabled("LUNAMICA_LATE_SHORT8") && api_mode == ApiMode::OPENAI_CHAT &&
         !thinking_enabled && st.model.info().arch == "qwen4" && !st.model.has_mtp() &&
-        !st.disk_cache.enabled() && (tool_role == 2 ||
+        !st.disk_cache.enabled() && (tool_role == 2 || extended_tool ||
             ((tools_json.empty() || q4_tools.required) &&
              interactive_candidate(tools_json.empty() ? 1 : 2, pre_prompt_ids.size(), max_tokens)));
     // A priority text must be resumable before it can borrow a bonus turn.
@@ -1556,11 +1586,27 @@ bool GenerationRequest::run_locked() {
     const bool check_guest = resumable && tool_role == 2 && q4_tools.required &&
         night_enabled("LUNAMICA_COLD_GUEST") && !st.model.has_dflash();
     GuestPrefixes::Wait queued_prefix(st.guest_prefixes, pre_prompt_ids, check_guest ? pre_sys_prefix_len : 0);
+    TurnReceipt receipt;
+    const bool trace_turn = night_enabled("LUNAMICA_TURN_TRACE");
+    const auto queued_at = trace_turn ? SteadyClock::now() : SteadyClock::time_point{};
     NightShortWait short_ticket(st, priority, resumable, allow_timed, fd, detect_fin);
     PrefixWaiter waiter(st, pre_prompt_ids, night_shared || night_late);
     // infer_mtx serializes all model, vision and state access across connections.
     std::unique_lock<std::mutex> infer_lk(st.infer_mtx);
     NightTurn turn(st, infer_lk, short_ticket);
+    if (trace_turn) {
+        receipt.wait_us = std::chrono::duration_cast<std::chrono::microseconds>(SteadyClock::now() - queued_at).count();
+        receipt.active = true;
+        receipt.serial = short_ticket.serial;
+        receipt.through = st.night_interactive_through;
+        receipt.prompt = pre_prompt_ids.size();
+        receipt.limit = max_tokens;
+        receipt.priority = priority;
+        receipt.resumable = resumable;
+        receipt.extended = extended_tool;
+        receipt.guest = turn.guest;
+        receipt.timed = turn.interactive;
+    }
     const bool unrelated_peer = queued_prefix.take();
     if (turn.withdrawn) return false;
     if (turn.interactive && night_enabled("MM_NIGHT_TRACE"))
@@ -2238,7 +2284,7 @@ bool GenerationRequest::run_locked() {
                                         }
                                         bool offered = false;
                                         const bool done = night_handoff(st, infer_lk, loan_us, priced_at,
-                                            std::exchange(drain_left, 0), spare_left, window, offered);
+                                            std::exchange(drain_left, 0), spare_left, window, sample_queue, offered);
                                         opened |= offered;
                                         if (backlog && spare_left && !offered) --attempts;
                                         return done;
@@ -2492,6 +2538,7 @@ bool GenerationRequest::run_locked() {
                         double ttft_ms = std::chrono::duration<double, std::milli>(t_first - t_req).count() + restore_ms + vis_ms;
 
                         const uint64_t rseq = st.req_seq.fetch_add(1, std::memory_order_relaxed) + 1;
+                        if (trace_turn) receipt.request = rseq;
                         std::string req_id = (is_anthropic ? "msg_" : "chatcmpl-") +
                                              std::to_string(st.server_epoch) + "_" + std::to_string(rseq);
                         int64_t created = std::chrono::duration_cast<std::chrono::seconds>(
@@ -3093,7 +3140,12 @@ bool GenerationRequest::run_locked() {
                                         saved && night_enabled("LUNAMICA_HOLD_PARKED"));
                                     UrgentWaitGuard resume_guard(st.urgent_requests);
                                     if (stream) sse_writer.set_parked(true);
+                                    const auto parked_at = trace_turn ? SteadyClock::now() : SteadyClock::time_point{};
                                     turn.park(infer_lk);
+                                    if (trace_turn) {
+                                        receipt.parked_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                            SteadyClock::now() - parked_at).count();
+                                    }
                                     if (stream) sse_writer.set_parked(false);
                                 }
                                 // The host or another request may now own the live prefix. Do not

@@ -37,6 +37,21 @@ inline uint8_t tool_turn(uint8_t eligible, uint8_t thinking, uint64_t prompt, in
 #endif
 }
 
+inline bool auto_guest_cpp(uint8_t enabled, uint8_t eligible, uint8_t thinking, uint8_t required,
+                           uint64_t prompt, int64_t limit) {
+    return enabled == 1 && eligible == 1 && !thinking && !required && prompt > 512 &&
+           prompt <= 768 && limit >= 1 && limit <= 384;
+}
+
+inline bool auto_guest(uint8_t enabled, uint8_t eligible, uint8_t thinking, uint8_t required,
+                       uint64_t prompt, int64_t limit) {
+#ifdef LUNAMICA_RUST
+    return luna_auto_guest_v1(enabled, eligible, thinking, required, prompt, limit);
+#else
+    return auto_guest_cpp(enabled, eligible, thinking, required, prompt, limit);
+#endif
+}
+
 inline bool tool_prefix_cpp(uint8_t eligible, int32_t start, int32_t cut, int32_t total) {
     const int64_t tail = int64_t(total) - cut;
     return eligible == 1 && start >= 0 && int64_t(cut) - start >= 4096 && tail >= 2 && tail < 4096;

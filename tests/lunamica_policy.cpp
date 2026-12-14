@@ -586,6 +586,46 @@ int main() {
     check(w.recheck(11, 11, 6100000, true, 273920, 277798, 1));
     check(!w.recheck(12, 12, 0, true, 273920, 277798, 1));
     check(!w.recheck(8, 8, 0, true, 81920, INT32_MIN, 1));
+    {
+        // All tickets must be watched. Never outrank priority text or
+        // change the ordering of a bonus handoff for a larger backlog.
+        mi::server_detail::TimedOrder q;
+        std::atomic<int> total{0}, priority{0};
+        auto add = [&](int fd) { return q.publish([&] { ++total; }, fd, true, true); };
+        auto first = [&] { return q.oldest_interactive(total, priority); };
+        const auto a = add(5);
+        check(first() == 0);
+        const auto b = add(6), c = add(7);
+        check(first() == a);
+        check(q.forget(a)); --total;
+        const auto continuation = add(8);
+        check(first() == b);
+        check(!mi::server_detail::ticket_matches(true, continuation, true, 0, first()));
+        check(q.sweep([](int fd, bool) { return fd == 6; }, [&](bool extra) {
+            check(extra); --total;
+        }) == 1);
+        check(!q.forget(b) && first() == c);
+        ++total; check(first() == 0); --total;
+        ++priority; check(first() == 0); --priority;
+        const auto text = q.publish([&] { ++total; }, 9, true, false);
+        check(first() == 0);
+        check(q.forget(text)); --total;
+        for (int fd = 10; fd < 16; ++fd) add(fd);
+        check(first() == c);
+        add(16);
+        check(first() == 0);
+    }
+    for (int active : {0, 1, 2})
+    for (int eligible : {0, 1, 255})
+    for (int thinking : {0, 1, 2})
+    for (int forced : {0, 1, 2})
+    for (uint64_t n : {0ull, 512ull, 513ull, 559ull, 568ull, 655ull, 768ull, 769ull, 4096ull, ~0ull})
+    for (int k : {INT32_MIN, 0, 1, 192, 384, 385, INT32_MAX}) {
+        const bool want = active == 1 && eligible == 1 && !thinking && !forced &&
+                          n >= 513 && n <= 768 && k >= 1 && k <= 384;
+        check(luna_auto_guest_v1(active, eligible, thinking, forced, n, k) == want);
+        check(mi::server_detail::auto_guest_cpp(active, eligible, thinking, forced, n, k) == want);
+    }
     for (int enabled : {0, 1, 2, 255})
     for (int thinking : {0, 1, 2, 255})
     for (uint64_t n : {0ull, 1ull, 512ull, 513ull, 4095ull, 4096ull, 196288ull})
