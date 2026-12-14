@@ -2,6 +2,10 @@
 #include "lunamica_policy.h"
 #include "short_handoff.hpp"
 #include "../src/core/snapshot_hold.hpp"
+#include "timed_order.hpp"
+#include <atomic>
+#include <chrono>
+#include <future>
 #include <vector>
 #include <cstdlib>
 #include <iostream>
@@ -184,6 +188,64 @@ int main() {
     using mi::server_detail::ProgressWindow;
     const ProgressWindow w{81920, 278310};
     const ProgressWindow deep{81920, 278310, 0, 16};
+    {
+        // Pause after obtaining a ticket but before publishing its counters.
+        // The snapshot must not pair that serial with the old counters.
+        mi::server_detail::TimedOrder order;
+        std::promise<void> inside, release, sampling;
+        auto go = release.get_future();
+        std::atomic<int> count{0};
+        auto publisher = std::async(std::launch::async, [&] {
+            return order.publish([&] {
+                inside.set_value();
+                go.wait();
+                ++count;
+            });
+        });
+        inside.get_future().wait();
+        auto reader = std::async(std::launch::async, [&] {
+            sampling.set_value();
+            return order.sample([&](uint64_t serial) {
+                return std::make_pair(serial, count.load());
+            });
+        });
+        sampling.get_future().wait();
+        check(reader.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout);
+        release.set_value();
+        check(publisher.get() == 1);
+        const auto snap = reader.get();
+        check(snap.first == 1 && snap.second == 1);
+        const auto late = order.publish([&] { ++count; });
+        check(!mi::server_detail::ticket_matches(false, late, true, snap.first));
+    }
+    const ProgressWindow ninth{81920, 278310, 0, 16, 9, 77};
+    check(ninth.recheck(2, 8, 2000000, true, 86016, 90112, 8, 1, 1));
+    check(!ninth.recheck(2, 8, 2000000, true, 86016, 90112, 8, 1, 0));
+    check(!ninth.recheck(2, 8, 2000000, true, 86016, 90112, 9, 2, 2));
+    check(!ninth.recheck(2, 8, 2000000, true, 86016, 90111, 8, 1, 1));
+    check(!ninth.recheck(2, 8, 4550001, true, 86016, 90112, 8, 1, 1));
+    check(ninth.recheck(2, 8, 2000000, true, 86016, 147456, 8, 1, 0));
+    check(!deep.recheck(2, 8, 2000000, true, 86016, 90112, 8, 1, 1));
+    check(ninth.recheck(3, 9, 2200000, true, 90112, 94208, 7, 0, 0));
+    using mi::server_detail::ticket_matches;
+    check(ticket_matches(false, 76, true, 77));
+    check(ticket_matches(false, 77, true, 77));
+    check(!ticket_matches(false, 78, true, 77));
+    check(!ticket_matches(false, 0, true, 77));
+    check(!ticket_matches(true, 0, true, 77));
+    check(!ticket_matches(false, 77, true, 0));
+    check(ticket_matches(true, 0, true, 0));
+    check(ticket_matches(false, 88, false, 0));
+    for (int n : {INT32_MIN, 0, 8, 9, 10, 16, 17, INT32_MAX})
+    for (int p : {-1, 0, 8, 9, 15, 16, INT32_MAX})
+    for (int left : {INT32_MIN, 0, 1, 2, 7, 8, 9, INT32_MAX})
+    for (int waiting : {-1, 0, 1, 2, 7, 8, 9, INT32_MAX})
+    for (int live : {-1, 0, 1, 2, 7, 8, INT32_MAX})
+    for (int safe : {0, 1, 2, 7, INT32_MAX}) {
+        const auto timed = luna_timed_text_v1(n, p, left, waiting, live, safe);
+        check(timed == mi::server_detail::timed_text_cpp(n, p, left, waiting, live, safe));
+        if (timed) check(live > 0 && live < waiting && safe == live && waiting == left);
+    }
     check(deep.grant(81920 + 8191, 8, 0, true) == 0);
     check(deep.grant(81920 + 8192, 8, 0, false) == 0);
     check(deep.grant(81920 + 8192, 8, 3600000, true) == 2000000);

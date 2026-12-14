@@ -4,6 +4,7 @@
 #include <chrono>
 
 #include "prefix_cache.hpp"
+#include "timed_order.hpp"
 #include "server.hpp"
 
 #include <algorithm>
@@ -79,6 +80,9 @@ struct ServerState {
     // belong to the model lock, including the condition variable predicate.
     std::atomic<int> night_short_waiting{0};
     std::atomic<int> night_priority_waiting{0};
+    std::atomic<int> night_timed_waiting{0};
+    TimedOrder night_timed_order;
+    uint64_t night_timed_through = 0; // guarded by infer_mtx
     std::condition_variable night_cv;
     bool night_invite = false;
     bool night_interactive = false;

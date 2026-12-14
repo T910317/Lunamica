@@ -67,14 +67,26 @@ struct NightShortWait {
     ServerState& st;
     bool pending;
     const bool interactive;
-    NightShortWait(ServerState& s, bool candidate, bool extra)
+    uint64_t serial = 0;
+    NightShortWait(ServerState& s, bool candidate, bool extra, bool allow_timed)
         : st(s), pending(candidate || extra), interactive(!candidate && extra) {
-        if (candidate) st.night_priority_waiting.fetch_add(1, std::memory_order_relaxed);
-        if (pending) st.night_short_waiting.fetch_add(1, std::memory_order_release);
+        const auto publish = [&] {
+            if (candidate) st.night_priority_waiting.fetch_add(1, std::memory_order_relaxed);
+            if (pending) st.night_short_waiting.fetch_add(1, std::memory_order_release);
+        };
+        if (candidate && allow_timed) {
+            serial = st.night_timed_order.publish([&] {
+                st.night_timed_waiting.fetch_add(1, std::memory_order_relaxed);
+                publish();
+            });
+        } else {
+            publish();
+        }
     }
     void retire() {
         if (!pending) return;
         st.night_short_waiting.fetch_sub(1, std::memory_order_relaxed);
+        if (serial) st.night_timed_waiting.fetch_sub(1, std::memory_order_relaxed);
         if (!interactive) st.night_priority_waiting.fetch_sub(1, std::memory_order_relaxed);
         pending = false;
     }
@@ -91,10 +103,11 @@ struct NightTurn {
         if (st.night_invite) {
             st.night_cv.wait(lk, [&] {
                 return !st.night_invite ||
-                    (ticket.pending && !st.night_done && ticket.interactive == st.night_interactive);
+                    (ticket.pending && !st.night_done && ticket_matches(ticket.interactive, ticket.serial,
+                        st.night_interactive, st.night_timed_through));
             });
             guest = st.night_invite;
-            interactive = guest && ticket.interactive;
+            interactive = guest && st.night_interactive;
             if (interactive) {
                 started = SteadyClock::now();
                 loan_us = st.night_loan_us;
@@ -121,7 +134,7 @@ struct NightTurn {
 };
 
 bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t loan_us,
-                   int drain_left, int spare_left, bool backlog, bool& offered) {
+                   int drain_left, int spare_left, const ProgressWindow& window, bool& offered) {
     if (st.night_invite || !st.night_short_waiting.load(std::memory_order_acquire)) return false;
     st.urgent_requests.fetch_add(1, std::memory_order_acq_rel); // suppress prewarm/idle work
     struct Close {
@@ -129,18 +142,24 @@ bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t lo
         ~Close() {
             st.night_invite = st.night_done = st.night_interactive = false;
             st.night_loan_us = 0;
+            st.night_timed_through = 0;
             st.urgent_requests.fetch_sub(1, std::memory_order_acq_rel);
             st.night_cv.notify_all();
         }
     } close{st};
     if (spare_left) {
         const int ready = st.night_short_waiting.load(std::memory_order_acquire);
-        if (!spare_ready(spare_left, ready, st.night_priority_waiting.load(std::memory_order_acquire)))
-            return false;
+        const int priority = st.night_priority_waiting.load(std::memory_order_acquire);
+        if (!spare_ready(spare_left, ready, priority)) {
+            if (!window.timed_text(spare_left, ready, priority,
+                                   st.night_timed_waiting.load(std::memory_order_acquire))) return false;
+            st.night_timed_through = window.through;
+        }
         st.night_interactive = true;
         if (night_enabled("MM_NIGHT_TRACE")) std::fprintf(stderr,
             "[%s] invite remaining=%d loan_us=%lld\n",
-            backlog ? "long-queue" : "mixed-spare", spare_left, (long long)loan_us);
+            st.night_timed_through ? "timed-text" : (window.backlog ? "long-queue" : "mixed-spare"),
+            spare_left, (long long)loan_us);
     } else if (drain_left) {
         // Tickets can register without infer_mtx. Never switch this permit
         // to unrestricted text after validating the resumable queue.
@@ -1491,7 +1510,13 @@ bool GenerationRequest::run_locked() {
         !st.disk_cache.enabled() && (tool_role == 2 ||
             ((tools_json.empty() || q4_tools.required) &&
              interactive_candidate(tools_json.empty() ? 1 : 2, pre_prompt_ids.size(), max_tokens)));
-    NightShortWait short_ticket(st, priority, resumable);
+    // A priority text must be resumable before it can borrow a bonus turn.
+    // Its ordinary priority is unchanged. Only a bonus permit starts the clock.
+    const bool allow_timed = priority && night_enabled("LUNAMICA_TIMED_TEXT") &&
+        night_enabled("LUNAMICA_LONG_QUEUE") && night_enabled("LUNAMICA_INTERACTIVE") &&
+        api_mode == ApiMode::OPENAI_CHAT && !thinking_enabled && st.model.info().arch == "qwen4" &&
+        !st.model.has_mtp() && !st.model.has_dflash() && !st.disk_cache.enabled();
+    NightShortWait short_ticket(st, priority, resumable, allow_timed);
     PrefixWaiter waiter(st, pre_prompt_ids, night_shared || night_late);
     // infer_mtx serializes all model, vision and state access across connections.
     std::unique_lock<std::mutex> infer_lk(st.infer_mtx);
@@ -2032,15 +2057,26 @@ bool GenerationRequest::run_locked() {
                             const bool renew = late8 && night_enabled("LUNAMICA_PROGRESS_YIELD");
                             // A mixed queue keeps the existing allowance. Freeze the
                             // priority count here and recheck the mixture at each loan.
-                            const int waiting_now = renew && night_enabled("LUNAMICA_BURST")
-                                ? st.night_short_waiting.load(std::memory_order_acquire) : 0;
-                            const int initial = waiting_now > 8 &&
-                                st.night_priority_waiting.load(std::memory_order_acquire) == waiting_now
-                                ? waiting_now : 0;
+                            const bool sample_queue = renew && night_enabled("LUNAMICA_BURST");
+                            struct QueueSample { int waiting, priority; uint64_t through; };
+                            const auto observe = [&](uint64_t last) {
+                                const int n = st.night_short_waiting.load(std::memory_order_acquire);
+                                const int p = n > 8 ? st.night_priority_waiting.load(std::memory_order_acquire) : 0;
+                                const bool safe = last && p > 8 && p < n &&
+                                    st.night_timed_waiting.load(std::memory_order_acquire) == p;
+                                return QueueSample{n, p, safe ? last : 0};
+                            };
+                            const auto queue = !sample_queue ? QueueSample{} :
+                                night_enabled("LUNAMICA_TIMED_TEXT") ? st.night_timed_order.sample(observe) : observe(0);
+                            const int waiting_now = queue.waiting;
+                            const int first_priority = queue.priority;
+                            const int initial = waiting_now > 8 && first_priority == waiting_now ? waiting_now : 0;
                             const bool progress = renew && (tail_len > 65536 + 512 || initial > 8);
                             const int backlog = progress && !initial && waiting_now > 8 &&
                                 night_enabled("LUNAMICA_LONG_QUEUE") ? waiting_now : 0;
-                            const ProgressWindow window{cur_pos, scheduled_end, initial, backlog};
+                            const uint64_t through = backlog ? queue.through : 0;
+                            const ProgressWindow window{cur_pos, scheduled_end, initial, backlog,
+                                                        first_priority, through};
                             if (initial > 8 && night_enabled("MM_NIGHT_TRACE"))
                                 std::fprintf(stderr, "[burst] initial=%d base=%d end=%d\n",
                                              initial, cur_pos, scheduled_end);
@@ -2113,7 +2149,7 @@ bool GenerationRequest::run_locked() {
                                         }
                                         bool offered = false;
                                         const bool done = night_handoff(st, infer_lk, loan_us,
-                                            std::exchange(drain_left, 0), spare_left, backlog > 0, offered);
+                                            std::exchange(drain_left, 0), spare_left, window, offered);
                                         opened |= offered;
                                         if (backlog && spare_left && !offered) --attempts;
                                         return done;
@@ -2231,6 +2267,8 @@ bool GenerationRequest::run_locked() {
                                                 ? window.recheck(yield_round, attempts, pause_us, mixed_batch,
                                                                  checkpoint, st.model.position(), queued,
                                                                  backlog ? st.night_priority_waiting.load(
+                                                                     std::memory_order_acquire) : 0,
+                                                                 through ? st.night_timed_waiting.load(
                                                                      std::memory_order_acquire) : 0)
                                                 : mi::server_detail::recheck_short(
                                                     yield_round, checkpoint, st.model.position(), end, queued, late8);

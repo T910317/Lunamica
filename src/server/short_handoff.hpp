@@ -128,11 +128,32 @@ inline int64_t backlog_us_cpp(int fresh, int used, int64_t elapsed_us, int initi
     return std::min<int64_t>(remaining, 2000000);
 }
 
+inline bool timed_text_cpp(int initial, int priority, int left, int waiting, int live, int safe) {
+    const int64_t used = int64_t(initial) - left;
+    return used >= 8 && used < 16 && priority > 8 && priority < initial &&
+           left == waiting && live > 0 && live == safe && int64_t(priority) - used == live;
+}
+
+inline bool ticket_matches(bool interactive, uint64_t serial, bool metered, uint64_t through) {
+    if (through) return metered && !interactive && serial && serial <= through;
+    return interactive == metered;
+}
+
 // Positions are absolute. Never credit a cache hit or refill after replay.
 struct ProgressWindow {
     int base, end;
     int initial = 0;
     int backlog = 0;
+    int priority_initial = 0;
+    uint64_t through = 0;
+    bool timed_text(int left, int waiting, int priority, int safe) const {
+        if (!through) return false;
+#ifdef LUNAMICA_RUST
+        return luna_timed_text_v1(backlog, priority_initial, left, waiting, priority, safe);
+#else
+        return timed_text_cpp(backlog, priority_initial, left, waiting, priority, safe);
+#endif
+    }
     int64_t ordinary(int pos, int used, int64_t elapsed_us, bool mixed) const {
         if (base < 0 || pos < base || pos > end) return 0;
 #ifdef LUNAMICA_RUST
@@ -157,13 +178,14 @@ struct ProgressWindow {
         return backlog > 8 && used >= 8 && saved_mixed && !offered && checkpoint == resume;
     }
     bool recheck(int round, int used, int64_t elapsed_us, bool mixed,
-                 int prev, int pos, int waiting, int priority = 0) const {
+                 int prev, int pos, int waiting, int priority = 0, int safe = 0) const {
         // Each completed round consumed at least one invitation. Failed
         // invitations also count. Check the actual position again at dispatch.
         return round > 0 && used >= round && prev > base && waiting > 0 &&
             int64_t(pos) - prev >= 2048 && int64_t(end) - pos >= 512 &&
             (ordinary(pos, used, elapsed_us, mixed) > 0 ||
-             (backlog > used && spare_ready(backlog - used, waiting, priority) &&
+             (backlog > used && (spare_ready(backlog - used, waiting, priority) ||
+              timed_text(backlog - used, waiting, priority, safe)) &&
               grant(pos, used, elapsed_us, mixed) > 0));
     }
 };

@@ -99,6 +99,29 @@ pub extern "C" fn luna_backlog_us_v1(fresh: i32, used: i32, elapsed_us: i64, ini
     remaining.min(2_000_000)
 }
 
+/// Permit a metered priority turn only when the original priority prefix
+/// still accounts for every waiting short text. No new time allowance.
+#[no_mangle]
+pub extern "C" fn luna_timed_text_v1(
+    initial: i32,
+    priority: i32,
+    left: i32,
+    waiting: i32,
+    live: i32,
+    safe: i32,
+) -> u8 {
+    let used = i64::from(initial) - i64::from(left);
+    u8::from(
+        (8..16).contains(&used)
+            && priority > 8
+            && priority < initial
+            && left == waiting
+            && live > 0
+            && live == safe
+            && i64::from(priority) - used == i64::from(live),
+    )
+}
+
 /// Reward committed work in this request's uninterrupted prefill tail. Keep the old
 /// envelope up to 64 Ki tokens. Add at most four invitations and two seconds.
 #[no_mangle]
@@ -427,6 +450,27 @@ mod tests {
             assert_eq!(luna_progress_us_v1(fresh, used, elapsed, mixed), want);
         }
     }
+    #[test]
+    fn timed_text_needs_the_original_mixed_tail() {
+        // Starting queue, initial priority, remaining, live waiting, priority, resumable.
+        for (n, p, left, queued, live, safe, expected) in [
+            (16, 9, 8, 8, 1, 1, 1),
+            (16, 15, 8, 8, 7, 7, 1),
+            (16, 15, 2, 2, 1, 1, 1),
+            (16, 9, 8, 8, 1, 0, 0),
+            (16, 9, 8, 9, 2, 2, 0),
+            (16, 9, 8, 8, 2, 2, 0),
+            (16, 9, 9, 9, 2, 2, 0),
+            (16, 8, 8, 8, 1, 1, 0),
+            (16, 9, 7, 7, 0, 0, 0),
+            (16, 16, 8, 8, 8, 8, 0),
+            (9, 9, 1, 1, 1, 1, 0),
+            (i32::MAX, 9, i32::MIN, 0, 1, 1, 0),
+        ] {
+            assert_eq!(luna_timed_text_v1(n, p, left, queued, live, safe), expected);
+        }
+    }
+
     #[test]
     fn long_mixed_credit_is_bounded_by_progress_and_the_first_sample() {
         for (fresh, used, elapsed, queue, want) in [
