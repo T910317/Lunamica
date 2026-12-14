@@ -32,7 +32,7 @@ def scalar(x):
     return type(x) in (int, float) and math.isfinite(x)
 
 
-def check_turns(arm, turns, early, parked, resumed):
+def check_turns(arm, turns, early, parked, resumed, *, early_credit=False):
     used = timed = prev = spent = 0
     pause = 0.
     n = ARMS[arm]
@@ -45,19 +45,31 @@ def check_turns(arm, turns, early, parked, resumed):
             raise ValueError("invalid restore or handoff")
         if t["attempts"] != used + count or not spent < t["spent"] <= (pause * 1000 + t["pause_ms"]) * 1000 + 1:
             raise ValueError("clock or attempt mismatch")
-        spent = t["spent"]
+        prior_spent, spent = spent, t["spent"]
         prev = pos
         pause += t["pause_ms"] / 1000
         ordinary = min(4, max(0, pos // 32768 - 1))
         bonus = min(8, max(0, 2 * (pos // 4096 - 1)))
-        begin = max(used, 8 + ordinary)
-        if used + count > 8 + max(ordinary, bonus) or len(t["invites"]) != max(0, used + count - begin):
+        begin = used + count - len(t["invites"])
+        expected = min(used + count, max(used, 8 + ordinary))
+        if not used <= begin <= expected or used + count > 8 + max(ordinary, bonus):
             raise ValueError("unexpected number of grants")
+        if begin != expected and (not early_credit or begin < 1 or begin >= 8 or not bonus
+                                  or ordinary or n or spent <= 4100000):
+            raise ValueError("early loan without earned credit")
         for j, invite in enumerate(t["invites"], start=begin):
             kind, left, loan, prompt, limit, tools = invite
             if (any(type(x) is not int for x in invite[1:]) or left != 16 - j
                     or not 1200000 <= loan <= 2000000 or min(prompt, limit) <= 0):
                 raise ValueError("bad loan")
+            if early_credit:
+                budget = 4500000 + 625000 * bonus
+                if not bonus or prior_spent + loan > budget:
+                    raise ValueError("loan above available credit")
+                if j < 8 and budget - loan <= 4100000:
+                    raise ValueError("ordinary allowance still available")
+                if loan < 2000000 and budget - loan > spent:
+                    raise ValueError("loan inconsistent with clock")
             if j < n:
                 if (arm.startswith("a") or kind != "timed-text" or prompt > 512 or limit > 64 or tools != 0):
                     raise ValueError("bad priority permit")
@@ -73,7 +85,7 @@ def check_turns(arm, turns, early, parked, resumed):
     return timed, pause
 
 
-def measure(arm, record):
+def measure(arm, record, *, early_credit=False):
     rows = record["rows"]
     tasks = list(workload(ARMS[arm]))
     names = [name for name, _, _ in tasks]
@@ -100,7 +112,8 @@ def measure(arm, record):
         elapsed.append(wall)
     if sorted(names, key=lambda key: rows[key]["start"]) != names:
         raise ValueError("unexpected arrival order")
-    timed, pause = check_turns(arm, record["checkpoints"], early, record["parked"], record["resumed"])
+    timed, pause = check_turns(arm, record["checkpoints"], early, record["parked"], record["resumed"],
+                               early_credit=early_credit)
     return dict(correct=correct, early=early, timed=timed, parked=len(record["parked"]), main=duration, pause=pause, hits=hits,
                 mean=mean(elapsed), median=median(elapsed), worst=max(elapsed),
                 over30=sum(x > 30 for x in elapsed))

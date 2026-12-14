@@ -1,0 +1,5 @@
+a0 correct=17 early=14 timed=0 parked=1 main=53.6309 pause=9.038711 hits=1916 mean=30.412913 median=46.255 worst=54.8666 over30=9 borrowed=0 over45=9
+b0 correct=17 early=14 timed=0 parked=0 main=53.2382 pause=8.66621 hits=1748 mean=15.744744 median=9.8066 worst=54.5247 over30=2 borrowed=1 over45=2
+b00 correct=17 early=14 timed=0 parked=0 main=53.2991 pause=8.690138 hits=1748 mean=15.778569 median=9.84575 worst=54.5743 over30=2 borrowed=1 over45=2
+a00 correct=17 early=14 timed=0 parked=1 main=53.6372 pause=9.037106 hits=1916 mean=30.410356 median=46.25135 worst=54.8742 over30=9 borrowed=0 over45=9
+final correct=17 early=16 timed=1 parked=0 main=51.2294 pause=6.571865 hits=344 mean=7.909331 median=5.6259 worst=19.2987 over30=0 borrowed=0 over45=0
