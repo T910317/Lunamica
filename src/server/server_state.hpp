@@ -83,6 +83,8 @@ struct ServerState {
     std::atomic<int> night_timed_waiting{0};
     TimedOrder night_timed_order;
     uint64_t night_timed_through = 0; // guarded by infer_mtx
+    uint64_t night_interactive_through = 0;
+    std::chrono::steady_clock::time_point night_issued{}, night_deadline{};
     std::condition_variable night_cv;
     bool night_invite = false;
     bool night_interactive = false;

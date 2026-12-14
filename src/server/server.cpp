@@ -74,7 +74,9 @@ struct NightShortWait {
             if (candidate) st.night_priority_waiting.fetch_add(1, std::memory_order_relaxed);
             if (pending) st.night_short_waiting.fetch_add(1, std::memory_order_release);
         };
-        if (candidate && allow_timed) {
+        if (interactive && night_enabled("LUNAMICA_EARLY_CREDIT")) {
+            serial = st.night_timed_order.publish(publish);
+        } else if (candidate && allow_timed) {
             serial = st.night_timed_order.publish([&] {
                 st.night_timed_waiting.fetch_add(1, std::memory_order_relaxed);
                 publish();
@@ -86,7 +88,7 @@ struct NightShortWait {
     void retire() {
         if (!pending) return;
         st.night_short_waiting.fetch_sub(1, std::memory_order_relaxed);
-        if (serial) st.night_timed_waiting.fetch_sub(1, std::memory_order_relaxed);
+        if (serial && !interactive) st.night_timed_waiting.fetch_sub(1, std::memory_order_relaxed);
         if (!interactive) st.night_priority_waiting.fetch_sub(1, std::memory_order_relaxed);
         pending = false;
     }
@@ -104,12 +106,13 @@ struct NightTurn {
             st.night_cv.wait(lk, [&] {
                 return !st.night_invite ||
                     (ticket.pending && !st.night_done && ticket_matches(ticket.interactive, ticket.serial,
-                        st.night_interactive, st.night_timed_through));
+                        st.night_interactive, st.night_timed_through, st.night_interactive_through) &&
+                        (!st.night_interactive_through || before_deadline(SteadyClock::now(), st.night_deadline)));
             });
             guest = st.night_invite;
             interactive = guest && st.night_interactive;
             if (interactive) {
-                started = SteadyClock::now();
+                started = st.night_interactive_through ? st.night_issued : SteadyClock::now();
                 loan_us = st.night_loan_us;
             }
         }
@@ -134,7 +137,8 @@ struct NightTurn {
 };
 
 bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t loan_us,
-                   int drain_left, int spare_left, const ProgressWindow& window, bool& offered) {
+                   SteadyClock::time_point priced_at, int drain_left, int spare_left,
+                   const ProgressWindow& window, bool& offered) {
     if (st.night_invite || !st.night_short_waiting.load(std::memory_order_acquire)) return false;
     st.urgent_requests.fetch_add(1, std::memory_order_acq_rel); // suppress prewarm/idle work
     struct Close {
@@ -143,6 +147,7 @@ bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t lo
             st.night_invite = st.night_done = st.night_interactive = false;
             st.night_loan_us = 0;
             st.night_timed_through = 0;
+            st.night_interactive_through = 0;
             st.urgent_requests.fetch_sub(1, std::memory_order_acq_rel);
             st.night_cv.notify_all();
         }
@@ -155,6 +160,7 @@ bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t lo
                                    st.night_timed_waiting.load(std::memory_order_acquire))) return false;
             st.night_timed_through = window.through;
         }
+        st.night_interactive_through = window.interactive_through;
         st.night_interactive = true;
         if (night_enabled("MM_NIGHT_TRACE")) std::fprintf(stderr,
             "[%s] invite remaining=%d loan_us=%lld\n",
@@ -172,11 +178,21 @@ bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t lo
     } else {
         st.night_interactive = st.night_priority_waiting.load(std::memory_order_relaxed) == 0;
     }
+    if (st.night_interactive_through) {
+        st.night_issued = priced_at;
+        st.night_deadline = loan_deadline(priced_at, loan_us);
+        if (!before_deadline(SteadyClock::now(), st.night_deadline)) return false;
+    }
     st.night_loan_us = loan_us;
     st.night_invite = true;
     offered = true;
     // A lost waiter cannot strand the owner. A running guest still holds
     // infer_mtx, so even a timeout cannot resume the model concurrently.
+    if (st.night_interactive_through) {
+        // Waiting and execution share one loan. The model lock still
+        // serializes completion if the guest crosses the deadline.
+        return st.night_cv.wait_until(lk, st.night_deadline, [&] { return st.night_done; });
+    }
     return st.night_cv.wait_for(lk, std::chrono::seconds(2), [&] { return st.night_done; });
 }
 
@@ -2058,16 +2074,18 @@ bool GenerationRequest::run_locked() {
                             // A mixed queue keeps the existing allowance. Freeze the
                             // priority count here and recheck the mixture at each loan.
                             const bool sample_queue = renew && night_enabled("LUNAMICA_BURST");
-                            struct QueueSample { int waiting, priority; uint64_t through; };
+                            const bool early_credit = night_enabled("LUNAMICA_EARLY_CREDIT");
+                            struct QueueSample { int waiting, priority; uint64_t through, last; };
                             const auto observe = [&](uint64_t last) {
                                 const int n = st.night_short_waiting.load(std::memory_order_acquire);
                                 const int p = n > 8 ? st.night_priority_waiting.load(std::memory_order_acquire) : 0;
                                 const bool safe = last && p > 8 && p < n &&
                                     st.night_timed_waiting.load(std::memory_order_acquire) == p;
-                                return QueueSample{n, p, safe ? last : 0};
+                                return QueueSample{n, p, safe ? last : 0, last};
                             };
                             const auto queue = !sample_queue ? QueueSample{} :
-                                night_enabled("LUNAMICA_TIMED_TEXT") ? st.night_timed_order.sample(observe) : observe(0);
+                                (early_credit || night_enabled("LUNAMICA_TIMED_TEXT"))
+                                    ? st.night_timed_order.sample(observe) : observe(0);
                             const int waiting_now = queue.waiting;
                             const int first_priority = queue.priority;
                             const int initial = waiting_now > 8 && first_priority == waiting_now ? waiting_now : 0;
@@ -2076,7 +2094,8 @@ bool GenerationRequest::run_locked() {
                                 night_enabled("LUNAMICA_LONG_QUEUE") ? waiting_now : 0;
                             const uint64_t through = backlog ? queue.through : 0;
                             const ProgressWindow window{cur_pos, scheduled_end, initial, backlog,
-                                                        first_priority, through};
+                                                        first_priority, through,
+                                                        backlog && early_credit ? queue.last : 0};
                             if (initial > 8 && night_enabled("MM_NIGHT_TRACE"))
                                 std::fprintf(stderr, "[burst] initial=%d base=%d end=%d\n",
                                              initial, cur_pos, scheduled_end);
@@ -2127,9 +2146,11 @@ bool GenerationRequest::run_locked() {
                                     const auto handoff = [&] {
                                         int64_t loan_us = 2000000;
                                         int spare_left = 0;
+                                        SteadyClock::time_point priced_at{};
                                         if (late8) {
+                                            priced_at = SteadyClock::now();
                                             const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
-                                                SteadyClock::now() - before).count();
+                                                priced_at - before).count();
                                             if (st.night_short_waiting.load(std::memory_order_acquire) >
                                                 st.night_priority_waiting.load(std::memory_order_relaxed))
                                                 mixed_batch = true;
@@ -2148,7 +2169,7 @@ bool GenerationRequest::run_locked() {
                                             ++attempts;
                                         }
                                         bool offered = false;
-                                        const bool done = night_handoff(st, infer_lk, loan_us,
+                                        const bool done = night_handoff(st, infer_lk, loan_us, priced_at,
                                             std::exchange(drain_left, 0), spare_left, window, offered);
                                         opened |= offered;
                                         if (backlog && spare_left && !offered) --attempts;

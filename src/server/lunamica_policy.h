@@ -10,6 +10,7 @@ uint8_t luna_tool_prefix_v1(uint8_t eligible, int32_t start, int32_t cut, int32_
 uint8_t luna_tool_span_v1(uint8_t eligible, int32_t start, int32_t cut, int32_t total);
 int64_t luna_loan_us_v1(int32_t used, int64_t elapsed_us);
 int64_t luna_spare_us_v1(int32_t initial, int32_t fresh, int32_t used, int64_t elapsed_us);
+int64_t luna_early_us_v1(int32_t fresh, int32_t used, int64_t elapsed_us, int32_t initial);
 int64_t luna_backlog_us_v1(int32_t fresh, int32_t used, int64_t elapsed_us, int32_t initial);
 uint8_t luna_timed_text_v1(int32_t initial, int32_t priority, int32_t left, int32_t waiting,
                            int32_t live, int32_t safe);

@@ -218,6 +218,44 @@ int main() {
         const auto late = order.publish([&] { ++count; });
         check(!mi::server_detail::ticket_matches(false, late, true, snap.first));
     }
+    const ProgressWindow earned{81920, 278310, 0, 16, 0, 0, 99};
+    {
+        using namespace mi::server_detail;
+        check(ticket_matches(true, 99, true, 0, 99));
+        check(!ticket_matches(true, 100, true, 0, 99));
+        check(!ticket_matches(true, 0, true, 0, 99));
+        check(!ticket_matches(false, 98, true, 0, 99));
+        check(!ticket_matches(true, 98, true, 98, 99));
+        check(ticket_matches(false, 98, true, 98, 99));
+        check(ticket_matches(true, 100, true, 0, 0));
+        using namespace std::chrono;
+        const steady_clock::time_point now{};
+        const auto deadline = loan_deadline(now, 1200000);
+        check(deadline - now == microseconds(1200000));
+        check(deadline - (now + milliseconds(100)) == milliseconds(1100));
+        check(before_deadline(deadline - microseconds(1), deadline));
+        check(!before_deadline(deadline, deadline));
+        check(!before_deadline(deadline + microseconds(1), deadline));
+    }
+    check(!deep.recheck(3, 7, 4155069, true, 88064, 90112, 9));
+    check(earned.recheck(3, 7, 4155069, true, 88064, 90112, 9));
+    check(!earned.recheck(3, 7, 4155069, true, 88064, 90111, 9));
+    check(!earned.recheck(3, 7, 4155069, true, 88064, 90112, 10));
+    check(!earned.recheck(3, 7, 4155069, true, 88064, 90112, 8));
+    check(!earned.recheck(3, 7, 4155069, true, 88064, 90112, 9, 1, 1));
+    check(!earned.recheck(3, 7, 4155069, false, 88064, 90112, 9));
+    check(earned.grant(90112, 7, 4100000, true) == 400000);
+    check(earned.grant(90112, 7, 4155069, true) == 1594931);
+    check(earned.grant(90112, 7, 4550001, true) == 0);
+    check(earned.retry(90112, 90112, true, false, 7));
+    check(!earned.retry(90112, 90112, true, true, 7));
+    check(!earned.retry(90112, 90111, true, false, 7));
+    check(!earned.retry(90112, 90112, false, false, 7));
+    check(!earned.retry(90112, 90112, true, false, 0));
+    check(!deep.retry(90112, 90112, true, false, 7));
+    check(earned.recheck(3, 7, 4550001, true, 90112, 94208, 9));
+    check(earned.grant(81920 + 65536, 7, 4155069, true) == 844931);
+    check(earned.grant(90112, 8, 4155069, true) == deep.grant(90112, 8, 4155069, true));
     const ProgressWindow ninth{81920, 278310, 0, 16, 9, 77};
     check(ninth.recheck(2, 8, 2000000, true, 86016, 90112, 8, 1, 1));
     check(!ninth.recheck(2, 8, 2000000, true, 86016, 90112, 8, 1, 0));
@@ -282,6 +320,9 @@ int main() {
     for (int fresh : {INT32_MIN, -1, 8191, 8192, 12288, 20480, 65536, INT32_MAX})
     for (int used : {-1, 0, 7, 8, 9, 10, 12, 15, 16, INT32_MAX})
     for (int64_t us : {-1LL, 0LL, 4550000LL, 4550001LL, 8300000LL, 8300001LL, 9500000LL}) {
+        const auto early = luna_early_us_v1(fresh, used, us, n);
+        check(early == mi::server_detail::early_us_cpp(fresh, used, us, n));
+        check(!early || (early >= 1200000 && early <= 2000000 && us + early <= 9500000));
         const auto granted = luna_backlog_us_v1(fresh, used, us, n);
         check(granted == mi::server_detail::backlog_us_cpp(fresh, used, us, n));
         check(!granted || (granted >= 1200000 && granted <= 2000000 && us + granted <= 9500000));

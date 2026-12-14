@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #ifdef LUNAMICA_RUST
 #include "lunamica_policy.h"
@@ -120,12 +121,21 @@ inline int64_t progress_us_cpp(int fresh, int used, int64_t elapsed_us, uint8_t 
     return burst_us_cpp(fresh, used, elapsed_us, mixed, 0);
 }
 
-inline int64_t backlog_us_cpp(int fresh, int used, int64_t elapsed_us, int initial) {
-    if (fresh < 8192 || used < 8 || used >= 16 || elapsed_us < 0 || initial <= used) return 0;
+inline int64_t earned_us_cpp(int fresh, int used, int64_t elapsed_us, int initial) {
+    if (fresh < 8192 || used < 1 || used >= 16 || elapsed_us < 0 || initial <= 8 || initial <= used) return 0;
     const int bonus = std::min({initial - 8, 8, 2 * (fresh / 4096 - 1)});
     const int64_t remaining = 4500000 + 625000 * bonus - elapsed_us;
     if (used >= 8 + bonus || remaining < 1200000) return 0;
     return std::min<int64_t>(remaining, 2000000);
+}
+
+inline int64_t backlog_us_cpp(int fresh, int used, int64_t elapsed_us, int initial) {
+    return used >= 8 ? earned_us_cpp(fresh, used, elapsed_us, initial) : 0;
+}
+
+inline int64_t early_us_cpp(int fresh, int used, int64_t elapsed_us, int initial) {
+    if (used >= 8 || progress_us_cpp(fresh, used, elapsed_us, 1)) return 0;
+    return earned_us_cpp(fresh, used, elapsed_us, initial);
 }
 
 inline bool timed_text_cpp(int initial, int priority, int left, int waiting, int live, int safe) {
@@ -134,8 +144,19 @@ inline bool timed_text_cpp(int initial, int priority, int left, int waiting, int
            left == waiting && live > 0 && live == safe && int64_t(priority) - used == live;
 }
 
-inline bool ticket_matches(bool interactive, uint64_t serial, bool metered, uint64_t through) {
+inline auto loan_deadline(std::chrono::steady_clock::time_point start, int64_t us) {
+    return start + std::chrono::microseconds(us);
+}
+
+inline bool before_deadline(std::chrono::steady_clock::time_point now,
+                            std::chrono::steady_clock::time_point deadline) {
+    return now < deadline;
+}
+
+inline bool ticket_matches(bool interactive, uint64_t serial, bool metered, uint64_t through,
+                           uint64_t interactive_through = 0) {
     if (through) return metered && !interactive && serial && serial <= through;
+    if (interactive_through) return metered && interactive && serial && serial <= interactive_through;
     return interactive == metered;
 }
 
@@ -146,6 +167,7 @@ struct ProgressWindow {
     int backlog = 0;
     int priority_initial = 0;
     uint64_t through = 0;
+    uint64_t interactive_through = 0;
     bool timed_text(int left, int waiting, int priority, int safe) const {
         if (!through) return false;
 #ifdef LUNAMICA_RUST
@@ -166,6 +188,15 @@ struct ProgressWindow {
         const auto normal = ordinary(pos, used, elapsed_us, mixed);
         if (normal || !mixed || backlog <= 8 || initial || base < 0 || pos < base || pos > end)
             return normal;
+        // The caller must still check the live queue at grant time. A
+        // metered invitation debits the same attempt and cumulative clock.
+        if (interactive_through && used < 8) {
+#ifdef LUNAMICA_RUST
+            return luna_early_us_v1(pos - base, used, elapsed_us, backlog);
+#else
+            return early_us_cpp(pos - base, used, elapsed_us, backlog);
+#endif
+        }
 #ifdef LUNAMICA_RUST
         return luna_backlog_us_v1(pos - base, used, elapsed_us, backlog);
 #else
@@ -175,7 +206,8 @@ struct ProgressWindow {
     // A bonus check may expire while saving a snapshot. Never retry a
     // permit already opened (including timeout), or after losing state.
     bool retry(int checkpoint, int resume, bool saved_mixed, bool offered, int used) const {
-        return backlog > 8 && used >= 8 && saved_mixed && !offered && checkpoint == resume;
+        return backlog > 8 && (used >= 8 || (interactive_through && used > 0)) &&
+               saved_mixed && !offered && checkpoint == resume;
     }
     bool recheck(int round, int used, int64_t elapsed_us, bool mixed,
                  int prev, int pos, int waiting, int priority = 0, int safe = 0) const {

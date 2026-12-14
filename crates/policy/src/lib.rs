@@ -88,7 +88,24 @@ pub extern "C" fn luna_spare_us_v1(initial: i32, fresh: i32, used: i32, elapsed_
 /// per additional 4096 committed rows. No credit for replayed or cached rows.
 #[no_mangle]
 pub extern "C" fn luna_backlog_us_v1(fresh: i32, used: i32, elapsed_us: i64, initial: i32) -> i64 {
-    if fresh < 8192 || !(8..16).contains(&used) || elapsed_us < 0 || initial <= used {
+    if used < 8 {
+        return 0;
+    }
+    earned_us(fresh, used, elapsed_us, initial)
+}
+
+/// A long mixed queue can exhaust the clock before all eight ordinary
+/// starts. Spend earned time on a remaining start, never on an extra one.
+#[no_mangle]
+pub extern "C" fn luna_early_us_v1(fresh: i32, used: i32, elapsed_us: i64, initial: i32) -> i64 {
+    if !(1..8).contains(&used) || luna_progress_us_v1(fresh, used, elapsed_us, 1) > 0 {
+        return 0;
+    }
+    earned_us(fresh, used, elapsed_us, initial)
+}
+
+fn earned_us(fresh: i32, used: i32, elapsed_us: i64, initial: i32) -> i64 {
+    if fresh < 8192 || used >= 16 || elapsed_us < 0 || initial <= 8 || initial <= used {
         return 0;
     }
     let bonus = (initial - 8).min(8).min(2 * (fresh / 4096 - 1));
@@ -468,6 +485,30 @@ mod tests {
             (i32::MAX, 9, i32::MIN, 0, 1, 1, 0),
         ] {
             assert_eq!(luna_timed_text_v1(n, p, left, queued, live, safe), expected);
+        }
+    }
+
+    #[test]
+    fn earned_time_can_cover_an_early_interactive_turn() {
+        for (fresh, used, elapsed, queue, expected) in [
+            (8191, 7, 4_155_069, 16, 0),
+            (8192, 7, 4_155_069, 16, 1_594_931),
+            (8192, 7, 4_100_000, 16, 0),
+            (8192, 7, 4_100_001, 16, 1_649_999),
+            (8192, 0, 4_155_069, 16, 0),
+            (8192, 8, 4_155_069, 16, 0),
+            (8192, 6, 4_550_000, 16, 1_200_000),
+            (8192, 6, 4_550_001, 16, 0),
+            (12288, 6, 4_550_001, 16, 2_000_000),
+            (12288, 6, 4_550_001, 9, 0),
+            (65536, 7, 4_155_069, 16, 0),
+            (20480, 1, 8_300_000, 16, 1_200_000),
+            (20480, 1, 8_300_001, 16, 0),
+            (20480, 7, 4_500_000, 8, 0),
+            (20480, 7, -1, 16, 0),
+            (i32::MAX, 7, i64::MAX, i32::MAX, 0),
+        ] {
+            assert_eq!(luna_early_us_v1(fresh, used, elapsed, queue), expected);
         }
     }
 
