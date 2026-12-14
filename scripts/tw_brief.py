@@ -6,6 +6,7 @@ history, code transformation, tool calls or automatic retries here.
 from copy import deepcopy
 from dataclasses import dataclass
 import json
+import re
 import unicodedata
 
 if __package__:
@@ -40,6 +41,14 @@ class Brief:
             raise ValueError("ambiguous protected literals")
 
 
+# A location at a boundary or before a meeting verb. Leave units,
+# administrative terms and explicit user literals alone.
+_PLACE_WORD = re.compile(
+    r"[這那哪]里(?![、，,]\s*[這那哪幾]?鄰)"
+    r"(?=$|[\s，。！？、：；…,.!?:;」』）)”’]|等|見|碰面|集合|會合)"
+)
+
+
 def _length(text):
     return sum(c.isalnum() for c in text)
 
@@ -58,8 +67,9 @@ def check(brief, text):
         if word not in clean or (brief.once and clean.count(word) != 1):
             if "literal" not in issues:
                 issues.append("literal")
-        clean = clean.replace(word, " ")
-    if (_SIMPLIFIED.intersection(clean) or "老板" in clean or "届" in clean or
+        # A protected span must not introduce a new word boundary.
+        clean = clean.replace(word, "\ufffc")
+    if (_SIMPLIFIED.intersection(clean) or "老板" in clean or "届" in clean or _PLACE_WORD.search(clean) or
             any(c.isalpha() and not unicodedata.name(c, "").startswith("CJK UNIFIED") for c in clean)):
         issues.append("script")
     if brief.lines:

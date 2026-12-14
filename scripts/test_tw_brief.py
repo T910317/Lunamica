@@ -39,6 +39,22 @@ class TaiwaneseWriting(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 prepare(dict(self.req, **{key: value}), self.task)
 
+    def test_place_words_after_excluding_quoted_literals(self):
+        brief = Brief(1, 100)
+        for text in ("別停在出口那里。", "請問在哪里？", "車站在這里", "在那里碰面。",
+                     "集合點(在那里)", "甲說“我在那里”。"):
+            with self.subTest(text=text):
+                self.assertEqual(check(brief, text), ("script",))
+        for text in ("那裡有里長，距離兩公里。", "那里長呢？", "這里辦公處已搬遷。", "里民大會",
+                     "那裏見。", "請到大里集合。", "地址要填哪里、哪鄰？"):
+            with self.subTest(text=text):
+                self.assertEqual(check(brief, text), ())
+        office = Brief(1, 100, keep=("辦公處",))
+        self.assertEqual(check(office, "這里辦公處已搬遷。"), ())
+        quoted = Brief(1, 100, keep=("出口那里",))
+        self.assertEqual(check(quoted, "保留「出口那里」，在那裡等。"), ())
+        self.assertEqual(check(quoted, "保留「出口那里」，在那里等。"), ("script",))
+
     def test_model_count_and_minimal_retry(self):
         for name in (None, "", " ", 1):
             with self.assertRaises(ValueError):
