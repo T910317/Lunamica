@@ -108,10 +108,12 @@ class Adapter:
         'user_record' is for values supplied entirely by the user. It omits
         the assistant's replies only from this request, never from storage.
         'choice' selects one proposal from the immediately preceding reply.
-        All three result modes use greedy sampling without automatic prose bias.
+        'revision' adds a Taiwan Chinese handoff reminder to the first system
+        message without discarding previous dialogue or rewriting the answer.
+        Result modes use greedy sampling without automatic prose bias.
         These are hints, not validation. The relay returns the original text.
         """
-        result = layout in ('result', 'user_record', 'choice')
+        result = layout in ('result', 'user_record', 'choice', 'revision')
         if layout not in (None, 'status') and (not result or pure_prose):
             raise ValueError('unsupported layout')
         request = self._prepare(books, payload)
@@ -149,6 +151,12 @@ class Adapter:
                     if any(m['role'] == 'system' for m in history):
                         raise ValueError('ambiguous record source')
                     request['temperature'] = 0.0
+                    if layout == 'revision':
+                        messages[0]['content'] += (
+                            '涉及改動時先核對說話者、對調後的負責人及尚未確定的事。'
+                            '例如原本阿玉值班、阿美送貨，兩人對調後阿玉送貨、阿美值班。'
+                            '提議不等於確認，後續更正優先。只寫最後安排，不新增承諾。')
+                        return Prepared(json.dumps(request), plain_chat=True)
                     if layout == 'choice':
                         if len(history) < 2 or history[-2]['role'] != 'assistant':
                             raise ValueError('choice requires the preceding assistant options')

@@ -39,6 +39,28 @@ class TestAdapter(unittest.TestCase):
             dict(role='user',content=last*32000),dict(role='assistant',content='準備'),
             dict(role='user',content=ask)]))
 
+    def test_revision_is_host_selected_preserving_the_full_source(self):
+        h = [dict(role='user', content='甲取貨，乙顧店'),
+             dict(role='assistant', content='了解'), dict(role='user', content='交換')]
+        data = dict(contentId='a', history=h)
+        self.assertEqual(self.a.prepare(self.rooms, dict(data, layout='revision')),
+                         self.a.prepare(self.rooms, data))
+        req = self.a.prepare(self.rooms, data, layout='revision')
+        out = req.view()
+        self.assertTrue(req.plain_chat)
+        self.assertIn('對調', out['messages'][0]['content'])
+        self.assertEqual(out['messages'][1:], h)
+        self.assertEqual(out['temperature'], 0)
+        self.assertNotIn('lunamica_prose', out)
+        self.assertEqual(self.a.post('原樣', '/infer', req)['reply'], '原樣')
+        # Stride alignment can keep a whole prefix just beyond 32k.
+        aligned = [dict(role='user', content='甲' * 32001)] + h
+        full = self.a.prepare(self.rooms, dict(data, history=aligned), layout='revision')
+        self.assertEqual(full.view()['messages'][1:], aligned)
+        for past in [h * 14, [dict(role='user', content='甲' * 34000)] + h]:
+            with self.assertRaises(ValueError):
+                self.a.prepare(self.rooms, dict(data, history=past), layout='revision')
+
     def test_status_hint_is_per_turn_and_keeps_original_text(self):
         turn = dict(role='user', content='接下來呢？')
         payload = dict(contentId='a', history=[turn], layout='status')
@@ -93,7 +115,7 @@ class TestAdapter(unittest.TestCase):
         turn = dict(role='user', content='接續')
         data = dict(contentId='a', history=[turn])
         old = dict(role='assistant', content='工具', tool_calls=None)
-        for layout in ('status', 'result', 'user_record', 'choice'):
+        for layout in ('status', 'result', 'user_record', 'choice', 'revision'):
             for packet in (dict(data, contentId='b'), dict(data, tools=[]),
                            dict(data, history=[dict(turn, content='menu')]),
                            dict(data, history=[old] + [turn] * 40)):
