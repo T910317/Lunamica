@@ -7,6 +7,7 @@
 
 #include "ane_policy.hpp"
 #include "api_schemas.hpp"
+#include "chat_budget.hpp"
 #include "http_codec.hpp"
 #include "attn_params.hpp"
 #include "memory_governor.hpp"
@@ -1055,6 +1056,38 @@ void test_wave8a_pure_cpp_text_and_fsm() {
         write_tok(R"raw((?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+)raw");
         mi::Tokenizer tok_q4;
         tok_q4.load(tmp_dir, "qwen4");
+        {
+            using namespace mi::server_detail;
+            auto body = mi::parse_json(R"({"messages":[{"role":"user","content":"甲乙，測試"}],"max_tokens":17})");
+            mi::ChatMessage m;
+            m.role = "user";
+            m.content = "甲乙，測試";
+            const size_t n = tok_q4.encode_chat_template({m}, true, "none").size();
+            auto count = qwen4_chat_budget(tok_q4, body, n + 17, "none");
+            check(count.prompt == n && count.reserve == 17 && count.fits(), "budget_exact_boundary");
+            check(!qwen4_chat_budget(tok_q4, body, n + 16, "none").fits(), "budget_preserves_output");
+            check(!qwen4_chat_budget(tok_q4, body, n - 1, "none").fits(), "budget_no_wrap");
+            auto req = mi::parse_json(R"({"messages":[{"role":"user","content":"甲乙，測試"}],"max_completion_tokens":13,"reasoning_effort":"high"})");
+            count = qwen4_chat_budget(tok_q4, req, n + 100, "none");
+            check(count.prompt == tok_q4.encode_chat_template({m}, true, "high").size() && count.reserve == 13, "budget_effort_and_alias");
+            auto tools = mi::parse_json(R"({"messages":[{"role":"user","content":"甲"}],"max_tokens":16,"tools":[{"type":"function","function":{"name":"f"}}],"tool_choice":"required"})");
+            check(qwen4_chat_budget(tok_q4, tools, 196608, "none", true).fits(), "budget_explicit_tools");
+            bool unsupported = false;
+            try { (void)qwen4_chat_budget(tok_q4, tools, 196608, "none", false); }
+            catch (const std::invalid_argument&) { unsupported = true; }
+            check(unsupported, "budget_required_tool_without_support");
+            for (const char* field : {R"("max_tokens":0)", R"("max_tokens":true)", R"("max_tokens":-3)",
+                                      R"("max_tokens":1.5)", R"("max_tokens":9,"max_completion_tokens":10)",
+                                      R"("max_tokens":1,"lunamica_digits":2)", R"("max_tokens":1,"stop":false)",
+                                      R"("stream":true)"}) {
+                bool rejected = false;
+                try {
+                    auto bad = mi::parse_json(std::string(R"({"messages":[{"role":"user","content":"A"}],)") + field + "}");
+                    (void)qwen4_chat_budget(tok_q4, bad, 196608, "none");
+                } catch (const std::invalid_argument&) { rejected = true; }
+                check(rejected, "budget_requires_one_explicit_positive_reserve");
+            }
+        }
         test_held_tool_stream(tok_q4);
 
         const std::string bom_and_utf8 = "\xEF\xBB\xBFHello's 123 \xE4\xB8\xAD\xE6\x96\x87 \xF0\x9F\x8E\x89";
