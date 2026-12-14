@@ -2078,8 +2078,6 @@ bool GenerationRequest::run_locked() {
                                 int resume = checkpoint;
                                 bool handed = false;
                                 bool opened = false;
-                                const bool bonus_probe = saved && backlog && mixed_batch &&
-                                    !window.ordinary(checkpoint, attempts, pause_us, mixed_batch);
                                 const char* source = "retained";
                                 if (saved) {
                                     st.model.set_prefill_cancel_check({});
@@ -2215,7 +2213,10 @@ bool GenerationRequest::run_locked() {
                                     // If credit is exhausted now it may return at a later
                                     // position. Look ahead only to arm the callback. Admission
                                     // always uses actual work, including after snapshot capture.
-                                    const bool skipped = window.retry(checkpoint, resume, bonus_probe, opened);
+                                    // Saving may exhaust an ordinary grant and switch the same
+                                    // probe to a bonus grant. Count actual offers, not the prediction.
+                                    const bool skipped = window.retry(checkpoint, resume, saved && mixed_batch,
+                                                                      opened, attempts);
                                     if (skipped) --yield_round; // no permit was issued at this checkpoint
                                     const bool again = (handed || skipped) && resume == checkpoint &&
                                         (progress ? window.recheck(yield_round, attempts, pause_us, mixed_batch,

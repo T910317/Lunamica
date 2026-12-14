@@ -153,8 +153,8 @@ struct ProgressWindow {
     }
     // A bonus check may expire while saving a snapshot. Never retry a
     // permit already opened (including timeout), or after losing state.
-    bool retry(int checkpoint, int resume, bool probe, bool offered) const {
-        return backlog > 8 && probe && !offered && checkpoint == resume;
+    bool retry(int checkpoint, int resume, bool saved_mixed, bool offered, int used) const {
+        return backlog > 8 && used >= 8 && saved_mixed && !offered && checkpoint == resume;
     }
     bool recheck(int round, int used, int64_t elapsed_us, bool mixed,
                  int prev, int pos, int waiting, int priority = 0) const {

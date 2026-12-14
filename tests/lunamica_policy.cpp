@@ -194,11 +194,20 @@ int main() {
     check(deep.recheck(2, 8, 3600000, true, 86016, 147456, 8, 1));
     check(deep.recheck(2, 8, 4549999, true, 86016, 90112, 8, 0));
     check(!deep.grant(90112, 8, 4550001, true));
-    check(deep.retry(90112, 90112, true, false));
-    check(!deep.retry(90112, 90112, true, true));
-    check(!deep.retry(90112, 90111, true, false));
-    check(!deep.retry(90112, 90112, false, false));
-    check(!w.retry(90112, 90112, true, false));
+    check(deep.retry(90112, 90112, true, false, 8));
+    check(!deep.retry(90112, 90112, true, true, 8));
+    check(!deep.retry(90112, 90111, true, false, 8));
+    check(!deep.retry(90112, 90112, false, false, 8));
+    check(!w.retry(90112, 90112, true, false, 8));
+    // Ordinary credit can expire while saving. The secondary grant
+    // still needs an interactive-only permit, and one text ticket remains.
+    check(deep.ordinary(147456, 8, 4599999, true) > 0);
+    check(deep.ordinary(147456, 8, 4600001, true) == 0);
+    check(deep.grant(147456, 8, 4600001, true) > 0);
+    check(!mi::server_detail::spare_ready(8, 8, 1));
+    check(deep.retry(147456, 147456, true, false, 8));
+    check(!deep.retry(147456, 147456, true, false, 7));
+    check(deep.recheck(2, 8, 4600001, true, 147456, 180224, 8, 1));
     check(deep.recheck(2, 8, 4550001, true, 90112, 94208, 8, 0));
     check(!deep.recheck(2, 8, 3600000, true, 86016, 90112, 0));
     check(!deep.recheck(2, 8, 3600000, true, 86016, 90112, 9));
