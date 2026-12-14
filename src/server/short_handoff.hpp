@@ -50,6 +50,20 @@ inline bool tool_prefix(uint8_t eligible, int32_t start, int32_t cut, int32_t to
 #endif
 }
 
+inline bool cold_guest_cpp(uint8_t eligible, int32_t start, int32_t cut, int32_t total, int32_t behind) {
+    const int64_t tail = int64_t(total) - cut;
+    return eligible == 1 && start == 0 && behind > 0 && total >= 256 && total <= 512 &&
+           cut >= 128 && tail >= 2 && tail < 256;
+}
+
+inline bool cold_guest(uint8_t eligible, int32_t start, int32_t cut, int32_t total, int32_t behind) {
+#ifdef LUNAMICA_RUST
+    return luna_cold_guest_v1(eligible, start, cut, total, behind);
+#else
+    return cold_guest_cpp(eligible, start, cut, total, behind);
+#endif
+}
+
 inline bool tool_span_cpp(uint8_t eligible, int32_t start, int32_t cut, int32_t total) {
     return eligible == 1 && start >= 0 && int64_t(cut) - start >= 4096 && int64_t(total) - cut >= 4096;
 }

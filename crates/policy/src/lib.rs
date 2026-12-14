@@ -48,6 +48,26 @@ pub extern "C" fn luna_tool_prefix_v1(eligible: u8, start: i32, cut: i32, total:
     )
 }
 
+/// A cold borrowed tool may skip its implicit prefix only when another client
+/// is waiting. Keep the last guest and any pre-existing N-1 replay cut intact.
+#[no_mangle]
+pub extern "C" fn luna_cold_guest_v1(
+    eligible: u8,
+    start: i32,
+    cut: i32,
+    total: i32,
+    behind: i32,
+) -> u8 {
+    u8::from(
+        eligible == 1
+            && start == 0
+            && behind > 0
+            && (256..=512).contains(&total)
+            && cut >= 128
+            && (2..256).contains(&(i64::from(total) - i64::from(cut))),
+    )
+}
+
 /// A long system prefix followed by a long tail shares one scheduling window.
 #[no_mangle]
 pub extern "C" fn luna_tool_span_v1(eligible: u8, start: i32, cut: i32, total: i32) -> u8 {
@@ -380,6 +400,19 @@ mod tests {
                 expected
             );
         }
+    }
+    #[test]
+    fn cold_guest_preserves_last_turn_and_replay_split() {
+        assert_eq!(luna_cold_guest_v1(1, 0, 286, 343, 2), 1);
+        assert_eq!(luna_cold_guest_v1(1, 0, 286, 343, 0), 0);
+        assert_eq!(luna_cold_guest_v1(1, 1, 286, 343, 1), 0);
+        assert_eq!(luna_cold_guest_v1(1, 0, 128, 383, 1), 1);
+        assert_eq!(luna_cold_guest_v1(1, 0, 128, 384, 1), 0);
+        assert_eq!(luna_cold_guest_v1(1, 0, 300, 512, 1), 1);
+        assert_eq!(luna_cold_guest_v1(1, 0, 300, 513, 1), 0);
+        assert_eq!(luna_cold_guest_v1(0, 0, 286, 343, 3), 0);
+        assert_eq!(luna_cold_guest_v1(1, 0, 344, 343, 1), 0);
+        assert_eq!(luna_cold_guest_v1(1, 0, 255, 256, 1), 0);
     }
     #[test]
     fn long_tool_suffix_uses_the_same_window() {

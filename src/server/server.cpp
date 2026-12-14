@@ -1766,6 +1766,29 @@ bool GenerationRequest::run_locked() {
                     const int scheduled_end = yield_prefix ? sys_cut : int(prompt_ids.size()) - 1;
                     if (yield_prefix || span_cut) merged_cuts.clear();
 
+                    // A queued tool can spend most of its loan on two separate
+                    // prefills. Keep all explicit cuts, shared cuts and replay
+                    // snapshots. The last guest still seeds its system prefix.
+                    bool join_guest = false;
+                    if (turn.interactive && tool_role == 2 && q4_tools.required &&
+                        night_enabled("LUNAMICA_COLD_GUEST") && !st.model.has_dflash() &&
+                        !use_late && !shared_cut && req_image_hashes.empty() &&
+                        (img_tok < 0 || prompt_ids.back() != img_tok) &&
+                        merged_cuts.size() == 1 && !merged_cuts.front().save_disk &&
+                        !merged_cuts.front().explicit_cache_control &&
+                        merged_cuts.front().pos == static_cast<int>(sys_prefix_len) &&
+                        cache_breakpoints.empty() && tool_breakpoint_indices.empty() &&
+                        std::none_of(msgs.begin(), msgs.end(), [](const auto& m) { return m.cache_breakpoint; })) {
+                        const int behind = st.night_short_waiting.load(std::memory_order_acquire);
+                        join_guest = cold_guest(1, start_idx, merged_cuts.front().pos, int(prompt_ids.size()), behind);
+                        if (join_guest) {
+                            if (night_enabled("MM_NIGHT_TRACE"))
+                                std::fprintf(stderr, "[cold-guest] prompt=%zu cut=%zu behind=%d\n",
+                                             prompt_ids.size(), sys_prefix_len, behind);
+                            merged_cuts.clear();
+                        }
+                    }
+
                     auto salvage_prefill_prefix = [&](int done_pos) {
                         done_pos = std::clamp(done_pos, 0, static_cast<int>(prompt_ids.size()));
                         int salvaged_toks = 0;
@@ -1901,7 +1924,7 @@ bool GenerationRequest::run_locked() {
                         const int tail_len = static_cast<int>(prompt_ids.size()) - cur_pos;
                         const bool last_tok_is_img = (img_tok >= 0 && !prompt_ids.empty() && prompt_ids.back() == img_tok);
                         const size_t rem_imgs = (img_cursor < new_images.size()) ? (new_images.size() - img_cursor) : 0;
-                        if (tail_len >= 256 && prompt_ids.size() >= 256 && !last_tok_is_img) {
+                        if (!join_guest && tail_len >= 256 && prompt_ids.size() >= 256 && !last_tok_is_img) {
                             // Split a long tail into [cur_pos, N-1) and the final token, and snapshot the state
                             // at N-1. restore_best_ram_snapshot() and disk_cache.try_restore() need a state
                             // shorter than the prompt, so a replay of the same prompt restores N-1 tokens and

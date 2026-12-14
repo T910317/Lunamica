@@ -84,6 +84,19 @@ int main() {
             }
         }
     }
+    // Cold guests are allowed to forgo an implicit cache entry only under contention.
+    for (int enabled : {0, 1, 2})
+    for (int start : {-1, 0, 1, 128, INT32_MAX})
+    for (int cut : {INT32_MIN, 0, 127, 128, 256, 286, 510, 511, INT32_MAX})
+    for (int total : {INT32_MIN, 255, 256, 343, 383, 384, 512, 513, INT32_MAX})
+    for (int behind : {-1, 0, 1, 2, 7}) {
+        const bool want = enabled == 1 && start == 0 && behind >= 1 &&
+                          total >= 256 && total <= 512 && cut >= std::max(128, total - 255) &&
+                          cut <= total - 2;
+        check(luna_cold_guest_v1(enabled, start, cut, total, behind) == want);
+        check(mi::server_detail::cold_guest_cpp(enabled, start, cut, total, behind) == want);
+        check(mi::server_detail::cold_guest(enabled, start, cut, total, behind) == want);
+    }
     // A long, implicit system prefix and a short suffix share a single turn.
     for (int eligible : {0, 1, 2})
     for (int start : {INT32_MIN, -1, 0, 225, 226, 4321, INT32_MAX})
