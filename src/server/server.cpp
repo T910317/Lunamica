@@ -1350,7 +1350,8 @@ bool GenerationRequest::parse(std::string& body) {
                 return m.role == "tool" || !m.tool_calls.empty();
             }) ||
             (fixed ? (req.contains("lunamica_prose") || req.contains("stop") || req.contains("stop_sequences") ||
-                      !digits.prepare(req["lunamica_digits"], st.tok, st.model.info().vocab_size, max_tokens))
+                      !digits.prepare(req["lunamica_digits"], st.tok, st.model.info().vocab_size,
+                                      max_tokens, st.model.info().eos_token_ids))
                    : !prose.prepare(req["lunamica_prose"], st.tok, st.model.info().vocab_size))) {
             send_api_error(400, "Bad Request", "invalid_request_error",
                            fixed ? "lunamica_digits needs plain Qwen4 chat, reasoning off, no stop or prose, and width 1..128 within max_tokens"

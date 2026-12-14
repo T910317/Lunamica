@@ -24,7 +24,7 @@ def competing_digit(path):
             f.write(fixture.mm.bf16(value) * groups)
 
 
-def exercise(port, _):
+def exercise(port, _, digit_eos=False):
     def one(label, expected, **changes):
         obj = dict(model=fixture.MODEL, messages=[dict(role="user", content="one")],
                    max_tokens=3, temperature=0, presence_penalty=0, reasoning_effort="none",
@@ -57,6 +57,10 @@ def exercise(port, _):
             c.close()
 
     mode = {"latin_penalty": 4}
+    if digit_eos:
+        one("digit-eos", None, lunamica_digits=3, stream=True)
+        one("eos-recovery", "AAA")
+        return
     one("before", "AAA")
     one("digits-one", "7", lunamica_digits=1)
     one("digits-limited", "777", lunamica_digits=3, stream=True)
@@ -118,3 +122,7 @@ if __name__ == "__main__":
         competing_digit(root / "model")
         fixture.server(Path(sys.argv[1]).resolve(strict=True), root / "model", root / "test", False,
                        probe=exercise)
+        # The loader also reads model stop IDs independently of tokenizer metadata.
+        (root / "model" / "generation_config.json").write_text(json.dumps({"eos_token_id": ord("7")}))
+        fixture.server(Path(sys.argv[1]).resolve(strict=True), root / "model", root / "eos", False,
+                       probe=lambda port, log: exercise(port, log, digit_eos=True))
