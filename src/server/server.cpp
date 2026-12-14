@@ -1963,9 +1963,16 @@ bool GenerationRequest::run_locked() {
                             int yield_round = 0;
                             const bool late8 = first_yield && night_enabled("LUNAMICA_REPEAT_YIELD") &&
                                 night_enabled("LUNAMICA_LATE_SHORT8");
-                            const bool progress = late8 && tail_len > 65536 + 512 &&
-                                night_enabled("LUNAMICA_PROGRESS_YIELD");
-                            const ProgressWindow window{cur_pos, scheduled_end};
+                            const bool renew = late8 && night_enabled("LUNAMICA_PROGRESS_YIELD");
+                            // Sample once before the first handoff. Subsequent arrivals
+                            // cannot grow the ceiling, even if they keep the queue full.
+                            const int initial = renew && night_enabled("LUNAMICA_BURST")
+                                ? st.night_short_waiting.load(std::memory_order_acquire) : 0;
+                            const bool progress = renew && (tail_len > 65536 + 512 || initial > 8);
+                            const ProgressWindow window{cur_pos, scheduled_end, initial};
+                            if (initial > 8 && night_enabled("MM_NIGHT_TRACE"))
+                                std::fprintf(stderr, "[burst] initial=%d base=%d end=%d\n",
+                                             initial, cur_pos, scheduled_end);
                             int attempts = 0;
                             int64_t pause_us = 0;
                             // The old short-only allowance remains unchanged until

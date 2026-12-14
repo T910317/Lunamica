@@ -62,24 +62,30 @@ inline int64_t mixed_loan_us(int used, int64_t elapsed_us) {
 #endif
 }
 
-inline int64_t progress_us_cpp(int fresh, int used, int64_t elapsed_us, uint8_t mixed) {
-    if (fresh < 0 || used < 0 || elapsed_us < 0 || mixed > 1) return 0;
-    const int extra = std::clamp(fresh / 32768 - 1, 0, 4);
+inline int64_t burst_us_cpp(int fresh, int used, int64_t elapsed_us, uint8_t mixed, int initial) {
+    if (fresh < 0 || used < 0 || elapsed_us < 0 || mixed > 1 || initial < 0) return 0;
+    const int burst = std::min(fresh / 2048, std::max(0, initial - 8));
+    const int extra = std::min(4, std::max(fresh / 32768 - 1, burst));
     if (used >= 8 + extra) return 0;
     const int64_t remaining = (mixed ? 4500000 : 2500000) + 500000 * extra - elapsed_us;
     if (!mixed) return remaining > 0 ? 2000000 : 0;
     return remaining >= 400000 ? std::min<int64_t>(2000000, remaining) : 0;
 }
 
+inline int64_t progress_us_cpp(int fresh, int used, int64_t elapsed_us, uint8_t mixed) {
+    return burst_us_cpp(fresh, used, elapsed_us, mixed, 0);
+}
+
 // Positions are absolute. Never credit a cache hit or refill after replay.
 struct ProgressWindow {
     int base, end;
+    int initial = 0;
     int64_t grant(int pos, int used, int64_t elapsed_us, bool mixed) const {
         if (base < 0 || pos < base || pos > end) return 0;
 #ifdef LUNAMICA_RUST
-        return luna_progress_us_v1(pos - base, used, elapsed_us, mixed);
+        return luna_burst_us_v1(pos - base, used, elapsed_us, mixed, initial);
 #else
-        return progress_us_cpp(pos - base, used, elapsed_us, mixed);
+        return burst_us_cpp(pos - base, used, elapsed_us, mixed, initial);
 #endif
     }
     bool recheck(int round, int used, int64_t elapsed_us, bool mixed,

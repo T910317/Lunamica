@@ -96,6 +96,27 @@ int main() {
     // A cached prefix, a nearly finished tail or a spurious wake cannot earn a turn.
     using mi::server_detail::ProgressWindow;
     const ProgressWindow w{81920, 278310};
+    const ProgressWindow burst{81920, 93477, 16};
+    check(burst.grant(83967, 8, 0, true) == 0);
+    check(burst.grant(83968, 8, 4600000, true) == 400000);
+    check(burst.grant(81919, 0, 0, true) == 0);
+    check(burst.grant(93478, 0, 0, true) == 0);
+    check(burst.recheck(2, 8, 4128458, true, 86016, 88064, 8));
+    check(!burst.recheck(2, 8, 4128458, true, 86016, 88063, 8));
+    check(!burst.recheck(3, 11, 0, true, 88064, 90112, 0));
+    check(!burst.recheck(3, 11, 6100001, true, 88064, 90112, 8));
+    check(!burst.recheck(4, 12, 0, true, 90112, 92160, 8));
+    for (int initial : {INT32_MIN, -1, 0, 8, 9, 10, 12, 16, INT32_MAX})
+    for (int rows : {-1, 0, 2047, 2048, 4096, 6144, 8192, 65536, 163840, INT32_MAX})
+    for (int used : {-1, 0, 7, 8, 9, 10, 11, 12})
+    for (int mixed : {0, 1, 2})
+    for (int64_t us : {-1LL, 0LL, 2499999LL, 4100000LL, 4600000LL, 6100000LL, 6100001LL}) {
+        const auto actual = luna_burst_us_v1(rows, used, us, mixed, initial);
+        check(actual == mi::server_detail::burst_us_cpp(rows, used, us, mixed, initial));
+        if (initial >= 0 && initial <= 8) check(actual == luna_progress_us_v1(rows, used, us, mixed));
+        if (rows < 0 || used < 0 || used >= 12 || initial < 0 || mixed > 1 || us < 0) check(!actual);
+        check(actual == 0 || (actual >= 400000 && actual <= 2000000));
+    }
     check(w.recheck(8, 8, 3980000, true, 86016, 163840, 1));
     check(w.recheck(2, 8, 2400000, false, 86016, 163840, 1));
     check(!w.recheck(8, 8, 0, true, 86016, 147455, 1));

@@ -63,10 +63,24 @@ pub extern "C" fn luna_loan_us_v1(used: i32, elapsed_us: i64) -> i64 {
 /// envelope up to 64 Ki tokens. Add at most four invitations and two seconds.
 #[no_mangle]
 pub extern "C" fn luna_progress_us_v1(fresh: i32, used: i32, elapsed_us: i64, mixed: u8) -> i64 {
-    if fresh < 0 || elapsed_us < 0 || mixed > 1 {
+    luna_burst_us_v1(fresh, used, elapsed_us, mixed, 0)
+}
+
+/// The first queue sample cannot grow. Credit earned by a large backlog
+/// and credit earned by a very long prompt share the same upper bound.
+#[no_mangle]
+pub extern "C" fn luna_burst_us_v1(
+    fresh: i32,
+    used: i32,
+    elapsed_us: i64,
+    mixed: u8,
+    initial: i32,
+) -> i64 {
+    if fresh < 0 || elapsed_us < 0 || mixed > 1 || initial < 0 {
         return 0;
     }
-    let extra = (fresh / 32_768 - 1).clamp(0, 4);
+    let burst = (initial - 8).clamp(0, 4).min(fresh / 2048);
+    let extra = (fresh / 32_768 - 1).clamp(burst, 4);
     if !(0..8 + extra).contains(&used) {
         return 0;
     }
@@ -194,6 +208,34 @@ pub extern "C" fn luna_bypass_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn initial_burst_only_earns_time_for_committed_rows() {
+        // The ninth waiter can unlock one ticket, no matter how many arrive later.
+        for (rows, used, elapsed, mixed, initial, expected) in [
+            (2047, 8, 0, 1, 16, 0),
+            (2048, 8, 0, 1, 8, 0),
+            (2048, 8, 4_600_000, 1, 9, 400_000),
+            (2048, 8, 4_600_001, 1, 9, 0),
+            (4096, 9, 0, 1, 9, 0),
+            (4096, 9, 5_100_000, 1, 10, 400_000),
+            (6144, 10, 3_999_999, 0, 15, 2_000_000),
+            (6144, 10, 4_000_000, 0, 15, 0),
+            (8192, 11, 6_100_000, 1, 16, 400_000),
+            (8192, 12, 0, 1, 16, 0),
+            (98304, 10, 0, 1, 8, 0),
+            (98304, 9, 5_100_000, 1, 8, 400_000),
+            (196288, 12, 0, 1, i32::MAX, 0),
+            (196288, 11, 6_100_001, 1, 16, 0),
+            (i32::MAX, 0, 0, 1, i32::MIN, 0),
+            (-1, 0, 0, 0, 12, 0),
+            (2048, 4, 0, 2, 11, 0),
+        ] {
+            assert_eq!(
+                luna_burst_us_v1(rows, used, elapsed, mixed, initial),
+                expected
+            );
+        }
+    }
     #[test]
     fn tool_prefix_edges() {
         assert_eq!(luna_tool_prefix_v1(1, 225, 16636, 16666), 1);
