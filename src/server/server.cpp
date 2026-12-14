@@ -1426,7 +1426,7 @@ bool GenerationRequest::parse(std::string& body) {
                    : !prose.prepare(req["lunamica_prose"], st.tok, st.model.info().vocab_size))) {
             send_api_error(400, "Bad Request", "invalid_request_error",
                            fixed ? "lunamica_digits needs plain Qwen4 chat, reasoning off, no stop or prose, and width 1..128 within max_tokens"
-                                 : "lunamica_prose needs plain Qwen4 chat, reasoning off, latin_penalty 0..20, optional keep and paired discourage_chars/char_penalty");
+                                 : "lunamica_prose needs plain Qwen4 chat, reasoning off, latin_penalty 0..20, optional keep, paired discourage_chars/char_penalty or discourage_phrase/phrase_penalty without exemptions");
             return false;
         }
     }
@@ -2963,6 +2963,7 @@ bool GenerationRequest::run_locked() {
                                 if (is_chat && (piece == "<|im_start|>" || piece == "<|im_end|>" || piece == "<|endoftext|>")) {
                                     return conn_ok && !hit_stop && (gen_count < eff_max_tokens);
                                 }
+                                if (prose.enabled()) prose.observe(piece);
                                 fsm.feed(piece, fsm_events);
                                 dispatch_fsm_events();
                             }

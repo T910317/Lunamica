@@ -3,6 +3,7 @@
 #include "short_handoff.hpp"
 #include "../src/core/snapshot_hold.hpp"
 #include "../src/core/kv_window.hpp"
+#include "../src/server/phrase_cost.hpp"
 #include "timed_order.hpp"
 #include <atomic>
 #include <chrono>
@@ -21,6 +22,42 @@ int main() {
         }
         ++checks;
     };
+    {
+        using mi::server_detail::PhraseCost;
+        const std::string word = "老板";
+        for (size_t split = 1; split < word.size(); ++split) {
+            PhraseCost table;
+            table.start(word, 8.0f);
+            const std::string suffix = word.substr(split);
+            check(!table.index(0, suffix + "娘"));
+            check(!table.index(1, "木板"));
+            check(table.index(2, "找老板娘"));
+            check(!table.index(3, "老闆"));
+            float raw[] = {10, 10, 10, 10};
+            float out[] = {10, 10, 2, 10};
+            table.apply(raw, out);
+            check(out[0] == 10);
+            table.observe("請問");
+            for (size_t i = 0; i < split; ++i) table.observe(word.substr(i, 1));
+            table.apply(raw, out);
+            check(out[0] == 2 && out[1] == 10 && out[2] == 2 && out[3] == 10);
+            out[0] = -5;
+            table.apply(raw, out);
+            check(out[0] == -5);
+            table.observe("木");
+            out[0] = 10;
+            table.apply(raw, out);
+            check(out[0] == 10);
+        }
+        PhraseCost repeat;
+        repeat.start("abab", 3.0f);
+        check(!repeat.index(0, "bab"));
+        repeat.observe("aba");
+        const float zero[1] = {0};
+        float adjusted[1] = {0};
+        repeat.apply(zero, adjusted);
+        check(adjusted[0] == -3);
+    }
     {
         using mi::first_kv_reservation;
         check(first_kv_reservation(16637, 179651, 196608, 2048, true) == 16384);

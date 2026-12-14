@@ -4,6 +4,7 @@
 #include "json.hpp"
 #include "output_fsm.hpp"
 #include "tokenizer.hpp"
+#include "phrase_cost.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -16,6 +17,7 @@ namespace mi::server_detail {
 
 class ProseBias {
     std::vector<float> cost_, scratch_;
+    PhraseCost phrase_;
 
     // Split at leading bytes. A partial scalar from a byte-level token cannot
     // match a complete scalar from the validated preference string.
@@ -29,12 +31,15 @@ class ProseBias {
 public:
     bool enabled() const { return !cost_.empty(); }
 
+    void observe(std::string_view piece) { phrase_.observe(piece); }
+
     bool prepare(const Json& opt, const Tokenizer& tok, int vocab) {
         if (!opt.is_object() || !opt["latin_penalty"].is_number() || vocab <= 0) return false;
         for (const auto& entry : opt.as_object()) {
             if (entry.first != "latin_penalty" && entry.first != "keep" &&
                 entry.first != "schema_keep" && entry.first != "discourage_chars" &&
-                entry.first != "char_penalty") return false;
+                entry.first != "char_penalty" && entry.first != "discourage_phrase" &&
+                entry.first != "phrase_penalty") return false;
         }
         const double penalty = opt["latin_penalty"].as_double();
         if (!std::isfinite(penalty) || penalty < 0 || penalty > 20) return false;
@@ -64,19 +69,36 @@ public:
                 if (bytes > 4096) return false;
             }
         }
-        if (penalty == 0 && chars.empty()) return true;
+        if (opt.contains("discourage_phrase") != opt.contains("phrase_penalty")) return false;
+        if (opt.contains("discourage_phrase")) {
+            // A phrase can span an exempt literal. Reject ambiguous combinations.
+            if (schema || (opt.contains("keep") && !opt["keep"].as_array().empty()) ||
+                !opt["discourage_phrase"].is_string() || !opt["phrase_penalty"].is_number()) return false;
+            const auto& word = opt["discourage_phrase"].as_string();
+            const double cost = opt["phrase_penalty"].as_double();
+            if (word.empty() || word.size() > 32 || mi::text::sanitize_utf8(word) != word ||
+                !std::isfinite(cost) || cost < 0 || cost > 20) return false;
+            for (unsigned char c : word) if (c <= 32 || c == 127) return false;
+            std::string_view rest = word;
+            take_char(rest);
+            if (rest.empty()) return false;
+            if (cost > 0) phrase_.start(word, static_cast<float>(cost));
+        }
+        if (penalty == 0 && chars.empty() && !phrase_.enabled()) return true;
         cost_.assign(vocab, 0);
         scratch_.resize(vocab);
         // Qwen4 byte-level BPE preserves ASCII letters as themselves. Do not
         // interpret the high bytes of partial UTF-8 tokens as Unicode letters.
         for (int i = 0; i < std::min(vocab, tok.vocab_size()); ++i) {
             if (tok.is_special(i)) continue;
-            if (!chars.empty()) {
+            if (!chars.empty() || phrase_.enabled()) {
                 const auto decoded = tok.decode_token(i, true);
-                std::string_view text = decoded;
+                if (phrase_.index(i, decoded))
+                    cost_[i] = static_cast<float>(opt["phrase_penalty"].as_double());
+                std::string_view text = chars.empty() ? std::string_view{} : std::string_view(decoded);
                 while (!text.empty()) {
                     if (chars.count(take_char(text))) {
-                        cost_[i] = static_cast<float>(char_penalty);
+                        cost_[i] = std::max(cost_[i], static_cast<float>(char_penalty));
                         break;
                     }
                 }
@@ -105,6 +127,7 @@ public:
     const float* apply(const float* logits) {
         if (!enabled() || !logits) return logits;
         for (size_t i = 0; i < cost_.size(); ++i) scratch_[i] = logits[i] - cost_[i];
+        phrase_.apply(logits, scratch_.data());
         return scratch_.data();
     }
 };
