@@ -53,7 +53,8 @@ def _stream(raw, model):
             _require(delta == {} and finish in ("stop", "tool_calls"))
         else:
             _require(finish is None)
-            if i == 0 and delta == {"role": "assistant"}:
+            if i == 0:
+                _require(delta == {"role": "assistant"})
                 continue
             if set(delta) == {"content"}:
                 msg["content"] += delta["content"]
