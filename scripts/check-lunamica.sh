@@ -7,7 +7,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 cargo test --workspace --locked --offline
 python3 -m unittest discover -s benchmarks/lunamica
-python3 -m unittest discover -s scripts -p test_preflight.py
+python3 -B -m unittest discover -s scripts -p 'test_*.py'
 for sample in docs/research/abc*/ ; do
     python3 benchmarks/lunamica/report.py "$sample" | diff -u "$sample/summary.json" -
 done
