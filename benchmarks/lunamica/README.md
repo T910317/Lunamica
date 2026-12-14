@@ -156,3 +156,31 @@ reuse. A failed digit-only answer is still a failure even if RAM restoration
 succeeds. Keep partial and missing restorations and record the longest gap
 between content deltas, excluding SSE comments. The hold never blocks
 memory-pressure shedding or a higher-priority checkpoint.
+
+### HT08 per-request output controls
+
+Run `python3 -B tests/ht01/prose.py build/lunamica` on Metal. This uses
+synthetic weights. Check the actual model independently on an isolated server.
+Use ordinary Qwen4 text chat with reasoning disabled. Omit images, tools,
+tool history (including null tool metadata), and structured output fields.
+Choose at most one of the following extensions per request.
+
+- `"lunamica_digits": 6` requests exactly six ASCII digits. The width is
+  an integer from 1 to 128. Leave at least that many tokens in both the
+  generation budget and context. Omit stop fields. Only use this when the
+  application already knows the answer exists and knows its width. A valid
+  string can be wrong. This mode cannot abstain.
+- `"lunamica_prose": {"latin_penalty": 0, "discourage_chars": "适", "char_penalty": 6}`
+  gives a soft penalty to tokens containing a complete listed character.
+  The paired fields accept a nonempty UTF-8 string of at most 4096 bytes
+  and a finite penalty from 0 to 20. The larger of the two penalties applies.
+  Exempt pieces in a keep list take precedence. Split byte sequences and
+  context-dependent spelling remain possible. Leave these options off for
+  code, quotations and unknown content.
+
+For the adapter, a selected room, `taiwan_chars=True` on construction and
+`pure_prose=True` on the host call to `prepare` are all required to add
+the character preference. No client payload flag enables it automatically.
+Compare raw replies with identical prompts, report per-field accuracy as
+well as syntax, and retain failed responses. Do not trim output when
+checking exact values. Older binaries may silently ignore unknown fields.
