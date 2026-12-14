@@ -1,5 +1,6 @@
 // Differential tests at the C boundary using the historical v8 conditions.
 #include "lunamica_policy.h"
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <initializer_list>
@@ -46,6 +47,33 @@ int main() {
             100*accepted <= (early ? 35 : 40)*drafted &&
             us >= (early ? 7500 : 6650)*produced && 2*produced <= (early ? 3 : 4)*rounds;
         check(luna_bypass_v1(enabled, remaining, rounds, drafted, accepted, produced, us) == want);
+    }
+    // SSD checkpoint admission: limits first, then reuse * (prefill - read) > write.
+    for (int enabled : {0, 1})
+    for (uint64_t tokens : {0ull, 1023ull, 1024ull, 65536ull})
+    for (uint64_t bytes : {0ull, 100ull, 1001ull})
+    for (uint64_t cap : {0ull, 1000ull})
+    for (uint64_t written : {0ull, 900ull, 901ull})
+    for (uint64_t budget : {0ull, 1000ull})
+    for (uint64_t free_bytes : {0ull, 599ull, 600ull})
+    for (uint64_t min_free : {0ull, 500ull})
+    for (uint32_t reuse : {0u, 1u, 2u, 3u})
+    for (uint64_t read_us : {0ull, 300ull, 900ull, 2000ull})
+    for (uint64_t write_us : {0ull, 1000ull, 1200ull}) {
+        const uint64_t prefill_us = 900;
+        int want;
+        if (enabled != 1) want = 0;
+        else if (tokens == 0 || bytes == 0) want = -6;
+        else if (tokens < 1024) want = -1;
+        else if (cap > 0 && bytes > cap) want = -2;
+        else if (budget > 0 && written + bytes > budget) want = -3;
+        else if (min_free > 0 && free_bytes < bytes + min_free) want = -4;
+        else {
+            const uint64_t gain = prefill_us > read_us ? prefill_us - read_us : 0;
+            want = uint64_t(reuse) * gain > write_us ? 1 : -5;
+        }
+        check(luna_disk_v1(enabled, tokens, 1024, bytes, cap, written, budget, free_bytes,
+                           min_free, reuse, prefill_us, write_us, read_us) == want);
     }
     std::cout << "C ABI cases passed: " << checks << '\n';
 }
