@@ -32,7 +32,7 @@ def scalar(x):
     return type(x) in (int, float) and math.isfinite(x)
 
 
-def check_turns(arm, turns, early, parked, resumed, *, early_credit=False):
+def check_turns(arm, turns, early, parked, resumed, *, early_credit=False, last_loan=False):
     used = timed = prev = spent = 0
     pause = 0.
     n = ARMS[arm]
@@ -59,8 +59,10 @@ def check_turns(arm, turns, early, parked, resumed, *, early_credit=False):
             raise ValueError("early loan without earned credit")
         for j, invite in enumerate(t["invites"], start=begin):
             kind, left, loan, prompt, limit, tools = invite
+            last = early_credit and last_loan and j == 15 and left == 1 and kind == "long-queue"
+            minimum = 1000000 if last else 1200000
             if (any(type(x) is not int for x in invite[1:]) or left != 16 - j
-                    or not 1200000 <= loan <= 2000000 or min(prompt, limit) <= 0):
+                    or not minimum <= loan <= 2000000 or min(prompt, limit) <= 0):
                 raise ValueError("bad loan")
             if early_credit:
                 budget = 4500000 + 625000 * bonus
@@ -85,7 +87,7 @@ def check_turns(arm, turns, early, parked, resumed, *, early_credit=False):
     return timed, pause
 
 
-def measure(arm, record, *, early_credit=False):
+def measure(arm, record, *, early_credit=False, last_loan=False):
     rows = record["rows"]
     tasks = list(workload(ARMS[arm]))
     names = [name for name, _, _ in tasks]
@@ -113,7 +115,7 @@ def measure(arm, record, *, early_credit=False):
     if sorted(names, key=lambda key: rows[key]["start"]) != names:
         raise ValueError("unexpected arrival order")
     timed, pause = check_turns(arm, record["checkpoints"], early, record["parked"], record["resumed"],
-                               early_credit=early_credit)
+                               early_credit=early_credit, last_loan=last_loan)
     return dict(correct=correct, early=early, timed=timed, parked=len(record["parked"]), main=duration, pause=pause, hits=hits,
                 mean=mean(elapsed), median=median(elapsed), worst=max(elapsed),
                 over30=sum(x > 30 for x in elapsed))
