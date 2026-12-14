@@ -317,6 +317,22 @@ int main() {
     check(earned.recheck(3, 7, 4550001, true, 90112, 94208, 9));
     check(earned.grant(81920 + 65536, 7, 4155069, true) == 844931);
     check(earned.grant(90112, 8, 4155069, true) == deep.grant(90112, 8, 4155069, true));
+    const ProgressWindow last{81920, 278310, 0, 16, 0, 0, 99, true};
+    const ProgressWindow no_deadline{81920, 278310, 0, 16, 0, 0, 0, true};
+    check(last.recheck(7, 15, 8319873, true, 100352, 102400, 1));
+    check(!last.recheck(7, 15, 8319873, true, 100352, 102400, 2));
+    check(!last.recheck(7, 15, 8319873, true, 100352, 102400, 1, 1, 1));
+    check(!last.recheck(7, 15, 8319873, true, 100352, 102400, 0));
+    check(!last.recheck(7, 15, 8319873, true, 100352, 102399, 1));
+    check(last.grant(102400, 15, 8319873, true) == 1180127);
+    check(!no_deadline.grant(102400, 15, 8319873, true));
+    check(!earned.grant(102400, 15, 8319873, true));
+    check(!last.grant(102400, 15, 8500001, true));
+    check(!last.grant(102400, 14, 8319873, true));
+    check(!last.grant(102400, 16, 8319873, true));
+    check(!last.grant(102400, 15, 8319873, false));
+    check(!last.retry(102400, 102400, true, true, 15));
+    check(!last.retry(102400, 102399, true, false, 15));
     const ProgressWindow ninth{81920, 278310, 0, 16, 9, 77};
     check(ninth.recheck(2, 8, 2000000, true, 86016, 90112, 8, 1, 1));
     check(!ninth.recheck(2, 8, 2000000, true, 86016, 90112, 8, 1, 0));
@@ -380,7 +396,10 @@ int main() {
     for (int n : {-1, 0, 8, 9, 12, 16, INT32_MAX})
     for (int fresh : {INT32_MIN, -1, 8191, 8192, 12288, 20480, 65536, INT32_MAX})
     for (int used : {-1, 0, 7, 8, 9, 10, 12, 15, 16, INT32_MAX})
-    for (int64_t us : {-1LL, 0LL, 4550000LL, 4550001LL, 8300000LL, 8300001LL, 9500000LL}) {
+    for (int64_t us : {-1LL, 0LL, 4550000LL, 4550001LL, 8300000LL, 8300001LL, 8319873LL, 8500000LL, 8500001LL, 9500000LL}) {
+        const auto tail = luna_last_us_v1(fresh, used, us, n);
+        check(tail == mi::server_detail::last_us_cpp(fresh, used, us, n));
+        check(!tail || (tail >= 1000000 && tail <= 2000000 && us + tail <= 9500000 && n == used + 1));
         const auto early = luna_early_us_v1(fresh, used, us, n);
         check(early == mi::server_detail::early_us_cpp(fresh, used, us, n));
         check(!early || (early >= 1200000 && early <= 2000000 && us + early <= 9500000));

@@ -121,12 +121,18 @@ inline int64_t progress_us_cpp(int fresh, int used, int64_t elapsed_us, uint8_t 
     return burst_us_cpp(fresh, used, elapsed_us, mixed, 0);
 }
 
-inline int64_t earned_us_cpp(int fresh, int used, int64_t elapsed_us, int initial) {
+inline int64_t earned_us_cpp(int fresh, int used, int64_t elapsed_us, int initial,
+                             int64_t minimum = 1200000) {
     if (fresh < 8192 || used < 1 || used >= 16 || elapsed_us < 0 || initial <= 8 || initial <= used) return 0;
     const int bonus = std::min({initial - 8, 8, 2 * (fresh / 4096 - 1)});
     const int64_t remaining = 4500000 + 625000 * bonus - elapsed_us;
-    if (used >= 8 + bonus || remaining < 1200000) return 0;
+    if (used >= 8 + bonus || remaining < minimum) return 0;
     return std::min<int64_t>(remaining, 2000000);
+}
+
+inline int64_t last_us_cpp(int fresh, int used, int64_t elapsed_us, int initial) {
+    if (used < 8 || used >= 16 || initial != used + 1) return 0;
+    return earned_us_cpp(fresh, used, elapsed_us, initial, 1000000);
 }
 
 inline int64_t backlog_us_cpp(int fresh, int used, int64_t elapsed_us, int initial) {
@@ -168,6 +174,7 @@ struct ProgressWindow {
     int priority_initial = 0;
     uint64_t through = 0;
     uint64_t interactive_through = 0;
+    bool last_loan = false;
     bool timed_text(int left, int waiting, int priority, int safe) const {
         if (!through) return false;
 #ifdef LUNAMICA_RUST
@@ -195,6 +202,13 @@ struct ProgressWindow {
             return luna_early_us_v1(pos - base, used, elapsed_us, backlog);
 #else
             return early_us_cpp(pos - base, used, elapsed_us, backlog);
+#endif
+        }
+        if (last_loan && interactive_through && used >= 8 && used < 16 && backlog == used + 1) {
+#ifdef LUNAMICA_RUST
+            return luna_last_us_v1(pos - base, used, elapsed_us, backlog);
+#else
+            return last_us_cpp(pos - base, used, elapsed_us, backlog);
 #endif
         }
 #ifdef LUNAMICA_RUST

@@ -91,7 +91,7 @@ pub extern "C" fn luna_backlog_us_v1(fresh: i32, used: i32, elapsed_us: i64, ini
     if used < 8 {
         return 0;
     }
-    earned_us(fresh, used, elapsed_us, initial)
+    earned_us(fresh, used, elapsed_us, initial, 1_200_000)
 }
 
 /// A long mixed queue can exhaust the clock before all eight ordinary
@@ -101,16 +101,26 @@ pub extern "C" fn luna_early_us_v1(fresh: i32, used: i32, elapsed_us: i64, initi
     if !(1..8).contains(&used) || luna_progress_us_v1(fresh, used, elapsed_us, 1) > 0 {
         return 0;
     }
-    earned_us(fresh, used, elapsed_us, initial)
+    earned_us(fresh, used, elapsed_us, initial, 1_200_000)
 }
 
-fn earned_us(fresh: i32, used: i32, elapsed_us: i64, initial: i32) -> i64 {
+/// Lower the minimum useful slice for the last eligible invitation only.
+/// The caller must recheck the live queue and frozen ticket limit.
+#[no_mangle]
+pub extern "C" fn luna_last_us_v1(fresh: i32, used: i32, elapsed_us: i64, initial: i32) -> i64 {
+    if !(8..16).contains(&used) || initial != used + 1 {
+        return 0;
+    }
+    earned_us(fresh, used, elapsed_us, initial, 1_000_000)
+}
+
+fn earned_us(fresh: i32, used: i32, elapsed_us: i64, initial: i32, minimum: i64) -> i64 {
     if fresh < 8192 || used >= 16 || elapsed_us < 0 || initial <= 8 || initial <= used {
         return 0;
     }
     let bonus = (initial - 8).min(8).min(2 * (fresh / 4096 - 1));
     let remaining = 4_500_000 + i64::from(bonus) * 625_000 - elapsed_us;
-    if used >= 8 + bonus || remaining < 1_200_000 {
+    if used >= 8 + bonus || remaining < minimum {
         return 0;
     }
     remaining.min(2_000_000)
@@ -509,6 +519,27 @@ mod tests {
             (i32::MAX, 7, i64::MAX, i32::MAX, 0),
         ] {
             assert_eq!(luna_early_us_v1(fresh, used, elapsed, queue), expected);
+        }
+    }
+
+    #[test]
+    fn last_loan_stays_within_the_same_clock() {
+        for (fresh, used, elapsed, queue, grant) in [
+            (20480, 15, 8_319_873, 16, 1_180_127),
+            (20480, 15, 8_500_000, 16, 1_000_000),
+            (20480, 15, 8_500_001, 16, 0),
+            (20480, 15, 8_300_000, 16, 1_200_000),
+            (20479, 15, 8_319_873, 16, 0),
+            (20480, 14, 8_319_873, 16, 0),
+            (20480, 15, 8_319_873, 17, 0),
+            (8192, 8, 4_125_000, 9, 1_000_000),
+            (8192, 8, 4_125_001, 9, 0),
+            (8192, 7, 4_125_000, 8, 0),
+            (20480, 15, -1, 16, 0),
+            (20480, 15, i64::MAX, 16, 0),
+            (20480, i32::MAX, 0, i32::MIN, 0),
+        ] {
+            assert_eq!(luna_last_us_v1(fresh, used, elapsed, queue), grant);
         }
     }
 

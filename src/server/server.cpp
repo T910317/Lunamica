@@ -2095,7 +2095,8 @@ bool GenerationRequest::run_locked() {
                             const uint64_t through = backlog ? queue.through : 0;
                             const ProgressWindow window{cur_pos, scheduled_end, initial, backlog,
                                                         first_priority, through,
-                                                        backlog && early_credit ? queue.last : 0};
+                                                        backlog && early_credit ? queue.last : 0,
+                                                        night_enabled("LUNAMICA_LAST_LOAN")};
                             if (initial > 8 && night_enabled("MM_NIGHT_TRACE"))
                                 std::fprintf(stderr, "[burst] initial=%d base=%d end=%d\n",
                                              initial, cur_pos, scheduled_end);
