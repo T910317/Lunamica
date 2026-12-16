@@ -106,6 +106,9 @@ struct Core {
     Dims d;
     MoeShape shape;
     HtMoe native;
+#ifdef HT_MOE_DISPATCH_TEST
+    id<MTLComputePipelineState> observed_gu = nil;
+#endif
     bool tile_reported = false;
     bool tile64_reported = false;
     id<MTLComputePipelineState> pso[MOE_COUNT] = {};
@@ -372,7 +375,10 @@ struct Core {
             [enc dispatchThreadgroups:MTLSizeMake(width, d.E, 1) threadsPerThreadgroup:tg];
         };
         id<MTLComputePipelineState> gate_up = large ? native.tile64_gu : (tile ? native.tile_gu : native.gu);
-        [enc setComputePipelineState:(dec && native.decode_gu) ? native.decode_gu : gate_up];
+#ifdef HT_MOE_DISPATCH_TEST
+        observed_gu = gate_up;
+#endif
+        [enc setComputePipelineState:gate_up];
         bind_buffers(enc, {w.gate.w, w.gate.s, w.gate.b, w.up.w, w.up.s, w.up.b,
                            w.sh_gate.w, w.sh_gate.s, w.sh_gate.b, w.sh_up.w, w.sh_up.s, w.sh_up.b,
                            x, idx, mid, sorted, items, nitems});

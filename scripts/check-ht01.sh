@@ -81,6 +81,4 @@ stage=moe_mixed_tile
 "$cxx" "${objc[@]}" "$tests/ht_moe_compare.mm" "${common[@]}" -o ht_moe_compare
 ./ht_moe_compare
 ./ht_moe_compare --full
-stage=moe_registers
-LUNAMICA_FAST_MOE_REG=1 ./ht_moe_compare --full --fast-only
 echo 'PASS HT01 synthetic CPU and Metal component tests (no model loaded)'
