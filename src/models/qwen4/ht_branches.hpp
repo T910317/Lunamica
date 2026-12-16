@@ -15,7 +15,7 @@
 
 namespace q4m {
 class HtBranches {
-    id<MTLComputePipelineState> vec_ = nil, tiled_ = nil, q8_ = nil, q8_reg_ = nil, vec8_ = nil;
+    id<MTLComputePipelineState> vec_ = nil, tiled_ = nil, q8_ = nil, q8_reg_ = nil, vec8_ = nil, gdn_ = nil;
     struct Args {
         uint32_t m, n, k, bits, head, write;
     };
@@ -248,6 +248,30 @@ kernel void ht_vec8(const device uchar* w [[buffer(0)]], const device uchar* s [
     const float val=simd_sum(accum.x+accum.y);
     if (lane==0u) y[col]=val;
 }
+
+// Two 32x2048 BF16 projections. Supply both scratch arrays in a single
+// dispatch, preserving the vector kernel's pair and reduction order.
+kernel void ht_gdn_decode(const device uchar* aw [[buffer(0)]], const device uchar* bw [[buffer(1)]],
+                          const device half* x [[buffer(2)]], device float* a [[buffer(3)]], device float* b [[buffer(4)]],
+                          uint tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],
+                          uint sg [[simdgroup_index_in_threadgroup]]) {
+    const uint out=tg*2u+sg;
+    const uint col=out%32u;
+    const device uchar* w=out<32u ? aw : bw;
+    device float* y=out<32u ? a : b;
+    float2 acc=0.f;
+    for (uint start=0;start<2048u;start+=256u) {
+        #pragma unroll
+        for (uint i=0;i<4;i++) {
+            const uint k=start+i*64u+lane*2u, wi=col*2048u+k;
+            const float2 h=float2(*(const device packed_half2*)(x+k));
+            const float2 weight=float2(read_bf(w,wi),read_bf(w,wi+1u));
+            acc=fma(weight,h,acc);
+        }
+    }
+    const float val=simd_sum(acc.x+acc.y);
+    if (lane==0u) y[col]=val;
+}
 )MSL";
 
 public:
@@ -286,6 +310,9 @@ public:
             const char* decode = std::getenv("LUNAMICA_FAST_DECODE");
             if (decode && std::strcmp(decode, "1") == 0)
                 vec8_ = make(@"ht_vec8", 128);
+            const char* gdn = std::getenv("LUNAMICA_FAST_GDN");
+            if (vec8_ && gdn && std::strcmp(gdn, "1") == 0)
+                gdn_ = make(@"ht_gdn_decode", 64);
             tiled_ = make(@"ht_tiled", 128);
             const char* flag = std::getenv("LUNAMICA_Q8_PREFILL");
             if (flag && std::strcmp(flag, "1") == 0)
@@ -294,6 +321,21 @@ public:
             if (q8_ && reg && std::strcmp(reg, "1") == 0)
                 q8_reg_ = make(@"ht_q8_reg", 128);
         }
+    }
+
+    template<class Weight>
+    bool try_gdn_gates(id<MTLComputeCommandEncoder> enc, const Weight& a, const Weight& b, id x,
+                       id out_a, id out_b, uint32_t rows) const {
+        if (!gdn_ || rows != 1u) return false;
+        const auto fits=[](const auto& v) {
+            return v.bits == 16u && !v.experts && v.in == 2048u && v.out == 32u &&
+                   v.w.valid() && v.w.dtype == mi::DType::BF16 && v.w.nbytes == 32u*2048u*2u;
+        };
+        if (!fits(a) || !fits(b)) return false;
+        [enc setComputePipelineState:gdn_];
+        bind_buffers(enc, {a.w,b.w,x,out_a,out_b});
+        [enc dispatchThreadgroups:MTLSizeMake(32,1,1) threadsPerThreadgroup:MTLSizeMake(64,1,1)];
+        return true;
     }
 
     template<class Weight>

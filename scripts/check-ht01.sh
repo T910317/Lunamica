@@ -49,6 +49,9 @@ stage=q8_prefill
 stage=q8_decode
 "$cxx" "${objc[@]}" "$tests/ht_q8_decode.mm" "${link[@]}" -o ht_q8_decode
 ./ht_q8_decode
+stage=gdn_decode
+"$cxx" "${objc[@]}" "$tests/ht_gdn_decode.mm" "${link[@]}" -o ht_gdn_decode
+./ht_gdn_decode
 stage=metal_ctx
 "$cxx" "${objc[@]}" -c "$src/core/metal_ctx.mm" -o metal_ctx.o
 common=(metal_ctx.o safetensors.o "${link[@]}")

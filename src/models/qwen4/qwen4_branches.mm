@@ -798,8 +798,10 @@ void Branches::encode_gdn_core(id<MTLComputeCommandEncoder> enc, const GdnWeight
     if (w.a.bits != 4u || w.b.bits != 4u) {
         if (w.a.bits == 4u || w.b.bits == 4u)
             throw std::runtime_error("qwen4 HT: GDN a and b cannot mix Q4 with other formats");
-        encode_linear(enc, w.a, x, 0, I.a, 0, M);
-        encode_linear(enc, w.b, x, 0, I.b, 0, M);
+        if (!I.ht.try_gdn_gates(enc,w.a,w.b,x,I.a,I.b,M)) {
+            encode_linear(enc, w.a, x, 0, I.a, 0, M);
+            encode_linear(enc, w.b, x, 0, I.b, 0, M);
+        }
     } else {   // a and b [M, Hv] (float32)
         const QmmParams qp{M, d.Hv, d.D, 0u};
         [enc setComputePipelineState:(id<MTLComputePipelineState>)(M <= 8u ? I.ab8 : I.ab16)];
