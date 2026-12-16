@@ -17,6 +17,7 @@ struct HtMoe {
     id<MTLComputePipelineState> shared = nil, gu = nil, down = nil, decode = nil;
     id<MTLComputePipelineState> tile_gu = nil, tile_down = nil;
     id<MTLComputePipelineState> decode_gu = nil;
+    bool registers = false;
     id<MTLComputePipelineState> tile64_gu = nil, tile64_down = nil;
 
     void prepare(id<MTLDevice> dev, const Dims& d) {
@@ -207,10 +208,25 @@ kernel void ht_decode(
                 // Keep BM32 available for short expert tails and if either
                 // optional pipeline cannot be compiled on this device.
                 try {
-                    const std::string tag64 = "ht_moe_tile64";
-                    id lib64 = mi::MetalContext::compile_source_cached(dev, tag64, "#define HT_BM64 1\n" + src);
+                    const char* reg = std::getenv("LUNAMICA_FAST_MOE_REG");
+                    const bool direct = reg && !std::strcmp(reg, "1");
+                    const std::string tag64 = direct ? "ht_moe_reg64" : "ht_moe_tile64";
+                    const std::string define = direct ? "#define HT_MOE_REG 1\n" : "";
+                    id lib64 = mi::MetalContext::compile_source_cached(dev, tag64, define + "#define HT_BM64 1\n" + src);
                     tile64_gu = pipeline(tag64, lib64, "ht_tile_gu");
                     tile64_down = pipeline(tag64, lib64, "ht_tile_down");
+                    if (direct) {
+                        // BM32 also handles the short tail of a BM64 expert. Only
+                        // replace the existing pair after both have compiled.
+                        const std::string tag32 = "ht_moe_reg32";
+                        id lib32 = mi::MetalContext::compile_source_cached(dev, tag32, define + src);
+                        id<MTLComputePipelineState> gu32 = pipeline(tag32, lib32, "ht_tile_gu");
+                        id<MTLComputePipelineState> down32 = pipeline(tag32, lib32, "ht_tile_down");
+                        tile_gu = gu32;
+                        tile_down = down32;
+                        registers = true;
+                        std::fprintf(stderr, "[qwen4] mixed MoE BM32/BM64 register pipelines ready\n");
+                    }
                 } catch (const std::runtime_error& e) {
                     tile64_gu = tile64_down = nil;
                     std::fprintf(stderr, "[qwen4] mixed BM64 unavailable, retaining BM32: %s\n", e.what());
