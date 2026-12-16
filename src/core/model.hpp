@@ -40,6 +40,11 @@ struct ModelInfo {
     size_t mapped_weight_bytes = 0;
     size_t kv_cache_bytes = 0;
     double load_time_ms = 0.0;
+    // Optional MICACHE3 state bound, independent of resident RAM and the cache key.
+    struct DiskStateBound {
+        uint64_t fixed = 0;
+        uint64_t per_token = 0;
+    } disk_state;
 };
 
 struct StepStats {

@@ -1005,6 +1005,20 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
     }
     info.mapped_weight_bytes = I.store.total_mapped_bytes();
     I.gdn_state_bytes = size_t(n_gdn) * (size_t(bd.conv_kernel - 1) * bd.C() + size_t(bd.Hv) * bd.Dv * bd.Dk) * 4u;
+    if (const char* flag = std::getenv("LUNAMICA_QWEN4_DISK_ACCOUNTING"); flag && std::strcmp(flag, "1") == 0) {
+        uint64_t ple_bytes = 0;
+        for (const auto& p : I.ples) {
+            std::vector<int64_t> hist;
+            bool valid = false;
+            p->get_host_state(hist, valid);
+            ple_bytes += micache_align16(8 + hist.size() * sizeof(int64_t)) + micache_align16(p->conv_state_bytes());
+        }
+        const uint64_t mtp_hidden = I.mtp.on ? size_t(dm.HC) * dm.D * sizeof(float) : 0;
+        info.disk_state = q4m::disk_state_bound(bd, I.kv.size(), I.gdn_state_bytes, ple_bytes, mtp_hidden, I.mtp_has_qsa);
+        std::fprintf(stderr, "[qwen4] disk state bound: %llu fixed + %llu bytes/token\n",
+                     static_cast<unsigned long long>(info.disk_state.fixed),
+                     static_cast<unsigned long long>(info.disk_state.per_token));
+    }
     I.update_kv_cache_bytes();
     info.load_time_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }

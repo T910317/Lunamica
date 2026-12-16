@@ -479,6 +479,7 @@ struct Q4DiskPos3dTail {
     uint32_t has_partial_pos3d;
 };
 static_assert(sizeof(Q4DiskPos3dTail) == 16, "Q4DiskPos3dTail size");
+static_assert(((sizeof(Q4DiskStateMeta) + 15u) & ~size_t{15}) + sizeof(Q4DiskPos3dTail) == q4m::kDiskMetaBound);
 
 }  // namespace
 

@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "prefix_cache.hpp"
+#include "qwen4.hpp"
 #include "sampler.hpp"
 #include "suffix_cache.hpp"
 #include "wide_dag.hpp"
@@ -1398,6 +1399,7 @@ bool test_prefix_cache_true_lru() {
 
     class LruStubModel final : public Model {
     public:
+        explicit LruStubModel(ModelInfo info) : info_(std::move(info)) {}
         LruStubModel() {
             info_.arch = "qwen38_test_lru";
             info_.model_dir = "/tmp/mometal_lru_stub_model";
@@ -1557,6 +1559,64 @@ bool test_prefix_cache_true_lru() {
         CHECK(fs::exists(pA), "Case (b): RAM-touched MRU checkpoint A was evicted");
         CHECK(!fs::exists(pB), "Case (b): LRU checkpoint B should have been evicted");
         CHECK(fs::exists(pC), "Case (b): newly saved checkpoint C missing");
+    }
+
+    // Exercise the real pre-write LRU, with tiny stub files instead of allocating a full Qwen4 checkpoint.
+    // 30 FP32 recurrent states and 10 QSA layers. Include the larger v2 position tail in the bound.
+    const std::vector<int> long_prefix(8192, 5);
+    constexpr uint64_t gdn_bytes = 30ull * (3 * 8192 + 32 * 128 * 128) * 4;
+    constexpr uint64_t fixed_bytes = 80 + 16 + gdn_bytes + 10 * 4 * 128 * 4;
+    const uint64_t header = micache_align16(sizeof(PrefixCacheHeader) + sizeof(MultimodalCacheMeta) +
+                                            sizeof(MicacheV3Ext) + long_prefix.size() * sizeof(int));
+    const struct { const char* label; uint32_t bits, per_token; } layouts[] = {
+        {"kv4", 4, 6400}, {"kv8", 8, 11520}, {"f16", 16, 21120}
+    };
+    for (auto [label, bits, per_token] : layouts) {
+        ModelInfo info = model.info();
+        info.arch = "qwen4";
+        info.num_layers = 40;
+        info.max_seq_len = 1048576;
+        info.quant_desc = std::string("6/8-bit affine g64 + bf16 (mlx), ") + label + " KV";
+        info.kv_cache_bytes = 12ull << 30; // RAM capacity can dwarf active state.
+        q4m::BranchDims dims;
+        dims.bkeys_f16 = true;
+        dims.kv_bits = bits;
+        const uint64_t original_hash = compute_model_hash(info);
+        info.disk_state = q4m::disk_state_bound(dims, 10, gdn_bytes, 0, 0, false);
+        CHECK(compute_model_hash(info) == original_hash, "accounting must not change cache identity");
+        const uint64_t incoming = header + fixed_bytes + per_token * long_prefix.size();
+        for (int scenario : {0, 1, 2}) {
+            const bool legacy = scenario == 2;
+            if (legacy) info.disk_state = {};
+            LruStubModel q4(info);
+            const fs::path dir = base_tmp / (std::string(label) + std::to_string(scenario));
+            PrefixCacheManager cache(dir.string(), incoming + file_size - (scenario == 1));
+            CHECK(cache.save(q4, toks_A), "failed to save prior prefix");
+            CHECK(cache.save(q4, long_prefix), "failed to save long prefix");
+            // Exact fit keeps A. One byte short evicts A. The legacy estimate always evicts A here.
+            CHECK(cache.touch_prefix(q4, toks_A) == (scenario == 0),
+                  "Qwen4 %s pre-write LRU mismatch, scenario=%d", label, scenario);
+        }
+    }
+    // Non-default shape: two indexed layers, four KV heads, FP32 block keys,
+    // PLE and an MTP attention state with or without its own indexer.
+    q4m::BranchDims dims;
+    dims.kv_bits = 8;
+    dims.Hkv = 4;
+    dims.bkeys_f16 = false;
+    constexpr uint64_t ple = 32 + 4096, hidden = 4 * 2048 * 4;
+    for (bool indexed_mtp : {false, true}) {
+        const auto bound = q4m::disk_state_bound(dims, 2, gdn_bytes, ple, hidden, indexed_mtp);
+        const uint64_t indexed = indexed_mtp ? 3 : 2;
+        for (uint64_t n : {1u, 3u, 4u, 5u, 8191u, 1048576u}) {
+            const uint64_t payload = 3 * 2 * n * 4 * (256 + 16);
+            const uint64_t keys = indexed * (n / 4) * 128 * 4;
+            const uint64_t tail = indexed * std::min<uint64_t>(n, 4) * 128 * 4;
+            const uint64_t serialized = 96 + gdn_bytes + ple + 2 * hidden + payload + keys + tail;
+            const uint64_t reserved = bound.fixed + n * bound.per_token;
+            CHECK(reserved >= serialized && (n % 4 != 0 || reserved == serialized),
+                  "Qwen4 disk bound incorrect at %llu tokens", static_cast<unsigned long long>(n));
+        }
     }
 
     // (c) Prefix reuse for an identical prompt. try_restore() accepts only a prefix shorter than the prompt,

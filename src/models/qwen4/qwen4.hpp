@@ -43,6 +43,27 @@ struct BranchDims {
     uint32_t C() const { return 2 * Hk * Dk + Hv * Dv; }   // channels of in_proj_qkv and the conv
 };
 
+// Padded v2 metadata, checked against the serializer in qwen4_state.mm.
+inline constexpr uint64_t kDiskMetaBound = 96;
+
+// Upper bound for save_state_to_file. Count active K/V rows, not allocated
+// slabs. Reserve the full tail, a complete MTP prefix and pro-rata block keys
+// even when the last block is incomplete. DFlash rings only live in RAM.
+inline mi::ModelInfo::DiskStateBound disk_state_bound(const BranchDims& d, uint64_t attention_states,
+                                                      uint64_t gdn_bytes, uint64_t ple_bytes,
+                                                      uint64_t mtp_hidden_bytes, bool mtp_has_qsa) {
+    const bool mtp = mtp_hidden_bytes != 0;
+    const uint64_t heads = (attention_states + mtp) * d.Hkv;
+    const uint64_t payload = uint64_t(d.Dh) * d.kv_bits / 8;
+    const uint64_t scale_bias = d.kv_bits < 16 ? (d.Dh / 64) * 2 * sizeof(uint16_t) : 0;
+    const uint64_t indexed = d.qsa ? attention_states + (mtp && mtp_has_qsa) : 0;
+    const uint64_t tail = indexed * d.qsa_dims.compress * d.qsa_dims.ID * sizeof(float);
+    const uint64_t block = indexed * d.qsa_dims.ID * (d.bkeys_f16 ? 2u : 4u);
+    const uint64_t keys = indexed ? (block + d.qsa_dims.compress - 1) / d.qsa_dims.compress : 0;
+    return {kDiskMetaBound + gdn_bytes + ple_bytes + tail + 2 * mtp_hidden_bytes,
+            2 * heads * (payload + scale_bias) + keys};
+}
+
 // GatedDeltaNet weights ("model.layers.<i>.linear_attn").
 struct GdnWeights {
     Q4W qkv, z, a, b, out;        // in_proj_qkv [C, D], in_proj_z [Hv Dv, D], in_proj_a / in_proj_b [Hv, D], out_proj [D, Hv Dv]
