@@ -1,0 +1,4 @@
+# Two short questions behind one long document. Only one handoff per long prefill.
+0     arrive long   prompt=16000 limit=256
+800   arrive short1 prompt=180   limit=32
+800   arrive short2 prompt=220   limit=32
