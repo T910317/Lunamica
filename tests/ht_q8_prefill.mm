@@ -53,12 +53,15 @@ int main() {
             auto codes=bytes(w.w), scales=bytes(w.s), offsets=bytes(w.b);
             for(uint32_t i=0;i<n*k;++i) codes[i]=uint8_t(i*111+(i>>11)*19+(i>>5)*13);
             for(uint32_t g=0;g<n*k/64;++g) {
-                auto sc=bf(0.00091f*(1+g%8)),bias=bf(-0.125f*(1+g%5));
+                // Include less regular mantissas to expose rounding differences.
+                const auto sc=bf(g%2 ? 0.0000193f*(37+g%239) : 0.00091f*(1+g%8));
+                const auto bias=bf(g%2 ? -0.001213f*(42+(g*13)%337) : -0.125f*(1+g%5));
                 std::memcpy(scales+g*2,&sc,2);std::memcpy(offsets+g*2,&bias,2);
             }
             auto x=make(m*k*2), y=make(m*n*4), ref=make(m*n*4);
             for(uint32_t i=0;i<m*k;++i)
-                static_cast<__fp16*>(x.contents)[i]=(int((i*31+(i>>7))%511)-255)/256.f;
+                static_cast<__fp16*>(x.contents)[i]=(int((i*31+(i>>7))%511)-255)/
+                    (i%3 ? (129.72f+0.517f*(i%127)) : 256.f);
             auto once=[&](auto& mat,id<MTLBuffer> out) {
                 auto cb=[queue commandBuffer];
                 auto enc=[cb computeCommandEncoder];

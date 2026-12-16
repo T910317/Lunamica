@@ -39,7 +39,7 @@ int main() {
                 if (!v->valid() || v->dtype!=mi::DType::BF16) continue;
                 auto p=static_cast<uint8_t*>([(id<MTLBuffer>)v->buffer contents])+v->offset;
                 for (uint32_t i=0;i<v->nbytes/2;++i) {
-                    const auto h=bf(float(int((i*31u+bias)%47u)-19)/2048.f);
+                    const auto h=bf(float(int((i*31u+bias)%47u)-19)/(912.731f+float(i%257)));
                     memcpy(p+2*i,&h,2);
                 }
             }
@@ -83,7 +83,8 @@ int main() {
         };
         for(int i=0;i<26;++i) {
             for(int k=0;k<2048;k++)
-                static_cast<__fp16*>(x.contents)[k]=float((k*127+i*119)%233-101)/128.f;
+                static_cast<__fp16*>(x.contents)[k]=float((k*127+i*119)%233-101)/
+                    (i%2 ? (107.27f+0.7f*float(k%23)) : 128.f);
             const bool f=i%2;
             const int reps=i<2?1:8;
             auto first=once(f,reps),second=once(!f,reps);
