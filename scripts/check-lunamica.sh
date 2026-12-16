@@ -6,6 +6,9 @@ output="${1:-build}"
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 cargo test --workspace --locked --offline
+for trace in benchmarks/lunamica/traces/*.trace ; do
+    cargo run -q -p lunamica-sim --locked --offline -- "$trace" --json > /dev/null
+done
 python3 -m unittest discover -s benchmarks/lunamica
 python3 -m unittest discover -s scripts -p "test_*preflight.py"
 for sample in docs/research/abc*/ ; do
