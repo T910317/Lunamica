@@ -16,6 +16,7 @@ struct HtMoe {
     static constexpr uint32_t min_tile64_rows = 1536;
     id<MTLComputePipelineState> shared = nil, gu = nil, down = nil, decode = nil;
     id<MTLComputePipelineState> tile_gu = nil, tile_down = nil;
+    id<MTLComputePipelineState> decode_gu = nil;
     id<MTLComputePipelineState> tile64_gu = nil, tile64_down = nil;
 
     void prepare(id<MTLDevice> dev, const Dims& d) {
@@ -86,7 +87,13 @@ kernel void ht_gu(
     const device uint* sorted [[buffer(15)]], const device uint4* items [[buffer(16)]], const device uint* nitems [[buffer(17)]],
     constant uint& M [[buffer(18)]], uint2 tg [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]], uint simd [[simdgroup_index_in_threadgroup]]) {
+#ifdef HT_GU_DECODE
+    // Each decode work item is exactly one expert slot. A static bound
+    // lets Metal discard prefill sorting and its eight-row accumulator.
+    constexpr bool decode = true;
+#else
     const bool decode = M<=8;
+#endif
     if (!decode && tg.y>=nitems[0]) return;
     const uint4 item = decode ? uint4(tg.y<M*K ? idx[tg.y] : E,tg.y,1,0) : items[tg.y];
     const bool sh = item.x==E;
@@ -182,6 +189,18 @@ kernel void ht_decode(
         if (tile) {
             tile_gu = make("ht_tile_gu");
             tile_down = make("ht_tile_down");
+            const char* vec = std::getenv("LUNAMICA_FAST_GU");
+            if (vec && !std::strcmp(vec, "1") && d.D == 2048 && d.I == 512 && d.SI == 512 &&
+                d.E == 256 && d.K == 8) {
+                try {
+                    const std::string vec_tag = "ht_moe_decode_gu";
+                    id vec_lib = mi::MetalContext::compile_source_cached(dev, vec_tag,
+                        "#define HT_GU_DECODE 1\n" + src);
+                    decode_gu = pipeline(vec_tag, vec_lib, "ht_gu");
+                } catch (const std::runtime_error& e) {
+                    std::fprintf(stderr, "[qwen4] optional MoE decode GU unavailable: %s\n", e.what());
+                }
+            }
             const char* fast = std::getenv("LUNAMICA_FAST_MOE");
             if (fast && !std::strcmp(fast, "1") && d.max_rows >= min_tile64_rows &&
                 d.D == 2048 && d.I == 512 && d.SI == 512 && d.E == 256 && d.K == 8) {

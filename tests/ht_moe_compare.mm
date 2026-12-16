@@ -14,16 +14,20 @@ void compare_fast(id<MTLDevice> dev, const Dims& d, moe_detail::Core& base,
                   id<MTLBuffer> x, id<MTLBuffer> ref, id<MTLBuffer> y, Run& once) {
     const auto E=d.E, D=d.D, K=d.K, I=d.I;
     setenv("LUNAMICA_FAST_MOE","1",1);
+    setenv("LUNAMICA_FAST_GU","1",1);
     moe_detail::Core fast;
     fast.init(dev,d);
     const bool full=d.max_rows==2048;
+    require(!base.native.decode_gu && bool(fast.native.decode_gu)==full, "decode GU opt-in and shape guard");
     require(!base.native.tile64_gu && !base.native.tile64_down,"BM64 opt-in only");
     require((fast.native.tile64_gu && fast.native.tile64_down)==full,"BM64 shape guard");
     constexpr std::array<uint32_t,7> tails{1,31,32,33,63,64,65};
     enum Route { balanced, skewed, ragged, scattered };
     struct Trial { uint32_t rows; Route route; bool time; };
     std::vector<Trial> cases{
-        {8,balanced,false},{9,balanced,false},{255,balanced,false},{256,balanced,false},
+        {1,balanced,full},{1,skewed,false},{2,scattered,false},{3,balanced,false},
+        {4,skewed,false},{5,balanced,false},{6,scattered,false},{7,skewed,false},
+        {8,balanced,full},{8,scattered,false},{9,balanced,false},{255,balanced,false},{256,balanced,false},
         {511,balanced,false},{512,balanced,false},{512,skewed,false},{512,ragged,false}
     };
     if(full) cases.insert(cases.end(),{
@@ -121,17 +125,21 @@ void compare_fast(id<MTLDevice> dev, const Dims& d, moe_detail::Core& base,
         Dims unsupported=d;
         unsupported.I=unsupported.SI=256;
         fast.init(dev,unsupported);
-        require(!fast.native.tile64_gu && !fast.native.tile64_down,"unmeasured shape");
+        require(!fast.native.decode_gu && !fast.native.tile64_gu && !fast.native.tile64_down,"unmeasured shape");
     }
+    setenv("LUNAMICA_FAST_GU","0",1);
     setenv("LUNAMICA_FAST_MOE","0",1);
     fast.init(dev,d);
+    require(!fast.native.decode_gu, "decode GU disabled");
     require(fast.native.tile_gu && !fast.native.tile64_gu && !fast.native.tile64_down,"BM64 disabled");
     // The existing grouped kernels must remain selectable independently.
+    setenv("LUNAMICA_FAST_GU","1",1);
     setenv("LUNAMICA_FAST_MOE","1",1);
     unsetenv("LUNAMICA_MIXED_TILE");
     fast.init(dev,d);
-    require(!fast.native.tile_gu && !fast.native.tile_down &&
+    require(!fast.native.decode_gu && !fast.native.tile_gu && !fast.native.tile_down &&
             !fast.native.tile64_gu && !fast.native.tile64_down,"fast path requires mixed tiling");
+    unsetenv("LUNAMICA_FAST_GU");
     unsetenv("LUNAMICA_FAST_MOE");
 }
 
@@ -166,6 +174,7 @@ void compare(bool full, bool fast_only) {
     auto y=make_buf(dev,d.max_rows*D*4);
     auto ref=make_buf(dev,d.max_rows*D*4);
     moe_detail::Core a,b;
+    unsetenv("LUNAMICA_FAST_GU");
     unsetenv("LUNAMICA_FAST_MOE");
     unsetenv("LUNAMICA_MIXED_TILE");
     a.init(dev,d);

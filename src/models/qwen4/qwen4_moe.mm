@@ -371,7 +371,8 @@ struct Core {
             [enc setBuffer:nitems offset:4 atIndex:arg + 1];
             [enc dispatchThreadgroups:MTLSizeMake(width, d.E, 1) threadsPerThreadgroup:tg];
         };
-        [enc setComputePipelineState:large ? native.tile64_gu : (tile ? native.tile_gu : native.gu)];
+        id<MTLComputePipelineState> gate_up = large ? native.tile64_gu : (tile ? native.tile_gu : native.gu);
+        [enc setComputePipelineState:(dec && native.decode_gu) ? native.decode_gu : gate_up];
         bind_buffers(enc, {w.gate.w, w.gate.s, w.gate.b, w.up.w, w.up.s, w.up.b,
                            w.sh_gate.w, w.sh_gate.s, w.sh_gate.b, w.sh_up.w, w.sh_up.s, w.sh_up.b,
                            x, idx, mid, sorted, items, nitems});
