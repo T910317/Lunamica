@@ -31,8 +31,14 @@ kernel void ht_hc_down(const device packed_uchar4* w [[buffer(0)]],
                        uint tid [[thread_index_in_threadgroup]],
                        uint sg [[simdgroup_index_in_threadgroup]],
                        uint lane [[thread_index_in_simdgroup]]) {
+#ifdef HT_HC_SINGLE
+    // Specialize bounds only. Preserve the BF16 loads, FP32 lane order,
+    // SIMD reductions and the rank vs injection decision, including final.
+    constexpr uint HC = 4, R = 256, K4 = 2048, m = 0, rows = 1;
+#else
     const uint HC = dims.y, R = dims.z, K4 = HC * dims.x / 4;
     const uint m = 4*tg.y, rows = min(4u, dims.w - m);
+#endif
     float4 acc = 0;
     for (uint k = tid; k < K4; k += 256) {
         const float4 v = hc_weight(w, tg.x*K4 + k);
@@ -63,8 +69,13 @@ kernel void ht_hc_up(const device packed_uchar4* w [[buffer(0)]],
                      uint2 tg [[threadgroup_position_in_grid]],
                      uint sg [[simdgroup_index_in_threadgroup]],
                      uint lane [[thread_index_in_simdgroup]]) {
+#ifdef HT_HC_SINGLE
+    constexpr uint D = 2048, HC = 4, R4 = 64, m = 0, rows = 1;
+#else
     const uint D = dims.x, HC = dims.y, R4 = dims.z / 4;
-    const uint d = 8*tg.x + sg, m = 4*tg.y, rows = min(4u, dims.w - m);
+    const uint m = 4*tg.y, rows = min(4u, dims.w - m);
+#endif
+    const uint d = 8*tg.x + sg;
     float sum = 0;
     for (uint s = 0; s < HC; ++s) {
         const uint row = s*D + d;

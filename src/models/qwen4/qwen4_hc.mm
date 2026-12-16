@@ -174,6 +174,7 @@ struct HyperConn::Impl {
 
     std::once_flag bf16_init;
     id<MTLComputePipelineState> bf16_down = nil, bf16_up = nil;
+    id<MTLComputePipelineState> single_down = nil, single_up = nil;
     id<MTLComputePipelineState> tile_down = nil, tile_up = nil;
     bool reported_tile = false;
     bool fast_tile = false;
@@ -228,6 +229,25 @@ struct HyperConn::Impl {
                 for (auto p : {tile_down, tile_up})
                     if (p.threadExecutionWidth != 32 || p.maxTotalThreadsPerThreadgroup < 128)
                         throw std::runtime_error("HyperConn tile requires 4 SIMD groups of 32 threads");
+                const char* single = std::getenv("LUNAMICA_FAST_HC_VEC");
+                if (single && !std::strcmp(single, "1")) {
+                    try {
+                        const char* vec_tag = "ht_hc_single";
+                        id vec = mi::MetalContext::compile_source_cached(dev, vec_tag,
+                            std::string("#define HT_HC_SINGLE 1\n") + ht_hc_bf16_source);
+                        id<MTLComputePipelineState> down =
+                            mi::MetalContext::pipeline_cached(dev, vec_tag, vec, "ht_hc_down", hints);
+                        id<MTLComputePipelineState> up =
+                            mi::MetalContext::pipeline_cached(dev, vec_tag, vec, "ht_hc_up", hints);
+                        for (auto p : {down, up})
+                            if (!p || p.threadExecutionWidth != 32 || p.maxTotalThreadsPerThreadgroup < 256)
+                                throw std::runtime_error("HyperConn vector kernel requires 8 SIMD groups of 32 threads");
+                        single_down = down;
+                        single_up = up;
+                    } catch (const std::runtime_error& e) {
+                        std::fprintf(stderr, "[qwen4] optional HC vector unavailable: %s\n", e.what());
+                    }
+                }
                 const char* fast = std::getenv("LUNAMICA_FAST_HC");
                 if (fast && !std::strcmp(fast, "1") && d.max_rows >= tile_min_rows) {
                     try {
@@ -291,12 +311,16 @@ struct HyperConn::Impl {
         }
         const uint32_t groups = (M + 3u) / 4u;
         const MTLSize threads = MTLSizeMake(256, 1, 1);
-        pass.set_pipeline(bf16_down);
+        const bool single = M == 1 && single_down && single_up;
+#ifdef HT_HC_STANDALONE
+        hc_test_probe.fast = single;
+#endif
+        pass.set_pipeline(single ? single_down : bf16_down);
         pass.bind_buffers({w.down.w, n, a, inj});
         pass.set_bytes(dims, 4);
         pass.dispatch(MTLSizeMake(w.down.out, groups, 1), threads);
         pass.barrier();
-        pass.set_pipeline(bf16_up);
+        pass.set_pipeline(single ? single_up : bf16_up);
         pass.bind_buffers({w.up.w, a, n, x});
         pass.dispatch(MTLSizeMake(d.D / 8u, groups, 1), threads);
     }

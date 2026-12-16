@@ -2,7 +2,7 @@
 // CPU references for mix, inject+mix, final and injection live in ht_hc_bf16.mm.
 // Use its compile command with ht_hc_compare in place of ht_hc_bf16.
 // MOMETAL_NO_BINARCHIVE=1 build/ht_hc_compare --fast
-// hc-gpu rows are M, stage (0 mix, 1 inject_mix, 2 final), pair, tile ms, register ms.
+// hc-gpu rows are M, stage (0 mix, 1 inject_mix, 2 final), pair, reference ms, candidate ms.
 #define main ht_hc_fixture_main
 #include "ht_hc_bf16.mm"
 #undef main
@@ -70,15 +70,19 @@ void compare(bool fast) {
         return 1000.*(cb.GPUEndTime-cb.GPUStartTime);
     };
     unsetenv("LUNAMICA_FAST_HC");
+    unsetenv("LUNAMICA_FAST_HC_VEC");
     if(fast) setenv("LUNAMICA_HC_TILE","1",1);
     else unsetenv("LUNAMICA_HC_TILE");
     ref.init(dev,dims);run(ref,h,xa,ia,1,0,true);
-    if(fast) setenv("LUNAMICA_FAST_HC","1",1);
+    if(fast) {
+        setenv("LUNAMICA_FAST_HC","1",1);
+        setenv("LUNAMICA_FAST_HC_VEC","1",1);
+    }
     setenv("LUNAMICA_HC_TILE","1",1);alt.init(dev,dims);run(alt,h,xb,ib,1,0,true);
     if (ref.using_ht_tile() || alt.using_ht_tile()) throw std::runtime_error("short dispatch used tile");
     const std::vector<float> initial(H,H+2048*K);
     std::vector<uint32_t> rows{1,17,31,32,33,65,127,128,129,479,512,2048};
-    if(fast) rows={1,31,32,33,63,64,65,127,128,129,255,256,257,479,511,512,513,1024,1536,2047,2048};
+    if(fast) rows={1,2,3,4,5,31,32,33,63,64,65,127,128,129,255,256,257,479,511,512,513,1024,1536,2047,2048};
     for(uint32_t m:rows) @autoreleasepool {
         for(bool serial:{false,true}) {
             std::memcpy(h.contents,initial.data(),m*K*4);
@@ -102,7 +106,7 @@ void compare(bool fast) {
                 tails(true);
                 if(ref.using_ht_tile()!=(fast && m>=32) || alt.using_ht_tile()!=(m>=32))
                     throw std::runtime_error("wrong HC dispatch");
-                if(q4m::hc_test_probe.fast!=(fast && m>=32))
+                if(q4m::hc_test_probe.fast!=(fast && (m==1 || m>=32)))
                     throw std::runtime_error("wrong fast HC dispatch");
                 if(fast) {
                     exact(ra,rb,m*R*4,"HC FP32 rank");
@@ -119,7 +123,7 @@ void compare(bool fast) {
                 if(dx>1e-3 || di>1e-3 || dh>1e-3 || (m<32 && (dx||di||dh)))
                     throw std::runtime_error("row error");
             }
-            if(fast && !serial && m>=32) {
+            if(fast && !serial && (m==1 || m>=32)) {
                 for(int stage:{0,1,2}) for(int j=-2;j<8;++j) {
                     double a,b;
                     if(j%4==0 || j%4==3) {
@@ -139,11 +143,17 @@ void compare(bool fast) {
     unsetenv("LUNAMICA_HC_TILE");alt.init(dev,dims);run(alt,hx,xb,ib,32,0,true);
     run(alt,hx,xb,ib,128,0,true);
     if(q4m::hc_test_probe.fast) throw std::runtime_error("fast HC requires tiling");
+    run(alt,hx,xb,ib,1,0,true);
+    if(q4m::hc_test_probe.fast) throw std::runtime_error("HC single requires tile profile");
+    setenv("LUNAMICA_FAST_HC_VEC","0",1);
     setenv("LUNAMICA_FAST_HC","0",1);
     setenv("LUNAMICA_HC_TILE","1",1);ref.init(dev,dims);run(ref,h,xa,ia,32,0,true);
     run(ref,h,xa,ia,128,0,true);
     if(q4m::hc_test_probe.fast) throw std::runtime_error("stale fast HC pipeline");
     if(alt.using_ht_tile() || !ref.using_ht_tile())throw std::runtime_error("stale HC pipeline on reinit");
+    run(ref,h,xa,ia,1,0,true);
+    if(q4m::hc_test_probe.fast) throw std::runtime_error("stale single HC pipeline");
+    unsetenv("LUNAMICA_FAST_HC_VEC");
     unsetenv("LUNAMICA_FAST_HC");
     unsetenv("LUNAMICA_HC_TILE");
 }
