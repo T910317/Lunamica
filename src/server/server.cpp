@@ -2488,8 +2488,13 @@ bool GenerationRequest::run_locked() {
                                     mi::edit_checkpoint(cur_pos, checkpoint, branch, history_cut, prompt_ids.size(),
                                         st.urgent_requests.load(std::memory_order_acquire) > 0 ||
                                         st.night_short_waiting.load(std::memory_order_acquire) > 0)) {
-                                    const std::vector<int> edit(prompt_ids.begin(), prompt_ids.begin() + checkpoint);
-                                    const bool kept = st.model.save_edit_snapshot(edit);
+                                    std::vector<int> edit;
+                                    try {
+                                        edit.assign(prompt_ids.begin(), prompt_ids.begin() + checkpoint);
+                                    } catch (const std::bad_alloc&) {
+                                        edit.clear();  // a spare checkpoint is never required to finish prefill
+                                    }
+                                    const bool kept = !edit.empty() && st.model.save_edit_snapshot(edit);
                                     if (night_enabled("MM_NIGHT_TRACE"))
                                         std::fprintf(stderr, "[edit-prefix] checkpoint=%d branch=%d saved=%d\n",
                                                      checkpoint, branch, int(kept));

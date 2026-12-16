@@ -151,6 +151,7 @@ struct Qwen4Model::Impl {
             mtp.chain_cb = nil;
         }
         wait_pending_save();
+        discard_edit_snapshot();
         for (auto& s : ram_snapshots) {
             if (s.save_cb != nil) {
                 [(id<MTLCommandBuffer>)s.save_cb waitUntilCompleted];
@@ -327,7 +328,42 @@ struct Qwen4Model::Impl {
     uint64_t mem_shedder_id = 0;
     std::atomic<uint8_t> pending_pressure_shed{0};
 
-    void service_snapshot_pressure_and_volatility() {
+    // This optional text checkpoint never participates in the ordinary
+    // six-slot replacement, parked-reader generation or yield protocols.
+    RamSnapshot edit_snapshot;
+    void discard_edit_snapshot() {
+        auto& s = edit_snapshot;
+        if (s.save_cb != nil) {
+            [(id<MTLCommandBuffer>)s.save_cb waitUntilCompleted];
+            s.save_cb = nil;
+        }
+        mi::state_bank::discard_and_release_buffer(s.state_buf);
+        kv_pool.release_pages(s.page_slots);
+        mtp_pool.release_pages(s.mtp_page_slots);
+        s = RamSnapshot{};
+    }
+
+    void prune_edit_snapshot() {
+        if (edit_snapshot.valid && !mi::edit_has_parent(ram_snapshots, edit_snapshot))
+            discard_edit_snapshot();
+    }
+
+    // reset_state() also has to drain reads before overwriting the source.
+    // Check the completion status before releasing the command buffer.
+    void service_edit_snapshot(bool wait, bool shed) {
+        auto& s = edit_snapshot;
+        if (!s.valid) return;
+        if (shed || MemoryGovernor::instance().pressure() != MemoryPressureLevel::NORMAL) {
+            discard_edit_snapshot();
+            return;
+        }
+        if (wait && s.save_cb != nil)
+            [(id<MTLCommandBuffer>)s.save_cb waitUntilCompleted];
+        if (!mi::state_bank::poll_capture_cb(s.save_cb, [&]() { discard_edit_snapshot(); })) return;
+        if (s.save_cb == nil) mi::state_bank::mark_buffer_volatile(s.state_buf);
+    }
+
+    bool service_snapshot_pressure_and_volatility() {
         for (auto& s : ram_snapshots) {
             if (!s.valid || s.state_buf == nil) continue;
             if (s.save_cb != nil) {
@@ -346,6 +382,7 @@ struct Qwen4Model::Impl {
             mi::state_bank::mark_buffer_volatile(s.state_buf);
         }
         const uint8_t lvl = pending_pressure_shed.exchange(0u, std::memory_order_acq_rel);
+        service_edit_snapshot(false, lvl >= static_cast<uint8_t>(MemoryPressureLevel::WARN));
         if (lvl >= static_cast<uint8_t>(MemoryPressureLevel::CRITICAL)) {
             for (auto& s : ram_snapshots) {
                 if (!s.valid || s.pin_priority >= 2) continue;
@@ -359,6 +396,7 @@ struct Qwen4Model::Impl {
                 s.valid = false;
             }
         }
+        return lvl >= static_cast<uint8_t>(MemoryPressureLevel::WARN);
     }
 
     // Async MICACHE3 disk writer state.

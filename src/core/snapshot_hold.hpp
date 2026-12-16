@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
@@ -21,17 +22,49 @@ inline bool edit_checkpoint(int from, int at, int branch, size_t history, size_t
            history < prompt && prompt - history >= 2;
 }
 
-// An edit copy is optional. Leave room for the exact history and N-1
-// snapshots. A busy host or parked reader has exclusive use of its slots.
+// The edit slot is independent of the ordinary ring. Only reserve it if
+// the budget covers the complete ring plus one more state buffer.
 template<class Ring>
-bool edit_snapshot_room(const Ring& ring, size_t limit) noexcept {
-    if (limit < 3 || ring.size() > limit) return false;
-    size_t valid = 0;
+bool edit_snapshot_room(const Ring& ring, size_t ordinary_limit, size_t budget, bool pressure) noexcept {
+    if (pressure || ordinary_limit == 0 || ring.size() > ordinary_limit || budget <= ordinary_limit) return false;
     for (const auto& entry : ring) {
         if (entry.hold.readers || entry.transient) return false;
-        valid += entry.valid ? 1u : 0u;
     }
-    return valid <= limit - 3u;
+    return true;
+}
+
+// Only valid while a normal text snapshot still owns this exact path.
+// A normal duplicate supersedes the optional copy, even if it is older.
+template<class Ring, class Slot>
+bool edit_has_parent(const Ring& ring, const Slot& edit) noexcept {
+    if (!edit.valid || edit.position <= 0 || size_t(edit.position) != edit.tokens.size() ||
+        !edit.image_hashes.empty()) return false;
+    bool parent = false;
+    for (const auto& s : ring) {
+        if (!s.valid || s.transient || s.rope_delta != edit.rope_delta || s.position < edit.position ||
+            size_t(s.position) != s.tokens.size() || !s.image_hashes.empty()) continue;
+        if (parent && s.position > edit.position) continue;
+        if (!std::equal(edit.tokens.begin(), edit.tokens.end(), s.tokens.begin())) continue;
+        if (s.position == edit.position) return false;
+        parent = true;
+    }
+    return parent;
+}
+
+template<class Slot, class Tokens>
+bool edit_matches(const Slot& edit, const Tokens& target, bool images) noexcept {
+    return edit.valid && !images && edit.position > 0 && size_t(edit.position) == edit.tokens.size() &&
+           edit.tokens.size() < target.size() && std::equal(edit.tokens.begin(), edit.tokens.end(), target.begin());
+}
+
+// Ordinary candidates are already sorted. Keep longer and equally long
+// ordinary candidates first, with a shorter root available on blit failure.
+template<class Ring, class Candidates>
+void insert_edit_candidate(const Ring& ring, Candidates& ranked, int position) {
+    const auto at = std::find_if(ranked.begin(), ranked.end(), [&](size_t i) {
+        return ring[i].position < position;
+    });
+    ranked.insert(at, ring.size()); // one-past-end denotes the independent slot
 }
 
 // A host checkpoint is pinned only while the host lends out the model.
