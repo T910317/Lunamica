@@ -88,8 +88,19 @@ static void trial(id<MTLDevice> dev, id<MTLCommandQueue> queue, q4m::HtBranches&
     bad=a; bad.experts=1; reject(bad);
     if (bits!=16) {bad=a; bad.b={}; reject(bad);}
     ht.encode(enc, a, x, off, y, off, rows, head ? parts : nil, off, !skip);
+    // PEFT needs full logits, but discards the uncorrected argmax. A single
+    // vector projection with no candidate buffer must preserve every bit.
+    const bool paired = head && rows == 1 && !skip;
+    id<MTLBuffer> plain = nil;
+    if (paired) {
+        plain = alloc(size_t(n) * 4);
+        memset(plain.contents, 0x7f, plain.length);
+        ht.encode(enc, a, x, off, plain, off, rows);
+    }
     [enc endEncoding]; [cb commit]; [cb waitUntilCompleted];
     check(cb.status==MTLCommandBufferStatusCompleted, "GPU command failed");
+    if (paired)
+        check(std::memcmp(y.contents, plain.contents, y.length) == 0, "logits-only path changed head scores or padding");
     struct Part {uint32_t index; float value;};
     auto* p=reinterpret_cast<Part*>(payload(parts));
     double worst=0;
@@ -133,6 +144,7 @@ int main() {
             trial(dev,queue,ht,bits,2048,32,128,false,false);
             trial(dev,queue,ht,bits,65,32,2048,false,false);
             trial(dev,queue,ht,bits,1,104,2048,true,false);
+            trial(dev,queue,ht,bits,1,111,128,true,false,3);
             trial(dev,queue,ht,bits,4,504,128,true,true);
         }
         puts("HT dense GPU synthetic checks passed");

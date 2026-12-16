@@ -44,10 +44,21 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
     if (verify && output_adapter.ready())
         throw std::runtime_error("qwen4: verification batches cannot use the single-row output adapter");
     // Both sampling and the greedy fast path must consume the corrected scores.
+    // With PEFT the adapter reduces the adjusted logits. For a single native
+    // mixed row ht_vec can omit the unused base candidates and their reduction.
+    static const bool fast_head = [] {
+        const char* v = std::getenv("LUNAMICA_FAST_HEAD");
+        return v && std::strcmp(v, "1") == 0;
+    }();
     auto head_row = [&](id<MTLComputeCommandEncoder> encoder, size_t x_off, id row_logits, id row_argmax,
                         size_t logits_off, size_t argmax_off, bool skip) {
-        br.encode_head_argmax(encoder, lm_head, x, x_off, row_logits, row_argmax, logits_off,
-                              argmax_off, skip && !output_adapter.ready());
+        if (fast_head && lm_head.bits != 4u && output_adapter.ready()) {
+            br.encode_linear(encoder, lm_head, x, x_off, row_logits, logits_off, 1u);
+            q4m::barrier(encoder);
+        } else {
+            br.encode_head_argmax(encoder, lm_head, x, x_off, row_logits, row_argmax, logits_off,
+                                  argmax_off, skip && !output_adapter.ready());
+        }
         if (output_adapter.ready())
             output_adapter.encode(encoder, x, x_off, row_logits, row_argmax, logits_off, argmax_off);
     };
