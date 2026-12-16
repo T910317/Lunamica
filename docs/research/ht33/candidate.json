@@ -1,0 +1,241 @@
+{
+  "runs": [
+    {
+      "adapter": "44c9f9d63173599aee0dc6cde6e71a9063450079a50f1046540afb52ec2b6ba7",
+      "again_first": 0.0191,
+      "again_hit": 37959,
+      "arm": "A",
+      "binary": "247ad721a8dc255d7a55d90610b8118701e0b24797226779cb83c0e4d90dcd69",
+      "branch_first": 0.1124,
+      "branch_hit": 37926,
+      "cases": 30,
+      "commit": "d4184c0ebd8627af3314d9bf7a1efa6742795125",
+      "context": 196608,
+      "decode": [
+        67.21852,
+        67.10021
+      ],
+      "decode_tokens": [
+        192,
+        192
+      ],
+      "failed": [
+        "code0"
+      ],
+      "first": 24.5376,
+      "flags": [],
+      "hit": 0,
+      "kv": 16,
+      "model": "a40943a35edb6c248150ff9c1e911c6fdcc6559753b3694e64471ac88792f11e",
+      "n": 37960,
+      "profile": "c21856f5779ea5ac736701b57477f585aff5b5eebf73d80932cf56233d365145",
+      "request": "cd201ba3913f29f0a70c5c88fb96f1ede44fae423ca721f6a9684a29b5cdbd8d",
+      "result": "97bd792047fb536a369767545ccbe3472c58851090c5c8114c9182a95e552001",
+      "scale": 1,
+      "server_decode": [
+        67.2,
+        67.1
+      ],
+      "short_first": 6.2219,
+      "short_hit": 0,
+      "short_n": 9539,
+      "tool_pass": 12,
+      "tools": 12,
+      "trial": 1
+    },
+    {
+      "adapter": "44c9f9d63173599aee0dc6cde6e71a9063450079a50f1046540afb52ec2b6ba7",
+      "again_first": 0.0141,
+      "again_hit": 37959,
+      "arm": "B",
+      "binary": "247ad721a8dc255d7a55d90610b8118701e0b24797226779cb83c0e4d90dcd69",
+      "branch_first": 0.1034,
+      "branch_hit": 37926,
+      "cases": 30,
+      "commit": "d4184c0ebd8627af3314d9bf7a1efa6742795125",
+      "context": 196608,
+      "decode": [
+        93.85256,
+        93.42115
+      ],
+      "decode_tokens": [
+        192,
+        192
+      ],
+      "failed": [
+        "code0"
+      ],
+      "first": 21.1564,
+      "flags": [
+        "EDIT_PREFIX",
+        "FAST_DECODE",
+        "FAST_GDN",
+        "FAST_HC",
+        "FAST_HC_VEC",
+        "FAST_HEAD",
+        "FAST_MOE",
+        "Q8_REG"
+      ],
+      "hit": 0,
+      "kv": 16,
+      "model": "a40943a35edb6c248150ff9c1e911c6fdcc6559753b3694e64471ac88792f11e",
+      "n": 37960,
+      "profile": "c21856f5779ea5ac736701b57477f585aff5b5eebf73d80932cf56233d365145",
+      "request": "cd201ba3913f29f0a70c5c88fb96f1ede44fae423ca721f6a9684a29b5cdbd8d",
+      "result": "97bd792047fb536a369767545ccbe3472c58851090c5c8114c9182a95e552001",
+      "scale": 1,
+      "server_decode": [
+        93.9,
+        93.4
+      ],
+      "short_first": 5.39,
+      "short_hit": 0,
+      "short_n": 9539,
+      "tool_pass": 12,
+      "tools": 12,
+      "trial": 1
+    },
+    {
+      "adapter": "44c9f9d63173599aee0dc6cde6e71a9063450079a50f1046540afb52ec2b6ba7",
+      "again_first": 0.0187,
+      "again_hit": 37951,
+      "arm": "A",
+      "binary": "247ad721a8dc255d7a55d90610b8118701e0b24797226779cb83c0e4d90dcd69",
+      "branch_first": 0.1135,
+      "branch_hit": 37918,
+      "cases": 30,
+      "commit": "d4184c0ebd8627af3314d9bf7a1efa6742795125",
+      "context": 196608,
+      "decode": [
+        67.10313,
+        66.96163
+      ],
+      "decode_tokens": [
+        192,
+        192
+      ],
+      "failed": [
+        "code0"
+      ],
+      "first": 24.4904,
+      "flags": [],
+      "hit": 0,
+      "kv": 16,
+      "model": "a40943a35edb6c248150ff9c1e911c6fdcc6559753b3694e64471ac88792f11e",
+      "n": 37952,
+      "profile": "c21856f5779ea5ac736701b57477f585aff5b5eebf73d80932cf56233d365145",
+      "request": "6aba9093320b68c5129c5a81198d32c94ab2164610e801438a20d5a055c29375",
+      "result": "a6b2ec86efc178805e39388bc6f912cb14aae33a14d6f6595d37878015260487",
+      "scale": 1,
+      "server_decode": [
+        67.1,
+        67.0
+      ],
+      "short_first": 6.2009,
+      "short_hit": 0,
+      "short_n": 9533,
+      "tool_pass": 12,
+      "tools": 12,
+      "trial": 2
+    },
+    {
+      "adapter": "44c9f9d63173599aee0dc6cde6e71a9063450079a50f1046540afb52ec2b6ba7",
+      "again_first": 0.0144,
+      "again_hit": 37951,
+      "arm": "B",
+      "binary": "247ad721a8dc255d7a55d90610b8118701e0b24797226779cb83c0e4d90dcd69",
+      "branch_first": 0.1051,
+      "branch_hit": 37918,
+      "cases": 30,
+      "commit": "d4184c0ebd8627af3314d9bf7a1efa6742795125",
+      "context": 196608,
+      "decode": [
+        93.80725,
+        93.97969
+      ],
+      "decode_tokens": [
+        192,
+        192
+      ],
+      "failed": [
+        "code0"
+      ],
+      "first": 21.1395,
+      "flags": [
+        "EDIT_PREFIX",
+        "FAST_DECODE",
+        "FAST_GDN",
+        "FAST_HC",
+        "FAST_HC_VEC",
+        "FAST_HEAD",
+        "FAST_MOE",
+        "Q8_REG"
+      ],
+      "hit": 0,
+      "kv": 16,
+      "model": "a40943a35edb6c248150ff9c1e911c6fdcc6559753b3694e64471ac88792f11e",
+      "n": 37952,
+      "profile": "c21856f5779ea5ac736701b57477f585aff5b5eebf73d80932cf56233d365145",
+      "request": "6aba9093320b68c5129c5a81198d32c94ab2164610e801438a20d5a055c29375",
+      "result": "a6b2ec86efc178805e39388bc6f912cb14aae33a14d6f6595d37878015260487",
+      "scale": 1,
+      "server_decode": [
+        93.8,
+        94.0
+      ],
+      "short_first": 5.3749,
+      "short_hit": 0,
+      "short_n": 9533,
+      "tool_pass": 12,
+      "tools": 12,
+      "trial": 2
+    }
+  ],
+  "summary": {
+    "A": {
+      "branch_ttft_ms": 112.95,
+      "decode_tok_s": 67.102,
+      "read_tok_s": 1548.341,
+      "repeat_ttft_ms": 18.9,
+      "score": [
+        54,
+        56
+      ],
+      "server_decode_tok_s": 67.1,
+      "short_ttft_s": 6.2114,
+      "tools": [
+        24,
+        24
+      ],
+      "ttft_s": 24.514
+    },
+    "B": {
+      "branch_ttft_ms": 104.25,
+      "decode_tok_s": 93.83,
+      "read_tok_s": 1794.784,
+      "repeat_ttft_ms": 14.25,
+      "score": [
+        54,
+        56
+      ],
+      "server_decode_tok_s": 93.85,
+      "short_ttft_s": 5.3825,
+      "tools": [
+        24,
+        24
+      ],
+      "ttft_s": 21.148
+    },
+    "changed_pairs": [],
+    "new_failures": {},
+    "pairs": 2,
+    "relative": {
+      "decode_speed_pct": 39.748,
+      "read_speed_pct": 15.917,
+      "ttft_saved_pct": 13.731
+    },
+    "shared_failures": [
+      "code0"
+    ]
+  }
+}

@@ -41,7 +41,7 @@ class HT33Report(unittest.TestCase):
                            ("flags",list(ht.FLAGS)[:-1]), ("scale",True), ("failed",["fake"]),
                            ("failed",["fixed0"]), ("failed",["code0","code0"]),
                            ("server_decode",[4,float("inf")]),("n",37000),("first",float("nan")),("short_first",0),
-                           ("decode",[80,0]),("decode_tokens",[191,192]),("arm","A"),("tool_pass",13)]:
+                           ("decode",[80,0]),("decode_tokens",[191,192]),("decode_tokens",[192.,192]),("arm","A"),("tool_pass",13)]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 rows = copy.deepcopy(self.samples)
                 rows[1][key] = value
@@ -54,6 +54,33 @@ class HT33Report(unittest.TestCase):
         self.assertEqual(report["new_failures"], {"1":["tool4auto"]})
         self.assertEqual(report["B"]["tools"], [23,24])
 
+    def test_profiles_are_explicit_and_cannot_mix(self):
+        rows = copy.deepcopy(self.samples)
+        for row in rows:
+            if row["arm"] == "B":
+                row["flags"] = list(ht.CANDIDATE)
+        self.assertEqual(ht.compare(rows, ht.CANDIDATE)["pairs"], 2)
+        with self.assertRaises(ValueError):
+            ht.compare(rows)
+        with self.assertRaises(ValueError):
+            ht.compare(rows, ("unknown",))
+        with self.assertRaises(ValueError):
+            ht.read_summary("../candidate")
+        rows[1]["flags"] = list(ht.FLAGS)
+        with self.assertRaises(ValueError):
+            ht.compare(rows, ht.CANDIDATE)
+        rows[1]["flags"] = list(ht.CANDIDATE) + ["FAST_GU"]
+        with self.assertRaises(ValueError):
+            ht.compare(rows, ht.CANDIDATE)
+
     def test_evidence(self):
-        doc = ht.read_summary()
-        self.assertEqual(doc["summary"], ht.compare(doc["runs"]))
+        builds = {
+            "paired": ("78e9ecff8b5e59fe182a0fda7b02e357fdaf5ba9",
+                       "60c167d252958802129ae44fc47d9b6c5f325450f93a4cb8e96050060b3c61d4"),
+            "candidate": ("d4184c0ebd8627af3314d9bf7a1efa6742795125",
+                          "247ad721a8dc255d7a55d90610b8118701e0b24797226779cb83c0e4d90dcd69"),
+        }
+        for name, build in builds.items():
+            doc = ht.read_summary(name)
+            self.assertEqual(doc["summary"], ht.compare(doc["runs"], ht.PROFILES[name]))
+            self.assertEqual({(r["commit"], r["binary"]) for r in doc["runs"]}, {build})

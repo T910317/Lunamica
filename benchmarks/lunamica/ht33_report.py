@@ -1,5 +1,6 @@
 """Validate and recompute paired HT33 results. This script does not run a model."""
 
+import argparse
 import json
 import math
 import re
@@ -8,6 +9,8 @@ from statistics import median
 
 MLFIX = "44c9f9d63173599aee0dc6cde6e71a9063450079a50f1046540afb52ec2b6ba7"
 FLAGS = ("FAST_DECODE", "FAST_GDN", "FAST_HC", "FAST_HEAD", "FAST_MOE", "Q8_REG")
+CANDIDATE = tuple(sorted(FLAGS + ("FAST_HC_VEC", "EDIT_PREFIX")))
+PROFILES = {"paired": FLAGS, "candidate": CANDIDATE}
 TOOLS = {f"tool{i}{mode}" for i in range(6) for mode in ("required", "auto")}
 QUESTIONS = (
     TOOLS
@@ -26,7 +29,7 @@ def positive(value):
     return type(value) in (int, float) and math.isfinite(value) and value > 0
 
 
-def validate(row):
+def validate(row, flags=FLAGS):
     for name in ("short_first", "first", "again_first", "branch_first"):
         require(positive(row[name]), name)
     for name in ("request", "result", "commit", "binary", "profile", "adapter", "model"):
@@ -36,7 +39,7 @@ def validate(row):
                  "kv", "context", "tools", "tool_pass", "cases"):
         require(type(row[name]) is int, name)
     require(row["arm"] in ("A", "B") and row["trial"] > 0, "arm/trial")
-    require(row["flags"] == (list(FLAGS) if row["arm"] == "B" else []), "acceleration flags")
+    require(row["flags"] == (list(flags) if row["arm"] == "B" else []), "acceleration flags")
     require(row["adapter"] == MLFIX and positive(row["scale"]) and row["scale"] == 1,
             "wrong or missing output correction")
     require(row["kv"] == 16 and row["context"] == 196608, "profile")
@@ -44,7 +47,8 @@ def validate(row):
     require(row["hit"] == row["short_hit"] == 0, "not cold")
     require(row["again_hit"] == row["n"] - 1 and 0 < row["branch_hit"] < row["n"], "reuse")
     # Each decode probe must complete the same token budget before its speed is meaningful.
-    require(row["decode_tokens"] == [192, 192], "decode length")
+    require(row["decode_tokens"] == [192, 192] and
+            all(type(t) is int for t in row["decode_tokens"]), "decode length")
     for name in ("decode", "server_decode"):
         require(isinstance(row[name], list) and len(row[name]) == 2 and
                 all(positive(x) for x in row[name]), name)
@@ -76,10 +80,11 @@ def aggregate(rows):
     }
 
 
-def compare(rows):
+def compare(rows, flags=FLAGS):
+    require(flags in PROFILES.values(), "unknown profile")
     groups = {}
     for row in rows:
-        validate(row)
+        validate(row, flags)
         group = groups.setdefault(row["trial"], {})
         require(row["arm"] not in group, "duplicate arm")
         group[row["arm"]] = row
@@ -111,13 +116,17 @@ def compare(rows):
     }
 
 
-def read_summary():
-    path = Path(__file__).resolve().parents[2] / "docs/research/ht33/paired.json"
+def read_summary(profile="paired"):
+    require(profile in PROFILES, "unknown profile")
+    path = Path(__file__).resolve().parents[2] / "docs/research/ht33" / f"{profile}.json"
     return json.loads(path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
-    doc = read_summary()
-    result = compare(doc["runs"])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", choices=sorted(PROFILES), default="paired")
+    args = parser.parse_args()
+    doc = read_summary(args.profile)
+    result = compare(doc["runs"], PROFILES[args.profile])
     require(result == doc["summary"], "stored summary differs")
     print(json.dumps(result, indent=2, sort_keys=True))
