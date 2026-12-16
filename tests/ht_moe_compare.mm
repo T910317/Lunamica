@@ -3,10 +3,139 @@
 #define main ht01_component_main
 #include "ht_moe.mm"
 #undef main
+#include <array>
 
 namespace {
 using namespace q4m;
-void compare(bool full) {
+// Compare the exact mixed BM32 path to the optional large-prefill path.
+// Keep matrix generation, CPU reference checks and mapped offsets shared.
+template<class Run>
+void compare_fast(id<MTLDevice> dev, const Dims& d, moe_detail::Core& base,
+                  id<MTLBuffer> x, id<MTLBuffer> ref, id<MTLBuffer> y, Run& once) {
+    const auto E=d.E, D=d.D, K=d.K, I=d.I;
+    setenv("LUNAMICA_FAST_MOE","1",1);
+    moe_detail::Core fast;
+    fast.init(dev,d);
+    const bool full=d.max_rows==2048;
+    require(!base.native.tile64_gu && !base.native.tile64_down,"BM64 opt-in only");
+    require((fast.native.tile64_gu && fast.native.tile64_down)==full,"BM64 shape guard");
+    constexpr std::array<uint32_t,7> tails{1,31,32,33,63,64,65};
+    enum Route { balanced, skewed, ragged, scattered };
+    struct Trial { uint32_t rows; Route route; bool time; };
+    std::vector<Trial> cases{
+        {8,balanced,false},{9,balanced,false},{255,balanced,false},{256,balanced,false},
+        {511,balanced,false},{512,balanced,false},{512,skewed,false},{512,ragged,false}
+    };
+    if(full) cases.insert(cases.end(),{
+        {513,ragged,false},{1023,balanced,false},{1024,balanced,false},
+        {1025,ragged,false},{1535,balanced,false},{1536,balanced,true},
+        {1536,scattered,true},{1536,skewed,true},{1537,ragged,true},{1792,balanced,true},
+        {1984,scattered,true},{2047,ragged,false},{2048,balanced,true},
+        {2048,skewed,true},{2048,ragged,true},{2048,scattered,true}
+    });
+    const auto same=[](id<MTLBuffer> a,id<MTLBuffer> b,size_t bytes,const char* name) {
+        require(bytes<=a.length && bytes<=b.length,"comparison size");
+        require(!std::memcmp(a.contents,b.contents,bytes),name);
+    };
+    for(const auto [M,route,time]:cases) @autoreleasepool {
+        auto in=static_cast<__fp16*>(x.contents);
+        for(uint32_t m=0;m<M;++m) {
+            uint32_t group=0, rem=m;
+            if(route==ragged) while(group<tails.size() && rem>=tails[group]) {
+                rem-=tails[group++];
+            }
+            for(uint32_t i=0;i<D;++i) {
+                float v=(int(sample(m*D+i,7,8))-128)/256.f;
+                if(i<E && route==balanced) v=((m*19+i*7)%E)/float(E)-0.5f;
+                if(i<E && (route==skewed || route==ragged))
+                    v=(i/K==group) ? 0.25f+(i%K)/64.f : -0.5f;
+                in[m*D+i]=v;
+            }
+        }
+        const size_t S=size_t(M)*(K+1);
+        for(bool serial:{false,true}) {
+            // BM64 sorting omits the shared expert. A poisoned, in-range
+            // slot detects accidental reads of the unused sorted tail.
+            std::fill_n(static_cast<uint32_t*>(fast.sorted.contents)+M*K,M,M*K);
+            auto fill=[](id<MTLBuffer> b,size_t n) {
+                std::memset(b.contents,0xff,std::min<size_t>(b.length,n+128));
+            };
+            fill(fast.mid,S*I*2);
+            fill(fast.slots,S*D*2);
+            fill(y,size_t(M)*D*4);
+            constexpr uint32_t sentinel=0xffffffffu;
+            auto nitems=static_cast<uint32_t*>(fast.nitems.contents);
+            nitems[1]=sentinel;
+            auto baseline=static_cast<uint32_t*>(base.nitems.contents);
+            baseline[1]=sentinel;
+            once(base,ref,M,serial);
+            once(fast,y,M,serial);
+            const bool used64=nitems[1]!=sentinel;
+            require(baseline[1]==sentinel,"BM64 selected by default");
+            require(used64==(full && M>=1536),"wrong mixed BM64 dispatch");
+            same(base.idx,fast.idx,M*K*4,"fast expert IDs");
+            same(base.wt,fast.wt,M*K*4,"fast probabilities");
+            same(base.sg,fast.sg,M*4,"fast shared gate");
+            same(base.mid,fast.mid,S*I*2,"fast intermediate, including shared");
+            same(ref,y,size_t(M)*D*4,"fast output");
+            if(M>8) {
+                same(base.slots,fast.slots,S*D*2,"fast slots, including shared");
+                same(base.sorted,fast.sorted,M*K*4,"fast routed permutation");
+            }
+            auto guard=[](id<MTLBuffer> b,size_t n) {
+                const auto* p=static_cast<const uint8_t*>(b.contents);
+                for(size_t j=n;j<std::min<size_t>(b.length,n+128);++j)
+                    require(p[j]==0xff,"write past last row");
+            };
+            guard(fast.mid,S*I*2);
+            guard(fast.slots,S*D*2);
+            guard(y,size_t(M)*D*4);
+            if(used64) {
+                const auto* counts=static_cast<const uint32_t*>(fast.counts.contents);
+                uint32_t large=0,small=0;
+                for(uint32_t e=0;e<E;++e) {
+                    const auto n=counts[e];
+                    if(route==ragged && e/K<tails.size())
+                        require(n==tails[e/K],"missing tail boundary");
+                    if(route==skewed) require(n==(e<K ? M : 0u),"inactive expert");
+                    large+=n/64+(n%64>32);
+                    small+=(n%64>0 && n%64<=32);
+                }
+                require(large==nitems[0] && small==nitems[1],"BM64 work lists");
+            }
+        }
+        std::printf("fast-check M=%u route=%d exact serial+concurrent\n",M,int(route));
+        if(time) for(int j=0;j<8;++j) {
+            double first,second;
+            if(j%4==0 || j%4==3) { first=once(base,ref,M,false); second=once(fast,y,M,false); }
+            else { second=once(fast,y,M,false); first=once(base,ref,M,false); }
+            std::printf("fast-gpu %u %d %d %.5f %.5f\n",M,int(route),j,first,second);
+        }
+    }
+    // Both pipelines are required. A missing PSO must fall back to BM32
+    // for the entire projection, including the sort and shared expert.
+    if(full) {
+        fast.native.tile64_down=nil;
+        once(fast,y,d.max_rows,false);
+        same(ref,y,size_t(d.max_rows)*D*4,"incomplete pipeline fallback");
+        Dims unsupported=d;
+        unsupported.I=unsupported.SI=256;
+        fast.init(dev,unsupported);
+        require(!fast.native.tile64_gu && !fast.native.tile64_down,"unmeasured shape");
+    }
+    setenv("LUNAMICA_FAST_MOE","0",1);
+    fast.init(dev,d);
+    require(fast.native.tile_gu && !fast.native.tile64_gu && !fast.native.tile64_down,"BM64 disabled");
+    // The existing grouped kernels must remain selectable independently.
+    setenv("LUNAMICA_FAST_MOE","1",1);
+    unsetenv("LUNAMICA_MIXED_TILE");
+    fast.init(dev,d);
+    require(!fast.native.tile_gu && !fast.native.tile_down &&
+            !fast.native.tile64_gu && !fast.native.tile64_down,"fast path requires mixed tiling");
+    unsetenv("LUNAMICA_FAST_MOE");
+}
+
+void compare(bool full, bool fast_only) {
     auto dev = MTLCreateSystemDefaultDevice();
     auto queue = [dev newCommandQueue];
     require(dev && queue, "metal");
@@ -37,6 +166,7 @@ void compare(bool full) {
     auto y=make_buf(dev,d.max_rows*D*4);
     auto ref=make_buf(dev,d.max_rows*D*4);
     moe_detail::Core a,b;
+    unsetenv("LUNAMICA_FAST_MOE");
     unsetenv("LUNAMICA_MIXED_TILE");
     a.init(dev,d);
     setenv("LUNAMICA_MIXED_TILE","1",1);
@@ -50,6 +180,7 @@ void compare(bool full) {
         if (cb.error) throw std::runtime_error(cb.error.localizedDescription.UTF8String);
         return 1000.*(cb.GPUEndTime-cb.GPUStartTime);
     };
+    if(fast_only) return compare_fast(dev,d,b,x,ref,y,once);
     auto check=[&](const void* first, const void* second, size_t count, auto zero) {
         auto l=static_cast<const decltype(zero)*>(first),r=static_cast<const decltype(zero)*>(second);
         double diff=0,norm=0;
@@ -117,11 +248,13 @@ void compare(bool full) {
             std::printf("gpu %u %d %.4f %.4f\n",M,j,first,second);
         }
     }
+    compare_fast(dev,d,b,x,ref,y,once);
 }
 }
-int main(int argc,char**) {
+int main(int argc,char** argv) {
     @autoreleasepool {
-        try { compare(argc>1); }
+        try { compare(argc>1 && !std::strcmp(argv[1],"--full"),
+                      argc>1 && !std::strcmp(argv[argc-1],"--fast-only")); }
         catch(const std::exception& e){std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}
     }
     return 0;

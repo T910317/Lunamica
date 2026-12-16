@@ -4,14 +4,19 @@
 #include "metal_ctx.hpp"
 #include "qwen4_parts.hpp"
 #include "ht_moe_tile.hpp"
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
 namespace q4m::moe_detail {
 
 struct HtMoe {
+    // At 1,536 rows the average routed expert has 48 inputs. Smaller
+    // batches can pay for an extra work list with few 64-row tiles.
+    static constexpr uint32_t min_tile64_rows = 1536;
     id<MTLComputePipelineState> shared = nil, gu = nil, down = nil, decode = nil;
     id<MTLComputePipelineState> tile_gu = nil, tile_down = nil;
+    id<MTLComputePipelineState> tile64_gu = nil, tile64_down = nil;
 
     void prepare(id<MTLDevice> dev, const Dims& d) {
         if (decode) return;
@@ -163,12 +168,13 @@ kernel void ht_decode(
         if (tile) src += ht_tile_source;
         const std::string tag = tile ? "ht_moe_tile" : "ht_moe";
         id lib = mi::MetalContext::compile_source_cached(dev, tag, src);
-        auto make = [&](const char* name) {
+        auto pipeline = [&](const std::string& tag, id lib, const char* name) {
             id<MTLComputePipelineState> p = mi::MetalContext::pipeline_cached(dev, tag, lib, name);
             if (!p || p.threadExecutionWidth != 32 || p.maxTotalThreadsPerThreadgroup < 128)
                 throw std::runtime_error(std::string("qwen4 moe: unsupported mixed pipeline ") + name);
             return p;
         };
+        auto make = [&](const char* name) { return pipeline(tag, lib, name); };
         shared = make("ht_shared");
         gu = make("ht_gu");
         down = make("ht_down");
@@ -176,6 +182,21 @@ kernel void ht_decode(
         if (tile) {
             tile_gu = make("ht_tile_gu");
             tile_down = make("ht_tile_down");
+            const char* fast = std::getenv("LUNAMICA_FAST_MOE");
+            if (fast && !std::strcmp(fast, "1") && d.max_rows >= min_tile64_rows &&
+                d.D == 2048 && d.I == 512 && d.SI == 512 && d.E == 256 && d.K == 8) {
+                // Keep BM32 available for short expert tails and if either
+                // optional pipeline cannot be compiled on this device.
+                try {
+                    const std::string tag64 = "ht_moe_tile64";
+                    id lib64 = mi::MetalContext::compile_source_cached(dev, tag64, "#define HT_BM64 1\n" + src);
+                    tile64_gu = pipeline(tag64, lib64, "ht_tile_gu");
+                    tile64_down = pipeline(tag64, lib64, "ht_tile_down");
+                } catch (const std::runtime_error& e) {
+                    tile64_gu = tile64_down = nil;
+                    std::fprintf(stderr, "[qwen4] mixed BM64 unavailable, retaining BM32: %s\n", e.what());
+                }
+            }
         }
     }
 };

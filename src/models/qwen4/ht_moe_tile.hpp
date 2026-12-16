@@ -1,6 +1,6 @@
 #pragma once
 // HT04: use the same affine unpack as the scalar mixed kernels. Every SIMD
-// group owns eight columns; the 32 input rows refer to a single expert.
+// group owns eight columns. All rows in a tile refer to a single expert.
 // FP32 inputs to the multiply and FP32 accumulation; keep both half boundaries.
 namespace q4m::moe_detail {
 inline constexpr const char* ht_tile_source = R"MSL(
@@ -11,9 +11,9 @@ inline void put16(threadgroup float* slab, uint lane, Weights v) {
         ((threadgroup float4*)slab)[lane*4+j] = v.v[j];
 }
 
-// The same 8x8 fragment coordinates as tfc_moe_routert. Four row tiles
-// cover one BM32 item. A partial item never reads a neighbouring slot.
-template<bool GU>
+// Same fragment order for BM32 and BM64. Each K step decodes the weights
+// once, then applies them to four or eight independent groups of rows.
+template<bool GU, bool Shared=false>
 inline void ht_project(
     const device uchar* gw, const device uchar* gs, const device uchar* gb,
     const device uchar* uw, const device uchar* us, const device uchar* ub,
@@ -22,16 +22,24 @@ inline void ht_project(
     const uint fm = ((lane >> 2u) & 4u) + ((lane >> 1u) & 3u);
     const uint fn = ((lane >> 2u) & 2u)*2u + (lane & 1u)*2u;
     const uint width = GU ? D : I, out = GU ? I : D;
+#ifdef HT_BM64
+    constexpr uint tiles = 8;
+    constexpr bool sh = Shared;
+#else
+    constexpr uint tiles = 4;
     const bool sh = item.x==E;
+#endif
     const uint row = (sh ? 0 : item.x*out) + column + lane/4;
-    uint inOff[4], outOff[4];
-    simdgroup_float8x8 G[4], U[4];
+    uint inOff[tiles], outOff[tiles];
+    simdgroup_float8x8 G[tiles], U[tiles];
     #pragma unroll
-    for (uint j=0;j<4;++j) {
+    for (uint j=0;j<tiles;++j) {
         G[j] = make_filled_simdgroup_matrix<float,8,8>(0.f);
         if (GU) U[j] = make_filled_simdgroup_matrix<float,8,8>(0.f);
         const uint pos=item.y+min(fm+8*j,item.z-1u);
-        const uint slot=sorted[pos];
+        // The 64-row sort excludes the shared expert. Shared rows are
+        // already ordered as M*K+m and never depend on that sorted tail.
+        const uint slot = (tiles == 8 && sh) ? pos : sorted[pos];
         inOff[j]=(GU ? (sh ? slot-M*K : slot/K) : pos)*(width/2);
         outOff[j]=(GU ? pos : slot)*(out/2)+(column+fn)/2;
     }
@@ -46,7 +54,7 @@ inline void ht_project(
             simdgroup_load(wg,g+t,64,ulong2(0),true);
             if (GU) simdgroup_load(wu,u+t,64,ulong2(0),true);
             #pragma unroll
-            for(uint j=0;j<4;++j) {
+            for(uint j=0;j<tiles;++j) {
                 const float2 v=float2(x[inOff[j]+(k+t+fn)/2]);
                 simdgroup_float8x8 a;
                 a.thread_elements()[0]=v.x; a.thread_elements()[1]=v.y;
@@ -57,7 +65,7 @@ inline void ht_project(
         simdgroup_barrier(mem_flags::mem_threadgroup);
     }
     #pragma unroll
-    for(uint j=0;j<4;++j) if (fm+8*j<item.z) {
+    for(uint j=0;j<tiles;++j) if (fm+8*j<item.z) {
         float2 v(G[j].thread_elements()[0],G[j].thread_elements()[1]);
         if (GU) {
             const float2 up(U[j].thread_elements()[0],U[j].thread_elements()[1]);
@@ -81,6 +89,13 @@ kernel void ht_tile_gu(
     const bool sh = item.x==E;
     threadgroup float4 buf[1024];
     threadgroup float* slab=(threadgroup float*)(buf+simd*256);
+#ifdef HT_BM64
+    if (sh) {
+        ht_project<true,true>(sw,ss,sb,tw,ts,tb,
+            x,sorted,mid,item,M,tg.x*32+simd*8,lane,slab,slab+512);
+        return;
+    }
+#endif
     ht_project<true>(sh?sw:gw,sh?ss:gs,sh?sb:gb,sh?tw:uw,sh?ts:us,sh?tb:ub,
         x,sorted,mid,item,M,tg.x*32+simd*8,lane,slab,slab+512);
 }
@@ -96,6 +111,13 @@ kernel void ht_tile_down(
     const bool sh = item.x==E;
     threadgroup float4 buf[512];
     threadgroup float* slab=(threadgroup float*)(buf+simd*128);
+#ifdef HT_BM64
+    if (sh) {
+        ht_project<false,true>(sw,ss,sb,w,s,b,
+            mid,sorted,slots,item,0,tg.x*32+simd*8,lane,slab,slab);
+        return;
+    }
+#endif
     ht_project<false>(sh?sw:w,sh?ss:s,sh?sb:b,w,s,b,
         mid,sorted,slots,item,0,tg.x*32+simd*8,lane,slab,slab);
 }
