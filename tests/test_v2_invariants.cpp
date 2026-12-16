@@ -744,6 +744,61 @@ void test_wave5a_state_radix_and_io() {
               "radix_index_unindex_on_release");
     }
 
+    // HT33: reproduce a 192K document, a short interruption, and a tail replay
+    // with real 32-token COW and a hard cap. No new slab or larger context.
+    {
+        mi::RadixKvPool pool;
+        using Slots = std::vector<uint32_t>;
+        constexpr uint32_t cap = 196608 / mi::RadixKvPool::PAGE_TOK;
+        constexpr int edit_at = 190464, history_at = 196510;
+        auto allow = [&](uint32_t, uint32_t count) { return pool.total_pages() + count <= cap; };
+        Slots active, edit, history, repeat, guest;
+        std::vector<mi::RadixKvPool::CowCopyOp> cows;
+        std::vector<int> ids(196608);
+        for (size_t i = 0; i < ids.size(); ++i) ids[i] = int((i * 79) % 7919);
+        auto advance = [&](int start, int end, size_t expected) {
+            const size_t demand = mi::state_bank::writable_page_demand(
+                pool, active, size_t(start) / 32, (size_t(end) + 31) / 32);
+            if (demand != expected || !pool.ensure_writable_range(active, start, end-start, cows, allow))
+                return false;
+            pool.finish_cow_ops(cows);
+            pool.commit_tokens(active, start, ids.data()+start, end-start);
+            return true;
+        };
+        auto keep = [&](Slots& copy) { copy = active; pool.retain_pages(copy); };
+        check(advance(0, edit_at, 5952), "kv_edit_sealed");
+        keep(edit);
+        check(advance(edit_at, history_at, 189), "kv_history_after_edit");
+        keep(history);
+        check(advance(history_at, 196543, 2), "kv_one_cow_one_append");
+        keep(repeat);
+        check(!mi::state_bank::reclaimable_pages(pool, edit), "kv_side_has_no_exclusive_pages");
+        check(mi::state_bank::reclaimable_pages(pool, history, &edit), "kv_history_partial_cow");
+        check(advance(196543, 196544, 1) && pool.free_pages() == 0, "kv_final_cow_at_limit");
+        check(mi::state_bank::reclaimable_pages(pool, repeat, &edit), "kv_repeat_frees_one_page");
+        pool.release_pages(repeat);
+        check(advance(196544, 196545, 1) && pool.free_pages() == 0, "kv_append_final_page");
+        check(advance(196545, 196564, 0) && pool.free_pages() == 0, "kv_exclusive_tail_no_eviction");
+        pool.release_pages(active);
+        check(pool.free_pages() == 3 && advance(0, 40, 2), "kv_guest_fits_with_history");
+        keep(guest);
+        check(advance(40, 41, 1) && advance(41, 46, 0), "kv_guest_no_extra_page");
+        pool.release_pages(guest);
+        pool.release_pages(active);
+        pool.release_pages(history);
+        check(mi::state_bank::reclaimable_pages(pool, edit), "kv_last_owner_is_reclaimable");
+        active = edit;
+        pool.retain_pages(active);
+        check(!mi::state_bank::reclaimable_pages(pool, active) &&
+              mi::state_bank::reclaimable_pages(pool, active, &edit), "kv_discount_exact_borrowed_refs");
+        check(advance(edit_at, 196544, 190), "kv_reuse_sealed_edit_path");
+        check(mi::state_bank::writable_page_demand(pool, active, 0, 2) == 2, "kv_sealed_overlap_copies");
+        pool.release_pages(active);
+        pool.release_pages(edit);
+        check(pool.total_pages() == cap && pool.live_pages() == 0 && pool.radix_indexed_pages() == 0,
+              "kv_192k_reference_balance");
+    }
+
     // HT21: real unaligned system split and resume, with a retained tail.
     // The second allocation runs without publishing an intermediate prefix.
     for (int start : {16384, 16637, 20733}) for (bool cancel : {false, true}) {

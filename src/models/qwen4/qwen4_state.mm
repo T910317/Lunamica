@@ -275,24 +275,33 @@ void Qwen4Model::Impl::use_kv_slab_resources(id enc_id, const q4m::KvCache& c, u
 }
 
 bool Qwen4Model::Impl::evict_lru_ram_snapshot_for_kv(bool is_mtp) {
-    // Release the optional reference first, then let prepare_kv_write()
-    // re-evaluate free pages before sacrificing any ordinary snapshot.
-    if (edit_snapshot.valid) {
+    const RadixKvPool& pool = is_mtp ? mtp_pool : kv_pool;
+    const bool side = !is_mtp && edit_snapshot.valid;
+    const auto* borrowed = side ? &edit_snapshot.page_slots : nullptr;
+    // An entirely shared copy cannot satisfy even a one-page shortage.
+    // Release it first when it owns space or a real shed is pending.
+    if (side && (pending_pressure_shed.load(std::memory_order_acquire) ||
+                 MemoryGovernor::instance().pressure() != MemoryPressureLevel::NORMAL ||
+                 mi::state_bank::reclaimable_pages(pool, *borrowed))) {
         discard_edit_snapshot();
         return true;
     }
-    const RadixKvPool& pool = is_mtp ? mtp_pool : kv_pool;
-    auto has_exclusive_page = [&](const RamSnapshot& s) -> bool {
-        const auto& slots = is_mtp ? s.mtp_page_slots : s.page_slots;
-        for (uint32_t slot : slots)
-            if (slot < pool.total_pages() && pool.page(slot).refcnt == 1u) return true;
-        return false;
-    };
     const size_t victim = mi::state_bank::select_kv_eviction_victim(
         ram_snapshots,
         [](const RamSnapshot& s) { return s.valid; },
-        has_exclusive_page);
-    if (victim == ram_snapshots.size()) return false;
+        [&](const RamSnapshot& s) {
+            return mi::state_bank::reclaimable_pages(pool, is_mtp ? s.mtp_page_slots : s.page_slots, borrowed);
+        });
+    if (victim == ram_snapshots.size()) {
+        if (!side) return false;
+        discard_edit_snapshot();
+        return true;
+    }
+    if (side) {
+        if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && std::strcmp(v,"1") == 0)
+            std::fprintf(stderr, "[edit-kv] free=%u evict=%d priority=%d\n",
+                         pool.free_pages(), ram_snapshots[victim].position, int(ram_snapshots[victim].pin_priority));
+    }
     if (ram_snapshots[victim].save_cb != nil) {
         [(id<MTLCommandBuffer>)ram_snapshots[victim].save_cb waitUntilCompleted];
         ram_snapshots[victim].save_cb = nil;
@@ -301,6 +310,9 @@ bool Qwen4Model::Impl::evict_lru_ram_snapshot_for_kv(bool is_mtp) {
     kv_pool.release_pages(ram_snapshots[victim].page_slots);
     mtp_pool.release_pages(ram_snapshots[victim].mtp_page_slots);
     ram_snapshots[victim].valid = false;
+    // Do not prune the side slot between a restore and its next save:
+    // the active path may still be producing its new history cut. Both
+    // ordinary save and restore prune it before it can be reused.
     return true;
 }
 
@@ -317,7 +329,14 @@ void Qwen4Model::Impl::prepare_kv_write(int start_pos, int n_tokens, bool is_mtp
     const uint32_t last_p = static_cast<uint32_t>(needed - 1) >> RadixKvPool::PAGE_SHIFT;
     const uint32_t range_pages = (last_p >= first_p) ? (last_p - first_p + 1u) : 0u;
     const uint32_t cap_limit = static_cast<uint32_t>(ctx_limit);
+    // Keep the accounting mode for the entire write even if the first
+    // pressure victim is the edit copy itself.
+    const bool exact_demand = !is_mtp && edit_snapshot.valid;
     while (pool.total_token_capacity() >= cap_limit && pool.free_pages() < range_pages) {
+        // A partial decode page may already be writable. Recompute after
+        // each eviction because releasing a reference can also avoid COW.
+        if (exact_demand && pool.free_pages() >=
+            mi::state_bank::writable_page_demand(pool, pages, first_p, size_t(last_p) + 1)) break;
         if (!evict_lru_ram_snapshot_for_kv(is_mtp)) break;
     }
 
@@ -564,6 +583,11 @@ bool Qwen4Model::capture_ram_snapshot(const std::vector<int>& tokens, const std:
         I.ctx.recommended_max_working_set_size(), slot_bytes, Impl::MAX_RAM_SNAPSHOTS);
     if (max_slots_by_budget == 0u) return false;
     if (spare_only) {
+        // Never turn a writable tail into a COW allocation for a speculative edit.
+        if (tokens.size() % RadixKvPool::PAGE_TOK || I.active_kv_pages.size() != tokens.size() / RadixKvPool::PAGE_TOK)
+            return false;
+        for (auto page : I.active_kv_pages)
+            if (page >= I.kv_pool.total_pages() || !I.kv_pool.page(page).sealed) return false;
         const size_t budget = mi::state_bank::max_snapshot_slots(
             I.ctx.recommended_max_working_set_size(), slot_bytes, Impl::MAX_RAM_SNAPSHOTS + 1);
         if (!mi::edit_snapshot_room(I.ram_snapshots, Impl::MAX_RAM_SNAPSHOTS, budget,
