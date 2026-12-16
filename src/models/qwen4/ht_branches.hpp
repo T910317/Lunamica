@@ -15,7 +15,7 @@
 
 namespace q4m {
 class HtBranches {
-    id<MTLComputePipelineState> vec_ = nil, tiled_ = nil, q8_ = nil;
+    id<MTLComputePipelineState> vec_ = nil, tiled_ = nil, q8_ = nil, q8_reg_ = nil;
     struct Args {
         uint32_t m, n, k, bits, head, write;
     };
@@ -170,11 +170,68 @@ kernel void ht_q8_prefill(const device uchar* w [[buffer(0)]], const device ucha
         if (row<p.m) y[row*p.n+col]=((threadgroup float*)lhs)[t];
     }
 }
+
+// HT33. The four SIMD groups cover 64x32 outputs and share one 32x64
+// dequantized RHS. Form each input fragment in registers, as in the MoE
+// path. Keep the original FP32 MMA order, including the group boundary.
+// Columns and reduction widths are complete. Clamp reads on the last row
+// tile and predicate the stores. Do not assume alignment of the MLX shards.
+kernel void ht_q8_reg(const device uchar* w [[buffer(0)]], const device uchar* s [[buffer(1)]],
+                      const device uchar* b [[buffer(2)]], const device half* x [[buffer(3)]],
+                      device float* y [[buffer(4)]], constant Args& p [[buffer(6)]],
+                      uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                      uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+    constexpr uint BM=64u, BN=32u, BK=64u, SM=2u, SN=2u;
+    constexpr uint A=BM/(8*SM), B=BN/(8*SN), T=SM*SN*32, C=BN*BK/T;
+    const uint fm = ((lane >> 2u) & 4u) + ((lane >> 1u) & 3u);
+    const uint fn = ((lane >> 2u) & 2u)*2u + (lane & 1u)*2u;
+    const uint m0=BM*tg.y+(sg/SN)*(8*A)+fm, n0=BN*tg.x+(sg%SN)*(8*B)+fn;
+    threadgroup float4 rhs[BN*BK/4];
+    simdgroup_float8x8 acc[A][B];
+    for (uint i=0;i<A;i++) for (uint j=0;j<B;j++)
+        acc[i][j]=make_filled_simdgroup_matrix<float,8,8>(0.0f);
+    uint ro[A];
+    for (uint i=0;i<A;i++) ro[i]=min(m0+i*8u,p.m-1u)*p.k+fn;
+    for (uint k0=0u;k0<p.k;k0+=BK) {
+        const uint wi=(BN*tg.x+tid*C/BK)*p.k+k0+(tid*C)%BK;
+        const float sc=read_bf(s,wi>>6u), bi=read_bf(b,wi>>6u);
+        #pragma unroll
+        for (uint j=0;j<C/4u;j++) {
+            const float4 q=float4(*(const device packed_uchar4*)(w+wi+j*4u));
+            rhs[tid*(C/4u)+j]=fma(q,float4(sc),float4(bi));
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        #pragma unroll
+        for (uint kk=0u;kk<BK;kk+=8u) {
+            simdgroup_float8x8 v[B];
+            for (uint j=0;j<B;j++)
+                simdgroup_load(v[j], (threadgroup float*)rhs+((sg%SN)*(8*B)+j*8u)*BK+kk, BK, ulong2(0), true);
+            for (uint i=0;i<A;i++) {
+                const float2 h=float2(*(const device packed_half2*)(x+ro[i]+k0+kk));
+                simdgroup_float8x8 a;
+                a.thread_elements()[0]=h.x; a.thread_elements()[1]=h.y;
+                for (uint j=0;j<B;j++) simdgroup_multiply_accumulate(acc[i][j],a,v[j],acc[i][j]);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    for (uint i=0;i<A;i++) if (m0+i*8u<p.m) {
+        for (uint j=0;j<B;j++) {
+            const uint pos=(m0+i*8u)*p.n+n0+j*8u;
+            y[pos]=acc[i][j].thread_elements()[0];
+            y[pos+1]=acc[i][j].thread_elements()[1];
+        }
+    }
+}
 )MSL";
 
 public:
     bool use_q8_prefill(uint32_t bits, uint32_t rows, uint32_t cols, bool head) const {
         return q8_ && !head && bits == 8u && rows >= 64u && cols % 32u == 0u;
+    }
+
+    bool use_q8_registers(uint32_t bits, uint32_t rows, uint32_t cols, bool head) const {
+        return q8_reg_ && rows >= 128u && use_q8_prefill(bits, rows, cols, head);
     }
 
     void init(id<MTLDevice> dev) {
@@ -201,6 +258,9 @@ public:
             const char* flag = std::getenv("LUNAMICA_Q8_PREFILL");
             if (flag && std::strcmp(flag, "1") == 0)
                 q8_ = make(@"ht_q8_prefill", 128);
+            const char* reg = std::getenv("LUNAMICA_Q8_REG");
+            if (q8_ && reg && std::strcmp(reg, "1") == 0)
+                q8_reg_ = make(@"ht_q8_reg", 128);
         }
     }
 
@@ -226,10 +286,14 @@ public:
         const Args args{rows, w.out, w.in, w.bits, uint32_t(parts != nil), uint32_t(write)};
         const bool tiled = !parts && rows >= 8;
         const bool fast = use_q8_prefill(w.bits, rows, w.out, parts != nil);
-        [enc setComputePipelineState:fast ? q8_ : (tiled ? tiled_ : vec_)];
+        const bool reg = use_q8_registers(w.bits, rows, w.out, parts != nil);
+        [enc setComputePipelineState:reg ? q8_reg_ : (fast ? q8_ : (tiled ? tiled_ : vec_))];
         bind_buffers(enc, {w.w, bf ? w.w : w.s, bf ? w.w : w.b, {x,xo}, {y,yo}});
         [enc setBytes:&args length:sizeof(args) atIndex:6];
-        if (tiled) {
+        if (reg) {
+            [enc dispatchThreadgroups:MTLSizeMake(w.out/32u,(rows+63u)/64u,1)
+                threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+        } else if (tiled) {
             [enc dispatchThreadgroups:MTLSizeMake((w.out+31u)/32u,(rows+31u)/32u,1)
                 threadsPerThreadgroup:MTLSizeMake(128,1,1)];
         } else {

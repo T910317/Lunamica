@@ -10,11 +10,19 @@ int main() {
         auto dev=MTLCreateSystemDefaultDevice();
         check(dev!=nil,"device");
         auto queue=[dev newCommandQueue];
-        q4m::HtBranches a,b;
+        q4m::HtBranches a,b,c;
+        unsetenv("LUNAMICA_Q8_REG");
         unsetenv("LUNAMICA_Q8_PREFILL");
         a.init(dev);
         setenv("LUNAMICA_Q8_PREFILL","1",1);
         b.init(dev);
+        setenv("LUNAMICA_Q8_REG","1",1);
+        c.init(dev);
+        unsetenv("LUNAMICA_Q8_REG");
+        check(!b.use_q8_registers(8,2048,32,false) && c.use_q8_registers(8,128,32,false) &&
+              !c.use_q8_registers(8,127,32,false) && !c.use_q8_registers(8,129,33,false) &&
+              !c.use_q8_registers(8,128,64,true) && !c.use_q8_registers(6,128,64,false) &&
+              !c.use_q8_registers(16,128,64,false), "Q8 register dispatch guard");
         unsetenv("LUNAMICA_Q8_PREFILL");
         check(!a.use_q8_prefill(8,64,32,false) && b.use_q8_prefill(8,64,32,false),"configuration");
         check(!b.use_q8_prefill(6,64,32,false) && !b.use_q8_prefill(16,64,32,false) &&
@@ -23,6 +31,8 @@ int main() {
         for(uint32_t r:{32u,63u,64u,65u,127u,128u,129u}) {
             trial(dev,queue,b,8,r,64,192,false,false,3);
             trial(dev,queue,b,8,r,32,64,false,false,1);
+            trial(dev,queue,c,8,r,64,192,false,false,3);
+            trial(dev,queue,c,8,r,32,64,false,false,1);
         }
         trial(dev,queue,b,8,64,64,128,true,false,1);
         trial(dev,queue,b,8,64,64,128,true,true,1);
@@ -33,7 +43,7 @@ int main() {
         };
         for(auto shape : {std::array<uint32_t,3>{2048,2048,2048}, {2048,8192,2048},
                           {2048,4096,2048},{2048,2048,4096},{129,96,192},{63,32,64},
-                          {64,32,64},{65,33,128},{513,32,2048}}) @autoreleasepool {
+                          {64,32,64},{65,33,128},{513,32,2048},{193,128,256},{127,128,64},{128,128,64},{256,2048,2048}}) @autoreleasepool {
             const auto [m,n,k]=shape;
             Matrix w{{},{},{},n,k,0,8};
             w.w={make(n*k),1,n*k,nullptr,mi::DType::U32,{n,k/4}};
@@ -62,11 +72,18 @@ int main() {
             for(uint32_t i=0;i<m*n;++i)
                 check(std::isfinite(static_cast<float*>(y.contents)[i]),"missing output");
             check(!std::memcmp(ref.contents,y.contents,m*n*4),"dense bit mismatch");
+            std::memset(y.contents,0xff,m*n*4);
+            once(c,y);
+            check(!std::memcmp(ref.contents,y.contents,m*n*4),"Q8 register bit mismatch");
             for(int j=0;j<4;++j) {
                 double first,second;
                 if(j==0 || j==3){first=once(a,ref);second=once(b,y);}
                 else{second=once(b,y);first=once(a,ref);}
                 std::printf("Q8 %u %u %u trial %d gpu_ms %.4f %.4f\n",m,n,k,j,first,second);
+                if(j==0 || j==3){first=once(b,ref);second=once(c,y);}
+                else{second=once(c,y);first=once(b,ref);}
+                check(!std::memcmp(ref.contents,y.contents,m*n*4),"Q8 timed pair mismatch");
+                std::printf("Q8-reg %u %u %u trial %d gpu_ms %.4f %.4f\n",m,n,k,j,first,second);
             }
         }
     }
