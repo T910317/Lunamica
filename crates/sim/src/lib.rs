@@ -8,7 +8,7 @@
 //! model speed, and is never a substitute for a measured run.
 
 use lunamica_policy::{luna_first_v1, luna_second_v1, luna_short_v1};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 
 /// One native ANE triple (3 x 2048 rows).
@@ -64,9 +64,9 @@ pub struct Request {
     pub limit: i64,
     /// Named shared prefix and its length in tokens.
     pub prefix: Option<(String, i64)>,
-    /// Absolute position of a shared branch, used by the dual8 second checkpoint.
+    /// Explicit common-prefix position for a queued peer of sufficient length.
     pub branch: Option<i64>,
-    /// Requests with tools never qualify for the short handoff.
+    /// Tool requests can neither host nor receive a short handoff.
     pub tools: bool,
 }
 
@@ -94,7 +94,7 @@ pub struct Event {
 /// ```
 pub fn parse_trace(text: &str) -> Result<Vec<Event>, String> {
     let mut events = Vec::new();
-    let mut seen: HashMap<String, f64> = HashMap::new();
+    let mut seen = HashSet::new();
     let mut last = f64::NEG_INFINITY;
     for (n, raw) in text.lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim();
@@ -114,15 +114,17 @@ pub fn parse_trace(text: &str) -> Result<Vec<Event>, String> {
         last = at_ms;
         let verb = words.next().ok_or_else(|| err("missing event kind"))?;
         let name = words.next().ok_or_else(|| err("missing id"))?;
-        if !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        {
+        let valid_name = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        };
+        if !valid_name(name) {
             return Err(err("ids use letters, digits, _ and - only"));
         }
         let kind = match verb {
             "arrive" => {
-                if seen.contains_key(name) {
+                if !seen.insert(name) {
                     return Err(err("duplicate request id"));
                 }
                 let mut req = Request {
@@ -134,7 +136,12 @@ pub fn parse_trace(text: &str) -> Result<Vec<Event>, String> {
                     tools: false,
                 };
                 let mut limit = None;
+                let mut fields = HashSet::new();
                 for word in words.by_ref() {
+                    let field = word.split_once('=').map_or(word, |(k, _)| k);
+                    if !fields.insert(field) {
+                        return Err(err(&format!("duplicate field {field}")));
+                    }
                     let int = |v: &str| v.parse::<i64>().map_err(|_| err("expected an integer"));
                     match word.split_once('=') {
                         None if word == "tools" => req.tools = true,
@@ -144,14 +151,23 @@ pub fn parse_trace(text: &str) -> Result<Vec<Event>, String> {
                         Some(("prefix", v)) => {
                             let (p, len) =
                                 v.split_once(':').ok_or_else(|| err("prefix=NAME:LENGTH"))?;
+                            if !valid_name(p) {
+                                return Err(err("invalid prefix name"));
+                            }
                             req.prefix = Some((p.to_string(), int(len)?));
                         }
                         _ => return Err(err(&format!("unknown field {word}"))),
                     }
                 }
-                req.limit = limit.ok_or_else(|| err("missing limit"))?;
-                if req.prompt < 1 {
-                    return Err(err("prompt must be at least 1"));
+                // server.cpp parses limits as i64, rejects negatives and caps at INT_MAX.
+                req.limit = limit
+                    .ok_or_else(|| err("missing limit"))?
+                    .min(i32::MAX.into());
+                if req.limit < 0 {
+                    return Err(err("limit must not be negative"));
+                }
+                if !(1..=i64::from(i32::MAX)).contains(&req.prompt) {
+                    return Err(err("prompt must fit a positive 32-bit count"));
                 }
                 if let Some((_, len)) = &req.prefix {
                     if !(1..=req.prompt).contains(len) {
@@ -163,11 +179,10 @@ pub fn parse_trace(text: &str) -> Result<Vec<Event>, String> {
                         return Err(err("branch must be inside the prompt"));
                     }
                 }
-                seen.insert(name.to_string(), at_ms);
                 Kind::Arrive(req)
             }
             "cancel" => {
-                if !seen.contains_key(name) {
+                if !seen.contains(name) {
                     return Err(err("cancel before arrival"));
                 }
                 Kind::Cancel(name.to_string())
@@ -272,7 +287,7 @@ impl Report {
         Some(if v.len() % 2 == 1 {
             v[m]
         } else {
-            (v[m - 1] + v[m]) / 2.0
+            v[m - 1] + (v[m] - v[m - 1]) / 2.0
         })
     }
 
@@ -383,13 +398,24 @@ struct Sim<'a> {
     index: HashMap<String, usize>,
     cancel_flag: Vec<bool>,
     queue: VecDeque<usize>,
-    cache: HashMap<String, i64>,
+    cache: HashMap<String, BTreeSet<i64>>,
     /// Size and time of the last saved shared branch (dual8 "recent").
     batch: Option<(i32, f64)>,
 }
 
-/// Replay `events` under one profile.
+/// Replay a parsed trace with known-good rates. Use [try_simulate] for CLI inputs.
 pub fn simulate(events: &[Event], profile: Profile, cfg: Config) -> Report {
+    try_simulate(events, profile, cfg).expect("invalid simulation clock")
+}
+
+/// Replay a parsed trace and reject rates or timestamps that would corrupt the clock.
+pub fn try_simulate(events: &[Event], profile: Profile, cfg: Config) -> Result<Report, String> {
+    if [cfg.prefill_tok_per_ms, cfg.decode_ms_per_tok]
+        .iter()
+        .any(|x| !x.is_finite() || *x <= 0.0)
+    {
+        return Err("rates must give positive finite durations".into());
+    }
     let mut sim = Sim {
         cfg,
         profile,
@@ -404,11 +430,11 @@ pub fn simulate(events: &[Event], profile: Profile, cfg: Config) -> Report {
         cache: HashMap::new(),
         batch: None,
     };
-    sim.run();
-    Report {
+    sim.run()?;
+    Ok(Report {
         profile,
         outcomes: sim.out,
-    }
+    })
 }
 
 impl Sim<'_> {
@@ -460,9 +486,14 @@ impl Sim<'_> {
         }
     }
 
-    fn advance(&mut self, ms: f64) {
-        self.now += ms;
+    fn advance(&mut self, ms: f64) -> Result<(), String> {
+        let next = self.now + ms;
+        if !next.is_finite() || (ms > 0.0 && next <= self.now) {
+            return Err("simulation time exceeds the clock's range or resolution".into());
+        }
+        self.now = next;
         self.absorb();
+        Ok(())
     }
 
     fn is_short(&self, i: usize) -> bool {
@@ -475,15 +506,15 @@ impl Sim<'_> {
         self.queue.iter().position(|&q| self.out[q].short)
     }
 
-    fn run(&mut self) {
+    fn run(&mut self) -> Result<(), String> {
         loop {
             self.absorb();
             if let Some(i) = self.queue.pop_front() {
-                self.serve(i, false);
+                self.serve(i, false)?;
             } else if let Some(ev) = self.events.get(self.next) {
                 self.now = self.now.max(ev.at_ms);
             } else {
-                break;
+                return Ok(());
             }
         }
     }
@@ -493,115 +524,264 @@ impl Sim<'_> {
         self.out[i].end = Some(self.now);
     }
 
-    fn serve(&mut self, i: usize, guest: bool) {
-        self.out[i].start = Some(self.now);
-        self.out[i].guest = guest;
-        let req = self.reqs[i].clone();
-        let mut cur_pos = 0;
+    // A recurrent snapshot is reusable at its saved position only. Never
+    // truncate a longer state to manufacture an unsaved, shorter hit.
+    fn save(&mut self, i: usize, pos: i64) {
         if self.profile.research() {
-            if let Some((name, len)) = &req.prefix {
-                if let Some(&have) = self.cache.get(name) {
-                    // The state bank restores at most N-1 tokens.
-                    cur_pos = (*len).min(have).min(req.prompt - 1);
+            if let Some((name, len)) = &self.reqs[i].prefix {
+                if pos <= *len {
+                    self.cache.entry(name.clone()).or_default().insert(pos);
                 }
             }
         }
-        self.out[i].cached = cur_pos;
-        let rate = self.cfg.prefill_tok_per_ms;
-        let tail = req.prompt - cur_pos;
-        // [cur_pos, N-1) is one segment, the final token follows separately.
-        let n = tail - 1;
-        let can_yield = self.profile.research() && !guest && tail >= MIN_YIELD_TAIL;
-        let fast = self.profile.fast() && can_yield;
-        let mut first = 0;
-        if fast {
-            let waiting = u8::from(self.first_short_waiting().is_some());
+    }
+
+    // Mirror night_shared_cut using named tokens or an explicit branch hint.
+    // The latter supplies the match length, not a fictitious queued request.
+    fn shared_cut(&self, i: usize, start: i64) -> Option<i64> {
+        let r = &self.reqs[i];
+        if r.prompt - start < 512 || (r.branch.is_none() && r.prefix.is_none()) {
+            return None;
+        }
+        let mut cuts = Vec::new();
+        for &q in &self.queue {
+            let peer = &self.reqs[q];
+            if peer.prompt < 512 {
+                continue;
+            }
+            let end = r.prompt.min(peer.prompt) - 1;
+            let cut = if let Some(branch) = r.branch {
+                if branch > end {
+                    continue;
+                }
+                branch
+            } else if let (Some((name, len)), Some((other, n))) = (&r.prefix, &peer.prefix) {
+                if name != other {
+                    continue;
+                }
+                end.min(*len).min(*n)
+            } else {
+                continue;
+            };
+            if cut - start >= 256 {
+                cuts.push(cut);
+            }
+        }
+        cuts.sort_unstable();
+        let mut best = None;
+        let mut work = 0;
+        for (idx, &cut) in cuts.iter().enumerate() {
+            let score = (cut - start) as u128 * (cuts.len() - idx) as u128;
+            if score > work {
+                work = score;
+                best = Some(cut);
+            }
+        }
+        best
+    }
+
+    // An ordinary forward has no policy callbacks but still checks for
+    // cancellation between triples and when the server regains control.
+    fn forward(&mut self, i: usize, mut pos: i64, end: i64) -> Result<bool, String> {
+        while pos < end {
+            let rows = TRIPLE.min(end - pos);
+            self.advance(rows as f64 / self.cfg.prefill_tok_per_ms)?;
+            pos += rows;
+            if self.cancel_flag[i] {
+                if pos >= 32 {
+                    self.save(i, pos);
+                }
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    // The tail excludes the final prompt row. A branch or a handoff ends the
+    // policy callback. Subsequent forwards are cancellation-only.
+    fn tail(&mut self, i: usize, base: i64, late: bool) -> Result<bool, String> {
+        let prompt = self.reqs[i].prompt;
+        let end = prompt - 1;
+        let n = end - base;
+        let can_yield = self.profile.research()
+            && !self.reqs[i].tools
+            && !self.out[i].guest
+            && prompt - base >= MIN_YIELD_TAIL;
+        if !late && !can_yield {
+            return self.forward(i, base, end);
+        }
+        let fast = self.profile.fast() && can_yield && late;
+        let first = if fast {
             let (prior, age) = self
                 .batch
                 .map_or((0, 0), |(size, at)| (size, (self.now - at) as i64));
-            first = i64::from(luna_first_v1(
-                waiting,
+            // urgent_requests includes every waiter. night_short_waiting is
+            // consulted only for the actual invitation.
+            i64::from(luna_first_v1(
+                u8::from(!self.queue.is_empty()),
                 prior,
-                req.prompt as i32,
+                prompt as i32,
                 age,
                 FAST_ROWS,
-            ));
-        }
-        let (mut done, mut used, mut second) = (0, 0, 0);
-        let mut handed = false;
-        while done < n {
-            let rem = n - done;
-            let mut span = rem;
-            if rem > PAIR {
-                span = rem.min(TRIPLE);
-                if done == 0 && first > 0 && first < span {
-                    span = first;
-                    used = first;
-                } else if done > 0 && done == used && second > 0 && second < span {
-                    span = second;
-                }
+            ))
+        } else {
+            0
+        };
+
+        let mut pos = base;
+        let mut parked = None;
+        let mut span = if first > 0 { first } else { TRIPLE };
+        while pos < end {
+            let next = (pos + span).min(end);
+            if !self.forward(i, pos, next)? {
+                return Ok(false);
             }
-            self.advance(span as f64 / rate);
-            done += span;
-            if done >= n {
+            pos = next;
+            if pos == end {
                 break;
             }
-            if self.cancel_flag[i] {
-                return self.stop(i);
+            let done = pos - base;
+            self.out[i].checkpoints.push(done);
+            let first_fast = done == first;
+            let window = if first_fast && n <= 9216 {
+                9216
+            } else {
+                TRIPLE
+            };
+            let mut branch = parked.take();
+            if branch.is_none() && late && end - pos <= window {
+                branch = self.shared_cut(i, pos).filter(|&b| b < end);
             }
-            if handed {
-                // After a handoff only the ordinary cancellation check remains.
+            let guest = if can_yield && end - pos >= MIN_REMAINING {
+                self.first_short_waiting()
+            } else {
+                None
+            };
+            span = TRIPLE;
+            if first_fast && guest.is_none() {
+                if let Some(b) = branch {
+                    let second = luna_second_v1(first as i32, n as i32, (b - base) as i32);
+                    if second > 0 {
+                        span = i64::from(second);
+                        parked = Some(b);
+                        continue;
+                    }
+                }
+            }
+            if let Some(idx) = guest {
+                self.save(i, pos);
+                let g = self.queue.remove(idx).unwrap();
+                let t0 = self.now;
+                self.serve(g, true)?;
+                self.out[i].yielded_ms = self.now - t0;
+                self.out[i].guests.push(self.reqs[g].id.clone());
+                if self.cancel_flag[i] {
+                    // The live model belongs to the guest. Do not salvage it.
+                    return Ok(false);
+                }
+                if branch.is_none() && late {
+                    branch = self.shared_cut(i, pos).filter(|&b| b < end);
+                }
+            } else if branch.is_none() {
                 continue;
             }
-            self.out[i].checkpoints.push(done);
-            let short = self.first_short_waiting();
-            let yield_now = can_yield && n - done >= MIN_REMAINING && short.is_some();
-            if fast && done == used && !yield_now {
-                if let Some(b) = req.branch {
-                    second = i64::from(luna_second_v1(used as i32, n as i32, (b - cur_pos) as i32));
+            if let Some(cut) = branch {
+                if !self.forward(i, pos, cut)? {
+                    return Ok(false);
                 }
+                self.save(i, cut);
+                if fast {
+                    // Native night_batch_size is the full prompt, timestamped
+                    // when finish_branch saves the shared state.
+                    self.batch = Some((prompt as i32, self.now));
+                }
+                pos = cut;
             }
-            if yield_now {
-                let g = self.queue.remove(short.unwrap()).unwrap();
-                handed = true;
-                let t0 = self.now;
-                self.serve(g, true);
-                self.out[i].yielded_ms += self.now - t0;
-                let gid = self.reqs[g].id.clone();
-                self.out[i].guests.push(gid);
-                self.absorb();
-                if self.cancel_flag[i] {
-                    return self.stop(i);
+            return self.forward(i, pos, end);
+        }
+        Ok(true)
+    }
+
+    fn serve(&mut self, i: usize, guest: bool) -> Result<(), String> {
+        self.out[i].start = Some(self.now);
+        self.out[i].guest = guest;
+        let req = self.reqs[i].clone();
+        let mut base = req
+            .prefix
+            .as_ref()
+            .and_then(|(name, len)| {
+                self.cache
+                    .get(name)?
+                    .range(..=(*len).min(req.prompt - 1))
+                    .next_back()
+                    .copied()
+            })
+            .unwrap_or(0);
+        self.out[i].cached = base;
+        let late = self.profile.research() && req.prompt - 1 - base >= TRIPLE + 256;
+        if self.profile.research() && !late {
+            if let Some(cut) = self.shared_cut(i, base) {
+                if !self.forward(i, base, cut)? {
+                    self.stop(i);
+                    return Ok(());
                 }
+                self.save(i, cut);
+                base = cut;
             }
         }
-        self.advance(1.0 / rate);
+        let split = req.prompt - base >= 256;
+        if split {
+            if !self.tail(i, base, late)? {
+                self.stop(i);
+                return Ok(());
+            }
+            base = req.prompt - 1;
+            self.save(i, base);
+        }
+        self.advance((req.prompt - base) as f64 / self.cfg.prefill_tok_per_ms)?;
+        if !split && req.prompt >= 32 {
+            self.save(i, req.prompt);
+        }
         if self.cancel_flag[i] {
-            return self.stop(i);
+            self.stop(i);
+            return Ok(());
         }
-        self.out[i].first_token = Some(self.now);
-        if self.profile.research() {
-            if let Some((name, len)) = &req.prefix {
-                let e = self.cache.entry(name.clone()).or_insert(0);
-                *e = (*e).max(*len);
+        // The final prefill logits supply the first token. Only subsequent
+        // tokens run a decode step, with disconnect checks between steps.
+        if req.limit > 0 {
+            self.out[i].first_token = Some(self.now);
+        }
+        if req.limit > 1 {
+            let step = self.cfg.decode_ms_per_tok;
+            let total = (req.limit - 1) as f64 * step;
+            let until = self.now + total;
+            let cancel = self.events[self.next..]
+                .iter()
+                .take_while(|e| e.at_ms < until)
+                .find_map(|e| match &e.kind {
+                    Kind::Cancel(id) if *id == req.id => Some(e.at_ms),
+                    _ => None,
+                });
+            if let Some(at) = cancel {
+                // Search on the absolute clock. Subtracting the start before
+                // dividing can round a boundary up by one whole decode step.
+                let (mut lo, mut hi) = (1, req.limit - 1);
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    if self.now + mid as f64 * step < at {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                self.advance(lo as f64 * step)?;
+                self.stop(i);
+                return Ok(());
             }
-        }
-        if fast && req.branch.is_some() {
-            self.batch = Some((req.prompt as i32, self.now));
-        }
-        let mut until = self.now + req.limit.max(0) as f64 * self.cfg.decode_ms_per_tok;
-        let cancel_at = self.events[self.next..].iter().find_map(|e| match &e.kind {
-            Kind::Cancel(id) if *id == req.id && e.at_ms < until => Some(e.at_ms),
-            _ => None,
-        });
-        if let Some(at) = cancel_at {
-            until = at;
-        }
-        self.advance(until - self.now);
-        if cancel_at.is_some() {
-            return self.stop(i);
+            self.advance(total)?;
         }
         self.out[i].end = Some(self.now);
+        Ok(())
     }
 }
 
@@ -616,6 +796,182 @@ mod tests {
     }
     fn ms(tokens: i64) -> f64 {
         tokens as f64 / Config::default().prefill_tok_per_ms
+    }
+
+    // One row or generated token per millisecond makes every boundary exact.
+    fn timed(trace: &str, p: Profile) -> Report {
+        simulate(
+            &parse_trace(trace).unwrap(),
+            p,
+            Config {
+                prefill_tok_per_ms: 1.0,
+                decode_ms_per_tok: 1.0,
+            },
+        )
+    }
+
+    #[test]
+    fn prefill_already_supplies_token_one() {
+        let r = timed("0 arrive z prompt=5 limit=0\n0 arrive a prompt=10 limit=1\n0 arrive b prompt=10 limit=3", Profile::V5b);
+        assert_eq!(r.get("z").first_token, None);
+        assert_eq!(r.get("z").end, Some(5.0));
+        assert_eq!(r.get("a").first_token, Some(15.0));
+        assert_eq!(r.get("a").end, Some(15.0));
+        assert_eq!(r.get("b").end, Some(27.0));
+    }
+
+    #[test]
+    fn tools_host_never_invites_and_fast_requires_a_late_tail() {
+        let t = "0 arrive L prompt=16000 limit=1 tools\n1 arrive S prompt=1 limit=1";
+        for p in Profile::ALL {
+            let r = timed(t, p);
+            assert_eq!(r.get("S").start, Some(16000.0));
+            assert!(!r.get("S").guest);
+        }
+        for (prompt, first) in [(6400, 6144), (6401, 2304)] {
+            let t = format!("0 arrive L prompt={prompt} limit=1\n0 arrive S prompt=1 limit=1");
+            let r = timed(&t, Profile::Dual8);
+            assert_eq!(r.get("L").checkpoints, vec![first]);
+            assert_eq!(r.get("S").guest, prompt == 6401);
+        }
+    }
+
+    #[test]
+    fn any_pending_request_can_trigger_fast_but_only_a_short_can_run() {
+        let r=timed("0 arrive L prompt=8287 limit=1\n0 arrive P prompt=513 limit=1 tools\n100 arrive S prompt=1 limit=1",Profile::Dual8);
+        assert_eq!(r.get("L").checkpoints, vec![2304]);
+        assert_eq!(r.get("L").guests, vec!["S"]);
+        assert_eq!(r.get("P").start, Some(8288.0));
+    }
+
+    #[test]
+    fn cancellation_checks_the_end_of_a_split_tail_before_the_last_token() {
+        for (prompt, at, expected) in [
+            (255, 123, 255),
+            (256, 123, 255),
+            (256, 255, 255),
+            (256, 256, 256),
+            (7000, 6145, 6999),
+        ] {
+            let t = format!("0 arrive L prompt={prompt} limit=1\n{at} cancel L");
+            let r = timed(&t, Profile::V5b);
+            assert_eq!(r.get("L").end, Some(expected as f64));
+            assert!(r.get("L").cancelled && r.get("L").first_token.is_none());
+        }
+    }
+
+    #[test]
+    fn after_handoff_only_cancellation_remains() {
+        let r=timed("0 arrive L prompt=20000 limit=1\n1 arrive S prompt=10 limit=1\n2 arrive T prompt=10 limit=1\n7000 cancel L",Profile::V5b);
+        assert_eq!(r.get("L").guests, vec!["S"]);
+        assert_eq!(r.get("L").checkpoints, vec![6144]);
+        assert_eq!(r.get("L").end, Some(12298.0));
+        assert_eq!(r.get("T").start, Some(12298.0));
+    }
+
+    #[test]
+    fn no_phantom_batch_from_a_cut_with_no_peer_or_outside_the_window() {
+        for (prompt, branch) in [(8287, 8217), (8287, 8286), (8287, 6144), (16000, 8200)] {
+            let t=format!("0 arrive P prompt={prompt} limit=1 branch={branch}\n{prompt} arrive L prompt={prompt} limit=1");
+            let r = timed(&t, Profile::Dual8);
+            assert_eq!(r.get("L").checkpoints[0], 6144);
+        }
+    }
+
+    #[test]
+    fn recent_batch_expires_from_save_not_prefill_completion() {
+        for (age, first) in [(9999, 2304), (10000, 6144)] {
+            let t=format!("0 arrive A prompt=8287 limit=1 branch=7000\n1 arrive B prompt=8287 limit=1\n{} arrive C prompt=8287 limit=1",7000+age);
+            let r = timed(&t, Profile::Dual8);
+            assert_eq!(r.get("C").checkpoints[0], first);
+        }
+    }
+
+    #[test]
+    fn late_cut_honors_the_second_check_window() {
+        for (n, branch, expected) in [
+            (9217, 7000, vec![2304, 6144]),
+            (9218, 7000, vec![2304, 8448]),
+            (8287, 6655, vec![2304]),
+            (8287, 6656, vec![2304, 6144]),
+        ] {
+            let t = format!(
+                "0 arrive L prompt={n} limit=1 branch={branch}\n0 arrive P prompt={n} limit=1"
+            );
+            let r = timed(&t, Profile::Dual8);
+            assert_eq!(r.get("L").checkpoints, expected);
+        }
+    }
+
+    #[test]
+    fn cached_offsets_are_relative_and_a_parked_cut_survives_the_peer_leaving() {
+        for (branch, guest) in [(7654, false), (7655, true)] {
+            let t = format!(
+                "0 arrive seed prompt=1000 limit=1 prefix=d:1000\n\
+                1001 arrive L prompt=9286 limit=1 prefix=d:999 branch={branch}\n\
+                1001 arrive P prompt=9500 limit=1\n3500 cancel P\n5000 arrive S prompt=1 limit=1"
+            );
+            let r = timed(&t, Profile::Dual8);
+            assert_eq!(r.get("L").cached, 999);
+            assert_eq!(r.get("S").guest, guest);
+            if guest {
+                assert_eq!(r.get("S").start, Some(1001.0 + 6144.0));
+            }
+        }
+    }
+
+    #[test]
+    fn cancelled_second_check_does_not_invite_or_update_the_batch() {
+        let t = "0 arrive L prompt=8287 limit=1 branch=7000\n0 arrive P prompt=8287 limit=1\n\
+            3000 arrive S prompt=1 limit=1\n4000 cancel L\n4100 cancel S";
+        let r = timed(t, Profile::Dual8);
+        assert_eq!(r.get("L").checkpoints, vec![2304]);
+        assert_eq!(r.get("L").end, Some(6144.0));
+        assert!(!r.get("S").guest);
+        assert_eq!(r.get("P").checkpoints, vec![6144]);
+    }
+
+    #[test]
+    fn handoff_rechecks_a_new_shared_prefix_and_uses_only_the_saved_rows() {
+        let r = timed(
+            "0 arrive A prompt=16000 limit=1 prefix=d:15000\n1 arrive S prompt=10 limit=1\n\
+            6148 arrive B prompt=16000 limit=1 prefix=d:15000",
+            Profile::V5b,
+        );
+        assert_eq!(r.get("A").guests, vec!["S"]);
+        assert_eq!(r.get("B").cached, 15000);
+        // If a peer covers fewer tokens, the shorter declaration bounds the cut.
+        let r=timed("0 arrive A prompt=16000 limit=1 prefix=d:15000\n1 arrive S prompt=10 limit=1\n\
+            6148 arrive B prompt=16000 limit=1 prefix=d:12000\n6150 arrive C prompt=16000 limit=1 prefix=d:15000",Profile::V5b);
+        assert_eq!(r.get("B").cached, 12000);
+        assert_eq!(r.get("C").cached, 12000);
+    }
+
+    #[test]
+    fn cache_records_real_saved_positions_and_eviction_does_not_resurrect_them() {
+        let t="0 arrive A prompt=8287 limit=1 prefix=doc:7000\n1 arrive B prompt=8287 limit=1 prefix=doc:7000";
+        assert_eq!(timed(t, Profile::V5b).get("B").cached, 7000);
+        assert_eq!(
+            timed(&format!("{t}\n7100 evict doc"), Profile::V5b)
+                .get("B")
+                .cached,
+            0
+        );
+        assert_eq!(
+            timed(&format!("{t}\n7100 cancel A"), Profile::V5b)
+                .get("B")
+                .cached,
+            7000
+        );
+        let r=timed("0 arrive A prompt=9000 limit=1 prefix=doc:9000\n9001 arrive B prompt=9000 limit=1 prefix=doc:8000",Profile::V5b);
+        assert_eq!(r.get("B").cached, 0);
+    }
+
+    #[test]
+    fn queued_reader_can_reuse_cancelled_prefill_checkpoint() {
+        let r=timed("0 arrive A prompt=16000 limit=1 prefix=d:15000\n10 arrive B prompt=16000 limit=1 prefix=d:15000\n3000 cancel A",Profile::V5b);
+        assert_eq!(r.get("A").end, Some(6144.0));
+        assert_eq!(r.get("B").cached, 6144);
     }
 
     #[test]
@@ -701,12 +1057,35 @@ mod tests {
     }
 
     #[test]
-    fn cancel_during_decode_truncates() {
+    fn fractional_cancellation_does_not_charge_an_extra_step() {
+        let cfg = Config {
+            prefill_tok_per_ms: 1.0,
+            decode_ms_per_tok: 0.1,
+        };
+        for (at, expected) in [("1.1", 1.1), ("1.10001", 1.2)] {
+            let t = format!("0 arrive A prompt=1 limit=10\n{at} cancel A");
+            let r = simulate(&parse_trace(&t).unwrap(), Profile::Off, cfg);
+            assert_eq!(r.get("A").end, Some(expected));
+        }
+    }
+
+    #[test]
+    fn cancel_during_decode_stops_at_the_next_step_boundary() {
         let r = run(
             "0 arrive L prompt=100 limit=1000\n1000 cancel L",
             Profile::V5b,
         );
-        assert!(r.get("L").cancelled && r.get("L").end == Some(1000.0));
+        assert!(r.get("L").cancelled);
+        let expected = ms(100) + 58.0 * Config::default().decode_ms_per_tok;
+        assert!((r.get("L").end.unwrap() - expected).abs() < EPS);
+        for at in ["100.5", "101"] {
+            let t = format!(
+                "0 arrive A prompt=100 limit=5\n1 arrive B prompt=10 limit=1\n{at} cancel A"
+            );
+            let r = timed(&t, Profile::V5b);
+            assert_eq!(r.get("A").end, Some(101.0));
+            assert_eq!(r.get("B").start, Some(101.0));
+        }
     }
 
     #[test]
@@ -749,6 +1128,12 @@ mod tests {
         let t = "0 arrive P prompt=8287 limit=1 branch=8217\n\
                  100 arrive L prompt=8287 limit=1 branch=8217";
         let r = run(t, Profile::Dual8);
+        // Recent affects the first span only. The second needs a waiting peer.
+        assert_eq!(r.get("L").checkpoints, vec![2304]);
+        let r = run(
+            &format!("{t}\n2900 arrive Peer prompt=8287 limit=1"),
+            Profile::Dual8,
+        );
         assert_eq!(r.get("L").checkpoints, vec![2304, 6144]);
         // A short at the first checkpoint takes the handoff instead.
         // P finishes at about 2.8 s, so S waits for L and not for P.
@@ -769,8 +1154,8 @@ mod tests {
         let r = run(&t, Profile::V5b);
         let l = r.get("L");
         assert_eq!(l.guests.len(), 1);
-        let pure = ms(30000) + 8.0 * Config::default().decode_ms_per_tok;
-        assert!(l.latency().unwrap() - pure <= l.yielded_ms + EPS);
+        let pure = ms(30000) + 7.0 * Config::default().decode_ms_per_tok;
+        assert!((l.latency().unwrap() - pure - l.yielded_ms).abs() < EPS);
         assert!(r.outcomes.iter().all(|o| o.end.is_some()));
     }
 
@@ -781,6 +1166,15 @@ mod tests {
             "0 arrive A prompt=1 limit=1\n0 arrive A prompt=1 limit=1",
             "0 cancel A",
             "0 arrive A prompt=0 limit=1",
+            "0 arrive A prompt=2147483648 limit=1",
+            "0 arrive A prompt=10 limit=-1",
+            "0 arrive A prompt=10 prompt=11 limit=1",
+            "0 arrive A prompt=10 limit=1 limit=2",
+            "0 arrive A prompt=10 limit=1 tools tools",
+            "0 arrive A prompt=10 limit=1 prefix=:3",
+            "0 arrive A prompt=10 limit=1 prefix=doc!:3",
+            "0 arrive A prompt=10 limit=1 prefix=a:3 prefix=b:4",
+            "0 arrive A prompt=10 limit=1 branch=3 branch=4",
             "0 arrive A prompt=10",
             "0 arrive A prompt=10 limit=1 prefix=doc:11",
             "0 arrive A prompt=10 limit=1 branch=10",
@@ -792,6 +1186,20 @@ mod tests {
             assert!(parse_trace(bad).is_err(), "{bad}");
         }
         assert_eq!(parse_trace("# only a comment\n\n").unwrap(), vec![]);
+    }
+
+    #[test]
+    fn invalid_clocks_do_not_reach_json() {
+        let events = parse_trace("0 arrive A prompt=3 limit=3").unwrap();
+        for v in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::MAX] {
+            let bad = Config {
+                decode_ms_per_tok: v,
+                ..Config::default()
+            };
+            assert!(try_simulate(&events, Profile::V5b, bad).is_err());
+        }
+        let events = parse_trace("1e300 arrive A prompt=1 limit=1").unwrap();
+        assert!(try_simulate(&events, Profile::V5b, Config::default()).is_err());
     }
 
     #[test]

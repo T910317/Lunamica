@@ -1,5 +1,5 @@
 //! Replay an arrival trace against the scheduling decisions without a model.
-use lunamica_sim::{parse_trace, simulate, Config, Profile};
+use lunamica_sim::{parse_trace, try_simulate, Config, Profile};
 use std::{env, fs, process::ExitCode};
 
 const HELP: &str = "lunamica-sim — model-free scheduling replay
@@ -42,7 +42,7 @@ fn run() -> Result<(), String> {
     let text = fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
     let events = parse_trace(&text).map_err(|e| format!("{path}: {e}"))?;
     for p in profiles {
-        let r = simulate(&events, p, cfg);
+        let r = try_simulate(&events, p, cfg)?;
         if json {
             println!("{}", r.to_json());
         } else {
