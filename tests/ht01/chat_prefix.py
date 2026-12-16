@@ -119,7 +119,7 @@ def exercise(port, enabled):
     return rows
 
 
-def server(exe, model, home, enabled, probe=exercise):
+def server(exe, model, home, enabled, probe=exercise, *, require_reply_room=False):
     home.mkdir()
     with socket.socket() as s:
         s.bind((HOST,0))
@@ -132,6 +132,8 @@ def server(exe, model, home, enabled, probe=exercise):
                MOMETAL_NO_TILE_CACHE="1", MOMETAL_NO_BINARCHIVE="1")
     if enabled:
         env["LUNAMICA_CHAT_PREFIX"] = "1"
+    if require_reply_room:
+        env["LUNAMICA_REQUIRE_REPLY_ROOM"] = "1"
     lsof = shutil.which("lsof")
     if not lsof:
         raise RuntimeError("lsof required to verify child listener")

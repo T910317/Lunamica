@@ -1223,6 +1223,20 @@ struct GenerationRequest {
         send_error_response(fd, is_anthropic, status, status_text, anth_type, msg, cors, ka);
     }
 
+    // Generation may be capped to the remaining context. An explicitly
+    // prefill-only call (max_tokens=0) is still valid at the exact limit.
+    // Keep token-count and cache-only APIs outside this opt-in check.
+    bool no_reply_room(size_t length) const {
+        return max_tokens > 0 && length == static_cast<size_t>(st.model.info().max_seq_len) &&
+               st.model.info().arch == "qwen4" && night_enabled("LUNAMICA_REQUIRE_REPLY_ROOM");
+    }
+
+    std::string reply_room_error(size_t length) const {
+        return "Prompt length (" + std::to_string(length) +
+               ") fills max_seq_len (" + std::to_string(st.model.info().max_seq_len) +
+               ") with no room for a reply. Shorten the input by at least one token.";
+    }
+
     // Request options and prompt, set by parse().
     std::string resp_model_id;
     bool stream = false;
@@ -1530,6 +1544,10 @@ bool GenerationRequest::parse(std::string& body) {
                            ") exceeds max_seq_len (" + std::to_string(st.model.info().max_seq_len) + ")");
             return false;
         }
+        if (no_reply_room(pre_prompt_ids.size())) {
+            send_api_error(400, "Bad Request", "invalid_request_error", reply_room_error(pre_prompt_ids.size()));
+            return false;
+        }
     }
 
     if (digits.enabled() && pre_prompt_ids.size() + static_cast<size_t>(digits.remaining()) >
@@ -1692,6 +1710,13 @@ bool GenerationRequest::run_locked() {
                     deferred_err_anth_type = "invalid_request_error";
                     deferred_err_msg = "Prompt length (" + std::to_string(prompt_ids.size()) +
                                        ") exceeds max_seq_len (" + std::to_string(st.model.info().max_seq_len) + ")";
+                } else if (no_reply_room(prompt_ids.size())) {
+                    // Image expansion may not be known until the lock is held.
+                    has_deferred_error = true;
+                    deferred_err_status = 400;
+                    deferred_err_status_text = "Bad Request";
+                    deferred_err_anth_type = "invalid_request_error";
+                    deferred_err_msg = reply_room_error(prompt_ids.size());
                 }
             }
 
