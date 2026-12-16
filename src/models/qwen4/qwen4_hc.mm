@@ -176,6 +176,8 @@ struct HyperConn::Impl {
     id<MTLComputePipelineState> bf16_down = nil, bf16_up = nil;
     id<MTLComputePipelineState> tile_down = nil, tile_up = nil;
     bool reported_tile = false;
+    bool fast_tile = false;
+    static constexpr uint32_t tile_min_rows = 32;
 #ifdef HT_HC_STANDALONE
     bool dispatched_tile = false;
 #endif
@@ -226,6 +228,26 @@ struct HyperConn::Impl {
                 for (auto p : {tile_down, tile_up})
                     if (p.threadExecutionWidth != 32 || p.maxTotalThreadsPerThreadgroup < 128)
                         throw std::runtime_error("HyperConn tile requires 4 SIMD groups of 32 threads");
+                const char* fast = std::getenv("LUNAMICA_FAST_HC");
+                if (fast && !std::strcmp(fast, "1") && d.max_rows >= tile_min_rows) {
+                    try {
+                        const char* reg_tag = "ht_hc_reg";
+                        id reg = mi::MetalContext::compile_source_cached(dev, reg_tag, "#define HT_HC_REG 1\n" + source);
+                        id<MTLComputePipelineState> reg_down =
+                            mi::MetalContext::pipeline_cached(dev, reg_tag, reg, "ht_hc_tile_down", hints);
+                        id<MTLComputePipelineState> reg_up =
+                            mi::MetalContext::pipeline_cached(dev, reg_tag, reg, "ht_hc_tile_up", hints);
+                        for (auto p : {reg_down, reg_up})
+                            if (!p || p.threadExecutionWidth != 32 || p.maxTotalThreadsPerThreadgroup < 64)
+                                throw std::runtime_error("HyperConn register kernel requires 2 SIMD groups of 32 threads");
+                        // Replace the pair only after both pipelines are ready.
+                        tile_down = reg_down;
+                        tile_up = reg_up;
+                        fast_tile = true;
+                    } catch (const std::runtime_error& e) {
+                        std::fprintf(stderr, "[qwen4] BF16 HC registers unavailable, retaining tile: %s\n", e.what());
+                    }
+                }
             }
             for (auto p : {bf16_down, bf16_up}) {
                 if (p.threadExecutionWidth != 32 || p.maxTotalThreadsPerThreadgroup < 256)
@@ -243,13 +265,15 @@ struct HyperConn::Impl {
         const uint32_t dims[] = {d.D, d.HC, d.R, M};
 #ifdef HT_HC_STANDALONE
         dispatched_tile = false;
+        hc_test_probe = {false, a};
 #endif
-        if (M >= 32 && tile_down && tile_up) {
+        if (M >= tile_min_rows && tile_down && tile_up) {
             if (!reported_tile) {
-                std::fprintf(stderr, "[qwen4] BF16 HC tile M=%u D=%u HC=%u R=%u\n", M, d.D, d.HC, d.R);
+                std::fprintf(stderr, "[qwen4] BF16 HC %s M=%u D=%u HC=%u R=%u\n",
+                             fast_tile ? "registers" : "tile", M, d.D, d.HC, d.R);
                 reported_tile = true;
             }
-            const auto threads = MTLSizeMake(128,1,1);
+            const auto threads = MTLSizeMake(fast_tile ? 64 : 128,1,1);
             pass.set_pipeline(tile_down);
             pass.bind_buffers({w.down.w, n, a, inj});
             pass.set_bytes(dims,4);
@@ -261,6 +285,7 @@ struct HyperConn::Impl {
             pass.dispatch(MTLSizeMake(d.D/32,(M+31)/32,1),threads);
 #ifdef HT_HC_STANDALONE
             dispatched_tile = true;
+            hc_test_probe.fast = fast_tile;
 #endif
             return;
         }
