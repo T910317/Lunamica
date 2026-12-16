@@ -1,0 +1,7 @@
+# Shared document, eviction between readers and a cancellation during the handoff.
+0     arrive a      prompt=16000 limit=64  prefix=doc:15000
+100   arrive b      prompt=16200 limit=64  prefix=doc:15000
+6000  evict  doc
+6100  arrive c      prompt=16100 limit=64  prefix=doc:15000
+6200  arrive s      prompt=120   limit=64
+6900  cancel c
