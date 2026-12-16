@@ -10,7 +10,7 @@ from statistics import median
 MLFIX = "44c9f9d63173599aee0dc6cde6e71a9063450079a50f1046540afb52ec2b6ba7"
 FLAGS = ("FAST_DECODE", "FAST_GDN", "FAST_HC", "FAST_HEAD", "FAST_MOE", "Q8_REG")
 CANDIDATE = tuple(sorted(FLAGS + ("FAST_HC_VEC", "EDIT_PREFIX")))
-PROFILES = {"paired": FLAGS, "candidate": CANDIDATE}
+PROFILES = {"paired": FLAGS, "candidate": CANDIDATE, "current": CANDIDATE}
 TOOLS = {f"tool{i}{mode}" for i in range(6) for mode in ("required", "auto")}
 QUESTIONS = (
     TOOLS

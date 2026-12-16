@@ -75,6 +75,8 @@ class HT33Report(unittest.TestCase):
 
     def test_evidence(self):
         builds = {
+            "current": ("c03f60d0c2e6d33a8d527e63ad30dcabb00e7f66",
+                        "10137f25af0eb2b74526f5ea133074838cba88addf7187d642d5099116f4fefb"),
             "paired": ("78e9ecff8b5e59fe182a0fda7b02e357fdaf5ba9",
                        "60c167d252958802129ae44fc47d9b6c5f325450f93a4cb8e96050060b3c61d4"),
             "candidate": ("d4184c0ebd8627af3314d9bf7a1efa6742795125",
