@@ -46,6 +46,9 @@ stage=branches
 stage=q8_prefill
 "$cxx" "${objc[@]}" "$tests/ht_q8_prefill.mm" "${link[@]}" -o ht_q8_prefill
 ./ht_q8_prefill
+stage=q8_decode
+"$cxx" "${objc[@]}" "$tests/ht_q8_decode.mm" "${link[@]}" -o ht_q8_decode
+./ht_q8_decode
 stage=metal_ctx
 "$cxx" "${objc[@]}" -c "$src/core/metal_ctx.mm" -o metal_ctx.o
 common=(metal_ctx.o safetensors.o "${link[@]}")

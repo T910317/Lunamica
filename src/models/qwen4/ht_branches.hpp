@@ -15,7 +15,7 @@
 
 namespace q4m {
 class HtBranches {
-    id<MTLComputePipelineState> vec_ = nil, tiled_ = nil, q8_ = nil, q8_reg_ = nil;
+    id<MTLComputePipelineState> vec_ = nil, tiled_ = nil, q8_ = nil, q8_reg_ = nil, vec8_ = nil;
     struct Args {
         uint32_t m, n, k, bits, head, write;
     };
@@ -223,6 +223,31 @@ kernel void ht_q8_reg(const device uchar* w [[buffer(0)]], const device uchar* s
         }
     }
 }
+
+// One SIMD group per output, four groups per threadgroup. Unroll four
+// affine groups without changing any lane's FMA chain or the final reduction.
+// Use packed reads so the shard's unaligned byte offsets remain valid.
+kernel void ht_vec8(const device uchar* w [[buffer(0)]], const device uchar* s [[buffer(1)]],
+                    const device uchar* b [[buffer(2)]], const device half* x [[buffer(3)]],
+                    device float* y [[buffer(4)]], constant Args& p [[buffer(6)]],
+                    uint tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],
+                    uint sg [[simdgroup_index_in_threadgroup]]) {
+    const uint col=tg*4u+sg;
+    float2 accum=0.f;
+    for (uint start=0;start<p.k;start+=256u) {
+        #pragma unroll
+        for (uint i=0;i<4;i++) {
+            const uint k=start+64u*i+lane*2u;
+            const float2 v=float2(*(const device packed_half2*)(x+k));
+            const uint wi=col*p.k+k;
+            const float2 q=float2(*(const device packed_uchar2*)(w+wi));
+            const float sc=read_bf(s,wi>>6u), bi=read_bf(b,wi>>6u);
+            accum=fma(fma(q,float2(sc),float2(bi)),v,accum);
+        }
+    }
+    const float val=simd_sum(accum.x+accum.y);
+    if (lane==0u) y[col]=val;
+}
 )MSL";
 
 public:
@@ -232,6 +257,10 @@ public:
 
     bool use_q8_registers(uint32_t bits, uint32_t rows, uint32_t cols, bool head) const {
         return q8_reg_ && rows >= 128u && use_q8_prefill(bits, rows, cols, head);
+    }
+
+    bool use_q8_decode(uint32_t bits, uint32_t rows, uint32_t cols, uint32_t width, bool head) const {
+        return vec8_ && bits == 8u && rows == 1u && !head && cols % 4u == 0u && width % 256u == 0u;
     }
 
     void init(id<MTLDevice> dev) {
@@ -254,6 +283,9 @@ public:
                 return pso;
             };
             vec_ = make(@"ht_vec", 256);
+            const char* decode = std::getenv("LUNAMICA_FAST_DECODE");
+            if (decode && std::strcmp(decode, "1") == 0)
+                vec8_ = make(@"ht_vec8", 128);
             tiled_ = make(@"ht_tiled", 128);
             const char* flag = std::getenv("LUNAMICA_Q8_PREFILL");
             if (flag && std::strcmp(flag, "1") == 0)
@@ -287,10 +319,15 @@ public:
         const bool tiled = !parts && rows >= 8;
         const bool fast = use_q8_prefill(w.bits, rows, w.out, parts != nil);
         const bool reg = use_q8_registers(w.bits, rows, w.out, parts != nil);
-        [enc setComputePipelineState:reg ? q8_reg_ : (fast ? q8_ : (tiled ? tiled_ : vec_))];
+        const bool vec8 = use_q8_decode(w.bits, rows, w.out, w.in, parts != nil);
+        const auto compute = reg ? q8_reg_ : (fast ? q8_ : (tiled ? tiled_ : vec_));
+        [enc setComputePipelineState:vec8 ? vec8_ : compute];
         bind_buffers(enc, {w.w, bf ? w.w : w.s, bf ? w.w : w.b, {x,xo}, {y,yo}});
         [enc setBytes:&args length:sizeof(args) atIndex:6];
-        if (reg) {
+        if (vec8) {
+            [enc dispatchThreadgroups:MTLSizeMake(w.out/4u,1,1)
+                threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+        } else if (reg) {
             [enc dispatchThreadgroups:MTLSizeMake(w.out/32u,(rows+63u)/64u,1)
                 threadsPerThreadgroup:MTLSizeMake(128,1,1)];
         } else if (tiled) {
