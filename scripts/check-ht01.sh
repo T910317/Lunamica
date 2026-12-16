@@ -67,6 +67,8 @@ LUNAMICA_HC_TILE=1 ./ht_hc_bf16
 stage=hyperconnections_comparison
 "$cxx" "${objc[@]}" -DHT_HC_STANDALONE "$tests/ht_hc_compare.mm" "$qwen/qwen4_hc.mm" "${common[@]}" -o ht_hc_compare
 ./ht_hc_compare
+stage=hyperconnections_registers
+./ht_hc_compare --fast
 stage=ple
 "$cxx" "${objc[@]}" -DHT_PLE_STANDALONE "$tests/ht_ple_native.mm" "$qwen/qwen4_ple.mm" "${common[@]}" -o ht_ple_native
 ./ht_ple_native
