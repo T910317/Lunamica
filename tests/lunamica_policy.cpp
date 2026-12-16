@@ -49,6 +49,29 @@ int main() {
         check(luna_bypass_v1(enabled, remaining, rounds, drafted, accepted, produced, us) == want);
     }
     // SSD checkpoint admission: limits first, then reuse * (prefill - read) > write.
+    struct Disk {
+        uint64_t bytes = 100, cap = 1000, written = 0, budget = 0;
+        uint64_t free_bytes = 600, min_free = 500;
+        uint32_t reuse = 2;
+        uint64_t prefill_us = 900, write_us = 1000, read_us = 300;
+    };
+    auto check_disk = [&](uint8_t enabled, uint64_t tokens, Disk c) {
+        const auto [bytes, cap, written, budget, free_bytes, min_free, reuse, prefill_us, write_us, read_us] = c;
+        int want;
+        if (enabled != 1) want = 0;
+        else if (tokens == 0 || bytes == 0) want = -6;
+        else if (tokens < 1024) want = -1;
+        else if (cap > 0 && bytes > cap) want = -2;
+        // Use subtraction and division so the independent oracle is exact at UINT64_MAX.
+        else if (budget > 0 && (written > budget || bytes > budget - written)) want = -3;
+        else if (free_bytes < bytes || free_bytes - bytes < min_free) want = -4;
+        else {
+            const uint64_t gain = prefill_us > read_us ? prefill_us - read_us : 0;
+            want = gain != 0 && reuse > write_us / gain ? 1 : -5;
+        }
+        check(luna_disk_v1(enabled, tokens, 1024, bytes, cap, written, budget, free_bytes,
+                           min_free, reuse, prefill_us, write_us, read_us) == want);
+    };
     for (int enabled : {0, 1})
     for (uint64_t tokens : {0ull, 1023ull, 1024ull, 65536ull})
     for (uint64_t bytes : {0ull, 100ull, 1001ull})
@@ -59,21 +82,17 @@ int main() {
     for (uint64_t min_free : {0ull, 500ull})
     for (uint32_t reuse : {0u, 1u, 2u, 3u})
     for (uint64_t read_us : {0ull, 300ull, 900ull, 2000ull})
-    for (uint64_t write_us : {0ull, 1000ull, 1200ull}) {
-        const uint64_t prefill_us = 900;
-        int want;
-        if (enabled != 1) want = 0;
-        else if (tokens == 0 || bytes == 0) want = -6;
-        else if (tokens < 1024) want = -1;
-        else if (cap > 0 && bytes > cap) want = -2;
-        else if (budget > 0 && written + bytes > budget) want = -3;
-        else if (min_free > 0 && free_bytes < bytes + min_free) want = -4;
-        else {
-            const uint64_t gain = prefill_us > read_us ? prefill_us - read_us : 0;
-            want = uint64_t(reuse) * gain > write_us ? 1 : -5;
-        }
-        check(luna_disk_v1(enabled, tokens, 1024, bytes, cap, written, budget, free_bytes,
-                           min_free, reuse, prefill_us, write_us, read_us) == want);
-    }
+    for (uint64_t write_us : {0ull, 1000ull, 1200ull})
+        check_disk(enabled, tokens, {bytes, cap, written, budget, free_bytes, min_free,
+                                     reuse, 900, write_us, read_us});
+    check_disk(1, 1024, {.written = UINT64_MAX, .budget = UINT64_MAX});
+    check_disk(1, 1024, {.written = UINT64_MAX - 100, .budget = UINT64_MAX});
+    check_disk(1, 1024, {.free_bytes = UINT64_MAX, .min_free = UINT64_MAX});
+    check_disk(1, 1024, {.free_bytes = UINT64_MAX, .min_free = UINT64_MAX - 100});
+    check_disk(1, 1024, {.free_bytes = 99, .min_free = 0});
+    check_disk(1, 1024, {.free_bytes = 100, .min_free = 0});
+    check_disk(1, 1024, {.reuse = UINT32_MAX, .prefill_us = UINT64_MAX, .write_us = UINT64_MAX, .read_us = 0});
+    check_disk(1, 1024, {.reuse = 1, .prefill_us = UINT64_MAX, .write_us = UINT64_MAX, .read_us = 0});
+    check_disk(1, UINT64_MAX, {.bytes = UINT64_MAX, .cap = UINT64_MAX, .free_bytes = UINT64_MAX, .min_free = 0});
     std::cout << "C ABI cases passed: " << checks << '\n';
 }
