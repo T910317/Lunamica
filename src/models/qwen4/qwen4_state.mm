@@ -505,6 +505,11 @@ bool Qwen4Model::save_yield_snapshot(const std::vector<int>& tokens, uint64_t& t
     return capture_ram_snapshot(tokens, {}, 2, &tag);
 }
 
+bool Qwen4Model::save_edit_snapshot(const std::vector<int>& tokens) {
+    if (!impl_->dims.mixed_moe || impl_->df.on || impl_->mtp.on) return false;
+    return capture_ram_snapshot(tokens, {}, 0, nullptr, true);
+}
+
 void Qwen4Model::finish_yield_snapshot(uint64_t tag) noexcept {
     const bool retired = mi::retire_checkpoint(impl_->ram_snapshots, tag);
     if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && std::strcmp(v, "1") == 0)
@@ -513,7 +518,7 @@ void Qwen4Model::finish_yield_snapshot(uint64_t tag) noexcept {
 }
 
 bool Qwen4Model::capture_ram_snapshot(const std::vector<int>& tokens, const std::vector<uint64_t>& image_hashes,
-                                      int pin_priority, uint64_t* tag) {
+                                      int pin_priority, uint64_t* tag, bool spare_only) {
     Impl& I = *impl_;
     I.flush_pending_commit();
     I.flush_df_pending_commit();
@@ -539,12 +544,14 @@ bool Qwen4Model::capture_ram_snapshot(const std::vector<int>& tokens, const std:
     const size_t max_slots_by_budget = mi::state_bank::max_snapshot_slots(
         I.ctx.recommended_max_working_set_size(), slot_bytes, Impl::MAX_RAM_SNAPSHOTS);
     if (max_slots_by_budget == 0u) return false;
+    if (spare_only && !mi::edit_snapshot_room(I.ram_snapshots, max_slots_by_budget)) return false;
 
     for (auto& s : I.ram_snapshots) {
         if (!s.valid) continue;
         if (!mi::state_bank::poll_capture_cb(s.save_cb, [&]() { invalidate_slot(s); })) continue;
         if (s.position == I.pos && s.rope_delta == I.rope_delta &&
             s.tokens == tokens && s.image_hashes == image_hashes) {
+            if (spare_only) return false;  // never change retention or priority of an existing prefix
             mi::retain_snapshot(s, pin_priority);
             s.last_used_seq = ++I.ram_snap_seq;
             return true;
@@ -561,6 +568,7 @@ bool Qwen4Model::capture_ram_snapshot(const std::vector<int>& tokens, const std:
     }
 
     Impl::RamSnapshot& slot = I.ram_snapshots[target_idx];
+    if (spare_only && slot.valid) return false;
     slot.hold = {};
     slot.transient = 0;
     if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && std::strcmp(v,"1") == 0) {

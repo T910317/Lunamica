@@ -2480,6 +2480,20 @@ bool GenerationRequest::run_locked() {
                             }
                             if (!first_yield && branch && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
                                 const int checkpoint = st.model.position();
+                                // Only at a committed, callback-selected chat boundary. No extra
+                                // interruption, no disk or multimodal state, no borrowed slots.
+                                if (late_history && night_enabled("LUNAMICA_EDIT_PREFIX") &&
+                                    merged_cuts.empty() && !shared_cut && !span_cut && !yield_prefix &&
+                                    req_image_hashes.empty() && cache_breakpoints.empty() &&
+                                    mi::edit_checkpoint(cur_pos, checkpoint, branch, history_cut, prompt_ids.size(),
+                                        st.urgent_requests.load(std::memory_order_acquire) > 0 ||
+                                        st.night_short_waiting.load(std::memory_order_acquire) > 0)) {
+                                    const std::vector<int> edit(prompt_ids.begin(), prompt_ids.begin() + checkpoint);
+                                    const bool kept = st.model.save_edit_snapshot(edit);
+                                    if (night_enabled("MM_NIGHT_TRACE"))
+                                        std::fprintf(stderr, "[edit-prefix] checkpoint=%d branch=%d saved=%d\n",
+                                                     checkpoint, branch, int(kept));
+                                }
                                 finish_branch(checkpoint, checkpoint);
                             }
                             if (yield_prefix && !prefill_aborted &&

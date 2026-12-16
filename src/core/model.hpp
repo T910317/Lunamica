@@ -197,6 +197,8 @@ public:
         return save_ram_snapshot(tokens, {}, 2);
     }
     virtual void finish_yield_snapshot(uint64_t) noexcept {}
+    // Optional extra RAM prefix for edits. Never replace a live slot.
+    virtual bool save_edit_snapshot(const std::vector<int>&) { return false; }
 };
 
 } // namespace mi

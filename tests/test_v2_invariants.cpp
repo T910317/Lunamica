@@ -478,6 +478,29 @@ void test_state_bank_and_ane_policy() {
         const auto victim = [&] {
             return mi::state_bank::select_capture_slot(ring, 6, [](const auto& s) { return s.valid; });
         };
+        check(mi::edit_checkpoint(0, 8192, 14336, 14336, 14338, false), "edit_minimum_work_max_gap");
+        check(!mi::edit_checkpoint(1, 8192, 14336, 14336, 14338, false), "edit_no_replay_credit");
+        check(!mi::edit_checkpoint(0, 8192, 14337, 14337, 14339, false), "edit_only_natural_tail");
+        check(!mi::edit_checkpoint(0, 8192, 8192, 8192, 9000, false), "edit_not_same_checkpoint");
+        check(!mi::edit_checkpoint(0, 8192, 9000, 9000, 9002, true), "edit_skips_waiter");
+        check(!mi::edit_checkpoint(0, 8192, 9000, 8999, 9002, false), "edit_skip_peer_branch");
+        check(!mi::edit_checkpoint(0, 8192, 9000, 9000, 9001, false), "edit_keep_exact_repeat");
+        check(!mi::edit_checkpoint(-1, INT_MAX, 10000, 10000, 12000, false), "edit_invalid_position");
+        {
+            std::vector<Entry> bank;
+            check(!mi::edit_snapshot_room(bank, 2) && mi::edit_snapshot_room(bank, 3), "edit_exact_slots_first");
+            bank.resize(3);
+            check(mi::edit_snapshot_room(bank, 6), "edit_with_three_free");
+            bank.resize(4);
+            check(!mi::edit_snapshot_room(bank, 6), "edit_full_skip");
+            bank.back().valid = false;
+            check(mi::edit_snapshot_room(bank, 6), "edit_counts_free_holes");
+            bank[0].hold.readers = 1;
+            check(!mi::edit_snapshot_room(bank, 6), "edit_skips_held");
+            bank[0].hold.readers = 0;
+            bank[1].transient = 17;
+            check(!mi::edit_snapshot_room(bank, 6), "edit_skips_yield");
+        }
         const auto tag = mi::tag_checkpoint(ring[5], serial);
         check(victim() == 0, "yield_live_keeps_priority");
         ring[5].last_used_seq = 8; // restore is an LRU touch

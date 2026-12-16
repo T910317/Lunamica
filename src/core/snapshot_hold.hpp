@@ -12,6 +12,28 @@ struct SnapshotHold {
     uint32_t readers = 0;
 };
 
+// Reuse a completed, naturally occurring checkpoint preceding a chat
+// history cut. No extra prefill split and no change to the scheduler.
+inline bool edit_checkpoint(int from, int at, int branch, size_t history, size_t prompt,
+                            bool waiting) noexcept {
+    return !waiting && from >= 0 && at > from && at - from >= 8192 &&
+           branch > at && branch - at <= 6144 && size_t(branch) == history &&
+           history < prompt && prompt - history >= 2;
+}
+
+// An edit copy is optional. Leave room for the exact history and N-1
+// snapshots. A busy host or parked reader has exclusive use of its slots.
+template<class Ring>
+bool edit_snapshot_room(const Ring& ring, size_t limit) noexcept {
+    if (limit < 3 || ring.size() > limit) return false;
+    size_t valid = 0;
+    for (const auto& entry : ring) {
+        if (entry.hold.readers || entry.transient) return false;
+        valid += entry.valid ? 1u : 0u;
+    }
+    return valid <= limit - 3u;
+}
+
 // A host checkpoint is pinned only while the host lends out the model.
 // This tag is independent of LRU touches and parked-reader generations.
 // Nothing here owns a slot, a command buffer, or a KV page.
