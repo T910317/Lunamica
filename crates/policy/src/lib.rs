@@ -83,8 +83,10 @@ pub const DISK_BAD_INPUT: i32 = -6;
 
 /// Decides whether one prefix checkpoint may be written to SSD. The caller
 /// measures sizes, free space and timings; this function only compares them.
-/// `cap`, `budget` and `min_free` use 0 for "no limit". `written` counts
-/// application bytes already written in the current budget window. Costs are
+/// `cap` limits one checkpoint and `budget` limits the current write window.
+/// Zero disables either limit. `written` counts application bytes already
+/// written in the window. `free` must cover the entire write plus the
+/// `min_free` reserve, even when that reserve is zero. Costs are
 /// estimates in microseconds: recomputing the prefix (`prefill_us`), writing
 /// it once (`write_us`) and restoring it per hit (`read_us`). `reuse` is the
 /// expected number of later hits. A refusal never touches the RAM path.
@@ -120,7 +122,7 @@ pub extern "C" fn luna_disk_v1(
     if budget > 0 && u128::from(written) + u128::from(bytes) > u128::from(budget) {
         return DISK_WRITE_BUDGET;
     }
-    if min_free > 0 && u128::from(free) < u128::from(bytes) + u128::from(min_free) {
+    if u128::from(free) < u128::from(bytes) + u128::from(min_free) {
         return DISK_LOW_FREE;
     }
     // Save only if the expected hits recover the write: reuse * (prefill - read) > write.
@@ -300,15 +302,41 @@ mod tests {
         );
         assert_eq!(Disk { free: 599, ..BASE }.run(), DISK_LOW_FREE);
         assert_eq!(Disk { free: 600, ..BASE }.run(), DISK_SAVE);
+    }
+    #[test]
+    fn disk_free_space() {
+        let no_reserve = Disk {
+            min_free: 0,
+            ..BASE
+        };
+        for free in [0, BASE.bytes - 1] {
+            assert_eq!(Disk { free, ..no_reserve }.run(), DISK_LOW_FREE);
+        }
         assert_eq!(
             Disk {
-                free: 0,
-                min_free: 0,
-                ..BASE
+                free: BASE.bytes,
+                ..no_reserve
             }
             .run(),
             DISK_SAVE
         );
+        let full = Disk {
+            bytes: u64::MAX,
+            cap: u64::MAX,
+            budget: u64::MAX,
+            free: u64::MAX,
+            ..no_reserve
+        };
+        assert_eq!(full.run(), DISK_SAVE);
+        assert_eq!(
+            Disk {
+                min_free: 1,
+                ..full
+            }
+            .run(),
+            DISK_LOW_FREE
+        );
+        assert_eq!(Disk { written: 1, ..full }.run(), DISK_WRITE_BUDGET);
     }
     #[test]
     fn disk_break_even() {
