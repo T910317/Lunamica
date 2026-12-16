@@ -1,6 +1,7 @@
 """Generate the HT33 retrieval bodies and answer key offline. No HTTP client or model."""
 
 import argparse
+import copy
 import json
 import random
 
@@ -38,15 +39,63 @@ def retrieval(rows, trial, model="max/qwen4-lab"):
         yield name, body, "|".join(reversed(codes) if name == "branch" else codes)
 
 
+def edit_retrieval(rows, trial, model="max/qwen4-lab", padded=False):
+    """Reconstruct the edit controls. Only use the calibrated padding on the original fixture."""
+    if padded and (rows, trial) != (6390, 11):
+        raise ValueError("the 192K boundary was measured on rows 6390, trial 11 only")
+    cold, _, branch = retrieval(rows, trial, model)
+    source = cold[2].split("|")
+    edited = source.copy()
+
+    def emit(name, indices=(), reverse=False, extra=0):
+        body = copy.deepcopy((branch if reverse else cold)[1])
+        text = body["messages"][1]["content"]
+        for j in indices:
+            prefix = f"通知：{'北中南'[j]}區驗收碼為"
+            notice = prefix + source[j] + "。"
+            if text.count(notice) != 1:
+                raise ValueError("expected one notice per region")
+            text = text.replace(notice, prefix + edited[j] + "。")
+        body["messages"][1]["content"] = text + " delta" * ((3099 if padded else 0) + extra)
+        answer = "|".join(reversed(edited) if reverse else edited)
+        if extra:
+            body["max_tokens"] = 1
+            answer = answer[0]
+        return name, body, answer
+
+    yield emit("original")
+    if padded:
+        yield emit("oneMore", extra=63)
+    for index in (2, 0):
+        edited[index] = str((int(source[index]) - 100000 + 134827) % 900000 + 100000)
+        if index == 2:
+            yield emit("edit", (2,))
+            yield emit("editRepeat", (2,))
+            yield emit("editBranch", (2,), True)
+        else:
+            yield emit("earlyChange", (2, 0))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rows", type=int, choices=(310, 1250, 6390), required=True)
+    parser.add_argument("--rows", type=int, choices=(310, 550, 1250, 6390), required=True)
     parser.add_argument("--trial", type=int, required=True)
-    parser.add_argument("--variant", choices=("cold", "again", "branch"), required=True)
+    ordinary = ("cold", "again", "branch")
+    edits = ("original", "edit", "editRepeat", "editBranch", "earlyChange", "oneMore")
+    parser.add_argument("--variant", choices=ordinary + edits, required=True)
+    parser.add_argument("--padded", action="store_true", help="Use the calibrated 196544-token edit input")
     parser.add_argument("--model", default="max/qwen4-lab")
     parser.add_argument("--key", action="store_true", help="Only print the answer, never add it to the request")
     args = parser.parse_args()
-    for name, body, expected in retrieval(args.rows, args.trial, args.model):
+    if args.variant == "oneMore" and not args.padded:
+        parser.error("oneMore requires --padded")
+    if args.padded and (args.variant in ordinary or (args.rows, args.trial) != (6390, 11)):
+        parser.error("padding requires an edit variant, rows 6390 and trial 11")
+    if args.variant in ordinary:
+        bodies = retrieval(args.rows, args.trial, args.model)
+    else:
+        bodies = edit_retrieval(args.rows, args.trial, args.model, args.padded)
+    for name, body, expected in bodies:
         if name == args.variant:
             print(expected if args.key else json.dumps(body, ensure_ascii=False))
             return

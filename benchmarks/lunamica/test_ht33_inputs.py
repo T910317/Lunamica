@@ -2,7 +2,7 @@ import hashlib
 import json
 import unittest
 
-from ht33_inputs import retrieval
+from ht33_inputs import edit_retrieval, retrieval
 
 
 class HT33Inputs(unittest.TestCase):
@@ -26,6 +26,30 @@ class HT33Inputs(unittest.TestCase):
         self.assertNotIn(cold[2], json.dumps(cold[1], ensure_ascii=False))
         repeat[1]["messages"][0]["content"] = ""
         self.assertTrue(cold[1]["messages"][0]["content"])
+
+    def test_tail_edit_then_early_control(self):
+        fixture = {name: (body, answer) for name, body, answer in edit_retrieval(1250, 81)}
+        self.assertEqual(fixture["edit"], fixture["editRepeat"])
+        self.assertEqual(fixture["original"][1], "500030|815732|713658")
+        self.assertEqual(fixture["edit"][1], "500030|815732|848485")
+        self.assertEqual(fixture["editBranch"][1], "848485|815732|500030")
+        self.assertEqual(fixture["earlyChange"][1], "634857|815732|848485")
+        for key, digest in (
+            ("edit", "2242cc550b846c775e1111304ab8450891c269d48a16414bed9d5a1ee276a07b"),
+            ("earlyChange", "97f12e1184aeeee7a511579c97f6f8c65298fe1a5b58bc69de351a764a61e03c"),
+        ):
+            canonical = json.dumps(fixture[key][0], sort_keys=True).encode()
+            self.assertEqual(hashlib.sha256(canonical).hexdigest(), digest)
+
+    def test_boundary_replay_does_not_claim_full_answer(self):
+        with self.assertRaises(ValueError):
+            next(edit_retrieval(6390, 12, padded=True))
+        bodies = edit_retrieval(6390, 11, padded=True)
+        _, full, expected = next(bodies)
+        _, one, digit = next(bodies)
+        self.assertEqual(digit, expected[0])
+        self.assertEqual((full["max_tokens"], one["max_tokens"]), (64, 1))
+        self.assertEqual(one["messages"][1]["content"], full["messages"][1]["content"] + " delta" * 63)
 
     def test_invalid_dimensions(self):
         for rows in (0, 6, 10000):
