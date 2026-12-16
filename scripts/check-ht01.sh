@@ -43,6 +43,9 @@ stage=embedding
 stage=branches
 "$cxx" "${objc[@]}" "$tests/ht_branches.mm" "${link[@]}" -o ht_branches
 ./ht_branches
+stage=optional_pipeline_fallback
+"$cxx" "${objc[@]}" "$tests/ht_pipeline_fallback.mm" "${link[@]}" -o ht_pipeline_fallback
+./ht_pipeline_fallback
 stage=q8_prefill
 "$cxx" "${objc[@]}" "$tests/ht_q8_prefill.mm" "${link[@]}" -o ht_q8_prefill
 ./ht_q8_prefill

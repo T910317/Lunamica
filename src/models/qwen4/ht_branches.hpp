@@ -8,6 +8,7 @@
 #include "metal_bind.hpp"
 #include "safetensors.hpp"
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -297,31 +298,44 @@ public:
             options.languageVersion = MTLLanguageVersion3_0;
             id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:source_]
                                                     options:options error:&error];
-            if (!lib) throw std::runtime_error(std::string("qwen4 HT: ") + error.localizedDescription.UTF8String);
+            if (!lib) throw std::runtime_error(std::string("qwen4 HT: ") +
+                (error ? error.localizedDescription.UTF8String : "Metal library unavailable"));
             auto make = [&](NSString* name, NSUInteger width) {
                 id<MTLFunction> fn = [lib newFunctionWithName:name];
                 if (!fn) throw std::runtime_error("qwen4 HT: missing Metal function");
                 NSError* e = nil;
                 auto pso = [dev newComputePipelineStateWithFunction:fn error:&e];
-                if (!pso) throw std::runtime_error(std::string("qwen4 HT: ") + e.localizedDescription.UTF8String);
+                if (!pso) throw std::runtime_error(std::string("qwen4 HT: ") +
+                    (e ? e.localizedDescription.UTF8String : "Metal pipeline unavailable"));
                 if (pso.threadExecutionWidth != 32 || pso.maxTotalThreadsPerThreadgroup < width)
                     throw std::runtime_error("qwen4 HT: unsupported SIMD width or threadgroup limit");
                 return pso;
             };
+            // The general vector and tiled paths remain mandatory. Failure to
+            // create an optional specialization disables only its dependents.
+            auto optional = [&](NSString* name, NSUInteger width) -> id<MTLComputePipelineState> {
+                try {
+                    return make(name, width);
+                } catch (const std::runtime_error& e) {
+                    std::fprintf(stderr, "[qwen4] optional %s unavailable, retaining dense fallback: %s\n",
+                                 name.UTF8String, e.what());
+                    return nil;
+                }
+            };
             vec_ = make(@"ht_vec", 256);
             const char* decode = std::getenv("LUNAMICA_FAST_DECODE");
             if (decode && std::strcmp(decode, "1") == 0)
-                vec8_ = make(@"ht_vec8", 128);
+                vec8_ = optional(@"ht_vec8", 128);
             const char* gdn = std::getenv("LUNAMICA_FAST_GDN");
             if (vec8_ && gdn && std::strcmp(gdn, "1") == 0)
-                gdn_ = make(@"ht_gdn_decode", 64);
+                gdn_ = optional(@"ht_gdn_decode", 64);
             tiled_ = make(@"ht_tiled", 128);
             const char* flag = std::getenv("LUNAMICA_Q8_PREFILL");
             if (flag && std::strcmp(flag, "1") == 0)
-                q8_ = make(@"ht_q8_prefill", 128);
+                q8_ = optional(@"ht_q8_prefill", 128);
             const char* reg = std::getenv("LUNAMICA_Q8_REG");
             if (q8_ && reg && std::strcmp(reg, "1") == 0)
-                q8_reg_ = make(@"ht_q8_reg", 128);
+                q8_reg_ = optional(@"ht_q8_reg", 128);
         }
     }
 
