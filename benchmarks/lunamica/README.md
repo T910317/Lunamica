@@ -1,5 +1,7 @@
 # Synthetic replay on Apple Silicon
 
+For the mixed 6/8-bit Heretic experiments, see [HT33](../../docs/research/ht33/README.md). The offline reports in that section only read the checked-in synthetic evidence. They do not send requests to an inference endpoint.
+
 Uses Python 3.10+ and the standard library. Never point this workload at production. The client expects a dedicated loopback server on port 52942 with the model alias below. The launcher does not stop any existing services. Use a clean process per variant per iteration. Set MODEL, DRAFT and ANE to local model, draft and compatible precompiled Core ML directories. No weights are included.
 
 Before starting a server, check for other inference processes and shared memory consumers.
