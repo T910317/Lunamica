@@ -49,6 +49,7 @@ struct AneProj::Impl {
     std::string err;
     std::atomic<int> in_flight{0};
     std::atomic<bool> cancelled{false};
+    std::atomic<uint64_t> completed{0};
 
     mi::AneIoPlane& plane(int p, int slot, int sub) {
         return planes[(size_t(p) * kSlots + size_t(slot)) * size_t(n_subs) + size_t(sub)];
@@ -66,7 +67,8 @@ struct AneProj::Impl {
 };
 
 AneProj::AneProj(id<MTLDevice> dev, const std::string& dir, const std::string& fmt, const std::vector<bool>& is_attn,
-                 const uint32_t channels[PLANES], int max_chunk, bool skip_bundle_check)
+                 const uint32_t channels[PLANES], int max_chunk, bool skip_bundle_check,
+                 int dense_rows, uint32_t index_channels)
     : impl_(std::make_shared<Impl>()) {
     const auto t0 = std::chrono::steady_clock::now();
     Impl& I = *impl_;
@@ -83,8 +85,12 @@ AneProj::AneProj(id<MTLDevice> dev, const std::string& dir, const std::string& f
         }
         return n_layers > 0;
     };
-    has_sh_ = channels_[OUT_D] > 0 && all_exist("_sh_");
+    // Mixed weights run the full 6/8-bit MoE on Metal. Do not mix in
+    // an accidental _sh_ pack or call the 4-bit routed-only encoder.
+    has_sh_ = !dense_rows && channels_[OUT_D] > 0 && all_exist("_sh_");
     has_out_ = channels_[OUT_D] > 0 && channels_[IN_OUT] > 0 && all_exist("_out_");
+    if (dense_rows && (!has_out_ || !skip_bundle_check || fmt != "f16"))
+        throw std::runtime_error("mixed ANE: missing verified f16 output projection family");
     if (!has_sh_ && !has_out_) channels_[OUT_D] = 0;
     if (!has_out_) channels_[IN_OUT] = 0;
 
@@ -95,6 +101,8 @@ AneProj::AneProj(id<MTLDevice> dev, const std::string& dir, const std::string& f
             uint32_t oc = 0u;
             (void)mi::detect_mil_layout(dir + "/L" + std::to_string(L) + "_in_" + fmt + ".mlmodelc",
                                         tmp_rows, tmp_c4d, &oc);
+            if (dense_rows && oc != channels_[OUT_ATTN] && oc != channels_[OUT_ATTN] + index_channels)
+                throw std::runtime_error("mixed ANE: unexpected attention projection width");
             if (oc > 0u) channels_[OUT_ATTN] = oc;
             break;
         }
@@ -149,6 +157,8 @@ AneProj::AneProj(id<MTLDevice> dev, const std::string& dir, const std::string& f
     (void)mi::detect_mil_layout(dir + "/L0_in_" + fmt + ".mlmodelc", rows_, is_c4d);
     if (!is_c4d || rows_ < 16 || rows_ > 1024)
         throw std::runtime_error("ANE pack " + dir + "/L0_in_" + fmt + ".mlmodelc: cannot read its rows");
+    if (dense_rows && rows_ != dense_rows)
+        throw std::runtime_error("mixed ANE: pack row count mismatch");
     subs_ = std::max(1, (max_chunk + rows_ - 1) / rows_);
     if (subs_ > 8) throw std::runtime_error("ANE packs: too many sub-blocks per chunk");
     I.n_subs = subs_;
@@ -272,6 +282,9 @@ std::vector<id> AneProj::all_buffers() const {
 id AneProj::gpu_event(int slot) const { return impl_->gpu_ev[slot]; }
 id AneProj::ane_event(int slot) const { return impl_->ane_ev[slot]; }
 
+uint64_t AneProj::completed() const { return impl_->completed.load(std::memory_order_relaxed); }
+bool AneProj::usable() const { return !impl_->cancelled.load(std::memory_order_acquire); }
+
 std::string AneProj::take_error() {
     std::lock_guard<std::mutex> lk(impl_->err_mtx);
     std::string e;
@@ -304,7 +317,7 @@ void AneProj::abandon() {
 
 void AneProj::ping() {
     Impl& I = *impl_;
-    if (I.packs_in.empty() || I.in_flight.load(std::memory_order_acquire) > 0) return;
+    if (!usable() || I.packs_in.empty() || I.in_flight.load(std::memory_order_acquire) > 0) return;
     @autoreleasepool {
         Impl::Pack& pk = I.packs_in[0];
         NSError* e = nil;
@@ -313,6 +326,7 @@ void AneProj::ping() {
 }
 
 void AneProj::submit(int layer, int slot, int n_subs, uint64_t wait, uint64_t signal, PackKind kind) {
+    if (!usable()) throw std::runtime_error("qwen4: ANE did not drain; reload required");
     std::shared_ptr<Impl> I = impl_;
     auto& vec = (kind == PACK_IN) ? I->packs_in : ((kind == PACK_SH) ? I->packs_sh : I->packs_out);
     if (layer < 0 || size_t(layer) >= vec.size() || slot < 0 || slot >= kSlots || n_subs < 1 || n_subs > subs_)
@@ -347,6 +361,8 @@ void AneProj::submit(int layer, int slot, int n_subs, uint64_t wait, uint64_t si
                             if (r == nil) I->fail(pk->label + " pack: " + mi::ane_ns_err_str(e));
                             else if (!mi::same_backing_iosurface([r featureValueForName:@"y"].multiArrayValue.pixelBuffer, want))
                                 I->fail(pk->label + " pack: CoreML did not write into the output backing");
+                            else
+                                I->completed.fetch_add(1, std::memory_order_relaxed);
                         } @catch (NSException* ex) {
                             I->fail(pk->label + " pack exception: " + mi::ane_ns_ex_str(ex));
                         }

@@ -243,6 +243,7 @@ struct Qwen4AneConfig {
     std::string format;           // pack format (bundle suffix: f16 or i8); empty: the first of these found in dir
     int min_tokens = 640;         // forward calls run on the ANE while at least this many of their tokens remain
     bool verified = false;        // true when caller already verified bundles via verify_ane_linear_packs
+    int verified_rows = 0;        // mixed mode requires explicit, verified FP16 projection packs
 };
 
 class Qwen4Model : public Model {

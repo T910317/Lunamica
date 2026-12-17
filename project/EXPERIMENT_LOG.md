@@ -534,3 +534,9 @@ Mini，Apple M4，兩層合成混合 6/8-bit g64、BF16、KV8、v5b、無 ANE、
 - 開發版保留 HT33 的排程反例與離線重算資料。未納入 `experiment/ht33-queue` 的候選排程、`research/prefill-overlap`、`research/pf02-split` 或 `research/metal-indirect`。#8、#9 屬審查及追蹤用途，#12 尚為草稿，均未合入。
 - 在 Apple M4 上乾淨建置並執行 `bash scripts/check-lunamica.sh`，Rust 57 項、Python 282 項、CTest 7 項、C ABI 515,375 組及排程回呼 1,080 組通過。重新核對 25 個著色器及 20 對共 786 筆合成請求的雜湊。
 - 初次元件測試無法使用 Metal。改在可見 GPU 的同一台 Mac 執行 `bash scripts/check-ht01.sh`，並以 `HT01_TEST_PEFT` 指定相同的 v3.2 修正檔，CPU 與 Metal 合成元件測試通過。這輪沒有重新載入 35B，先前的 [M4 Max 實測](../docs/research/ht33/README.md) 仍按原提交和條件解讀。
+
+### 2026-12-17　混合精度預填充實驗
+
+從文件尾快照分支 87d8ebf67899460bcfd0c25b8b7adec353285ba1 切出獨立實驗。快照和混合 ANE 是兩個開關。後者預設關閉，auto 不會啟用。維持來源 affine g64 6/8-bit 與 KV16，由相同來源另建 FP16 投影包。輸入、長塊輸出投影可用 Core ML，路由及共享專家都在 Metal，輸出層修正共用。額外檢查 Core ML 的完成回呼和背板。混合模式指定無效包會停止啟動，回退用原命令和 --ane-models off。已知限制與部署驗收另列。研究版不得依載入訊息推定實體 Neural Engine 使用率。
+
+分工由建置、反例與調度各在獨立工作區完成，主責整合。切勿提交任何模型包或站台路徑。

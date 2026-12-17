@@ -3,6 +3,8 @@
 #include "ane_policy.hpp"
 #include "ane_runtime.hpp"
 #include "../core/memory_governor.hpp"
+#include "../models/qwen4/ht_config.hpp"
+#include "../models/qwen4/ht_layout.hpp"
 #include "json.hpp"
 #include "safetensors.hpp"
 
@@ -389,11 +391,11 @@ struct RawShard {
                 tm.dtype = parse_dtype(obj["dtype"].as_string());
                 for (const auto& s : obj["shape"].as_array()) {
                     int64_t dim = s.as_int();
-                    if (dim < 0) { munmap(m, fsz); return false; }
+                    if (!s.is_int() || dim < 0) { munmap(m, fsz); return false; }
                     tm.shape.push_back(dim);
                 }
                 const auto& offs = obj["data_offsets"].as_array();
-                if (offs.size() != 2) { munmap(m, fsz); return false; }
+                if (offs.size() != 2 || !offs[0].is_int() || !offs[1].is_int()) { munmap(m, fsz); return false; }
                 int64_t b0_i = offs[0].as_int();
                 int64_t b1_i = offs[1].as_int();
                 if (b0_i < 0 || b1_i < b0_i) { munmap(m, fsz); return false; }
@@ -3023,29 +3025,96 @@ std::unordered_map<std::string, std::string> read_weight_map(const std::string& 
     return wmap;
 }
 
-// The [out, in] shape of a weight in the pool: MLX 4-bit (uint32 [out, in / 8]) or a float matrix.
-bool weight_shape(const ShardPool& pool, const std::unordered_map<std::string, std::string>& wmap,
-                  const std::string& prefix, uint32_t& out_O, uint32_t& out_K) {
-    auto it = wmap.find(prefix + ".weight");
-    if (it == wmap.end()) return false;
-    const RawShard* sh = pool.get(it->second);
-    if (sh == nullptr) return false;
-    auto mit = sh->metas.find(prefix + ".weight");
-    if (mit == sh->metas.end() || mit->second.shape.size() != 2) return false;
-    const int64_t d0 = mit->second.shape[0], d1 = mit->second.shape[1];
-    if (d0 <= 0 || d1 <= 0 || d0 > (1 << 24) || d1 > (1 << 24)) return false;
-    out_O = static_cast<uint32_t>(d0);
-    out_K = static_cast<uint32_t>(mit->second.dtype == DType::U32 ? d1 * 8 : d1);
+// Build, verify and budget must agree on the input layout. Keep the validated references
+// with their mappings for the lifetime of the workers. Non-linear MLP packing stays Q4-only.
+struct LinearWeights {
+    ShardPool pool;
+    std::unordered_map<std::string, RawWeightRef> refs;
+    bool mixed = false;
+};
+
+Json linear_qwen4_config(const std::string& model_dir) {
+    const std::string path = model_dir + "/config.json";
+    if (!fs::is_regular_file(path)) return {};
+    Json cfg = parse_json(read_file_to_string(path));
+    const std::string& type = cfg["model_type"].as_string();
+    if (type != "qwen4_moe" && type != "qwen4_moe_text") return {};
+    return cfg;
+}
+
+bool resolve_linear_ref(const LinearWeights& weights, const std::unordered_map<std::string, std::string>& wmap,
+                        const std::string& prefix, int64_t q4_group, RawWeightRef& ref) {
+    auto tensor = [&](const char* suffix, const uint8_t*& ptr) -> const RawTensorMeta* {
+        const auto it = wmap.find(prefix + suffix);
+        if (it == wmap.end()) return nullptr;
+        const RawShard* shard = weights.pool.get(it->second);
+        if (!shard) return nullptr;
+        const auto meta = shard->metas.find(it->first);
+        if (meta == shard->metas.end()) return nullptr;
+        ptr = static_cast<const uint8_t*>(shard->ptr) + meta->second.data_off;
+        return &meta->second;
+    };
+    const auto* w = tensor(".weight", ref.w_ptr);
+    if (!w || w->shape.size() != 2) return false;
+    const int64_t rows = w->shape[0], cols = w->shape[1];
+    if (rows <= 0 || cols <= 0 || rows > (1 << 24) || cols > (1 << 24)) return false;
+    if (!weights.mixed) {
+        const uint32_t k = static_cast<uint32_t>(w->dtype == DType::U32 ? cols * 8 : cols);
+        return resolve_weight_ref(weights.pool, wmap, prefix, static_cast<uint32_t>(rows), k, ref) &&
+               (!ref.is_q4 || q4_group == 0 || ref.gsize == q4_group);
+    }
+
+    // HT01 routes the 3-D Q6 experts to Metal. Only dense and shared 2-D Q8
+    // projections belong in the Qwen4 ANE plan. Never infer K from U32 alone.
+    const auto* scales = tensor(".scales", ref.s_ptr);
+    const auto* biases = tensor(".biases", ref.b_ptr);
+    if (w->dtype != DType::U32 || !scales || !biases || scales->dtype != DType::BF16 ||
+        biases->dtype != DType::BF16 || scales->shape.size() != 2 || scales->shape[0] != rows ||
+        biases->shape != scales->shape) return false;
+    const auto groups = scales->shape[1];
+    q4m::AffineWidth layout;
+    try {
+        layout = q4m::affine_width(groups, cols);
+    } catch (const std::runtime_error&) {
+        return false;
+    }
+    if (layout.bits != 8u || w->nbytes != size_t(rows) * cols * 4u ||
+        scales->nbytes != size_t(rows) * groups * 2u || biases->nbytes != scales->nbytes) return false;
+    ref.w_dtype = w->dtype;
+    ref.s_dtype = ref.b_dtype = DType::BF16;
+    ref.O = static_cast<uint32_t>(rows);
+    ref.K = layout.in;
+    ref.groups_per_row = static_cast<uint32_t>(groups);
+    ref.gsize = 64u;
+    ref.bytes_per_row = ref.K;
+    return true;
+}
+
+// The shard or BF16 parameter may start at an odd byte. Use byte codes and
+// memcpy-backed read_scalar, then round the affine result to FP16 exactly once.
+bool encode_q8_f16(const RawWeightRef& ref, uint32_t row, uint32_t start, uint32_t len, uint16_t* dst) {
+    if ((start % 64u) || (len % 64u)) return false;
+    const uint8_t* codes = ref.w_ptr + size_t(row) * ref.bytes_per_row + start;
+    const size_t base = size_t(row) * ref.groups_per_row + start / 64u;
+    for (uint32_t k = 0; k < len; k += 64u) {
+        const float scale = read_scalar(ref.s_ptr, ref.s_dtype, base + k / 64u);
+        const float bias = read_scalar(ref.b_ptr, ref.b_dtype, base + k / 64u);
+        for (uint32_t j = k; j < k + 64u; ++j) {
+            dst[j] = f32_to_f16_bits(std::fma(float(codes[j]), scale, bias));
+            if ((dst[j] & 0x7c00u) == 0x7c00u) return false;
+        }
+    }
     return true;
 }
 
 std::string linear_meta_string(const std::string& canon_model_dir, const std::string& model_fp, const std::string& fmt,
-                               int rows, const std::vector<AneLinearPack>& packs) {
+                               int rows, const std::vector<AneLinearPack>& packs, bool mixed) {
     uint64_t h = 14695981039346656037ull;
     for (const auto& p : packs) {
         h = fnv1a_update(h, p.name.data(), p.name.size());
         for (const auto& t : p.tensors) h = fnv1a_update(h, t.data(), t.size());
         h = fnv1a_update(h, &p.in, sizeof(p.in));
+        if (mixed) h = fnv1a_update(h, &p.out, sizeof(p.out));
         if (p.kind != AnePackKind::Linear) {
             const uint8_t k = static_cast<uint8_t>(p.kind);
             h = fnv1a_update(h, &k, sizeof(k));
@@ -3055,14 +3124,15 @@ std::string linear_meta_string(const std::string& canon_model_dir, const std::st
     char hb[24];
     std::snprintf(hb, sizeof(hb), "%016llx", static_cast<unsigned long long>(h));
     std::ostringstream oss;
-    oss << "v=1|kind=linear|model=" << canon_model_dir << "|fp=" << model_fp << "|fmt=" << fmt << "|rows=" << rows
+    oss << (mixed ? "v=2|kind=linear|input=ht01-q8-g64|model=" : "v=1|kind=linear|model=")
+        << canon_model_dir << "|fp=" << model_fp << "|fmt=" << fmt << "|rows=" << rows
         << "|packs=" << packs.size() << "|plan=" << hb << "\n";
     return oss.str();
 }
 
 // Encodes one or more stacked weight matrices of shape [O, K] (or column slice [k_start, k_start + k_len)) into f16 or
 // per-row i8 (+ f16 scales) blobs.
-bool encode_linear_blobs(const ShardPool& pool, const std::unordered_map<std::string, std::string>& wmap,
+bool encode_linear_blobs(const LinearWeights& weights,
                          const std::vector<std::string>& tensors, uint32_t O, uint32_t K, bool is_f16,
                          WorkerScratch& ws, BlobWriter& bw, uint64_t& d_off, uint64_t& s_off, std::string& err,
                          uint32_t k_start = 0u, uint32_t k_len = 0u) {
@@ -3071,16 +3141,18 @@ bool encode_linear_blobs(const ShardPool& pool, const std::unordered_map<std::st
         err = "column slice [" + std::to_string(k_start) + ", +" + std::to_string(k_len) + ") exceeds K=" + std::to_string(K);
         return false;
     }
-    std::vector<RawWeightRef> refs(tensors.size());
+    if (weights.mixed && !is_f16) {
+        err = "native mixed ANE packs require f16";
+        return false;
+    }
     uint64_t total_O = 0;
-    for (size_t t = 0; t < tensors.size(); ++t) {
-        uint32_t o = 0, k = 0;
-        if (!weight_shape(pool, wmap, tensors[t], o, k) || k != K ||
-            !resolve_weight_ref(pool, wmap, tensors[t], o, k, refs[t])) {
-            err = "cannot read " + tensors[t] + " as a [*, " + std::to_string(K) + "] weight";
+    for (const auto& t : tensors) {
+        const auto& ref = weights.refs.at(t);
+        if (ref.K != K) {
+            err = "cannot read " + t + " as a [*, " + std::to_string(K) + "] weight";
             return false;
         }
-        total_O += o;
+        total_O += ref.O;
     }
     if (total_O != O) {
         err = "row count mismatch (got " + std::to_string(total_O) + ", expected " + std::to_string(O) + ")";
@@ -3090,8 +3162,17 @@ bool encode_linear_blobs(const ShardPool& pool, const std::unordered_map<std::st
     std::vector<uint16_t> scale(is_f16 ? 0u : O);
     ws.row_f32.resize(k_len);
     uint32_t r_out = 0;
-    for (const RawWeightRef& ref : refs) {
+    for (const auto& t : tensors) {
+        const auto& ref = weights.refs.at(t);
         for (uint32_t r = 0; r < ref.O; ++r, ++r_out) {
+            if (weights.mixed) {
+                auto* dst = reinterpret_cast<uint16_t*>(data.data()) + size_t(r_out) * k_len;
+                if (!encode_q8_f16(ref, r, k_start, k_len, dst)) {
+                    err = t + ": invalid Q8 slice or non-finite FP16 weight at row " + std::to_string(r);
+                    return false;
+                }
+                continue;
+            }
             float mn = 0, mx = 0, mean = 0, rms = 0;
             dequant_row_slice_scaled(ref, r, k_start, k_len, nullptr, 1.0f, ws.row_f32.data(), mn, mx, mean, rms);
             if (is_f16) {
@@ -3119,7 +3200,7 @@ bool encode_linear_blobs(const ShardPool& pool, const std::unordered_map<std::st
 }
 
 // Writes one pack bundle: model.mil, weights/weight.bin and coremldata.bin, installed by an atomic rename.
-bool build_one_linear_pack(const ShardPool& pool, const std::unordered_map<std::string, std::string>& wmap,
+bool build_one_linear_pack(const LinearWeights& weights,
                            const AneLinearPack& pk, const std::string& out_dir, const std::string& fmt, int rows,
                            WorkerScratch& ws, std::string& err) {
     const uint32_t K = pk.in, O = pk.out;
@@ -3156,9 +3237,9 @@ bool build_one_linear_pack(const ShardPool& pool, const std::unordered_map<std::
     if (pk.kind == AnePackKind::SwigluMlp) {
         const uint32_t M = pk.mid;
         uint64_t gd = 0, gs = 0, ud = 0, us = 0, dd = 0, ds = 0;
-        if (!encode_linear_blobs(pool, wmap, {pk.tensors[0]}, M, K, is_f16, ws, ws.bw, gd, gs, err) ||
-            !encode_linear_blobs(pool, wmap, {pk.tensors[1]}, M, K, is_f16, ws, ws.bw, ud, us, err) ||
-            !encode_linear_blobs(pool, wmap, {pk.tensors[2]}, O, M, is_f16, ws, ws.bw, dd, ds, err)) {
+        if (!encode_linear_blobs(weights, {pk.tensors[0]}, M, K, is_f16, ws, ws.bw, gd, gs, err) ||
+            !encode_linear_blobs(weights, {pk.tensors[1]}, M, K, is_f16, ws, ws.bw, ud, us, err) ||
+            !encode_linear_blobs(weights, {pk.tensors[2]}, O, M, is_f16, ws, ws.bw, dd, ds, err)) {
             err = "pack " + pk.name + ": " + err;
             return false;
         }
@@ -3179,8 +3260,8 @@ bool build_one_linear_pack(const ShardPool& pool, const std::unordered_map<std::
     } else if (K == 4096u) {
         // Split K=4096 into two 2048-channel convs to avoid the M4 ANE power-of-2 SRAM bank-conflict cliff.
         uint64_t d0 = 0, s0 = 0, d1 = 0, s1 = 0;
-        if (!encode_linear_blobs(pool, wmap, pk.tensors, O, K, is_f16, ws, ws.bw, d0, s0, err, 0u, 2048u) ||
-            !encode_linear_blobs(pool, wmap, pk.tensors, O, K, is_f16, ws, ws.bw, d1, s1, err, 2048u, 2048u)) {
+        if (!encode_linear_blobs(weights, pk.tensors, O, K, is_f16, ws, ws.bw, d0, s0, err, 0u, 2048u) ||
+            !encode_linear_blobs(weights, pk.tensors, O, K, is_f16, ws, ws.bw, d1, s1, err, 2048u, 2048u)) {
             err = "pack " + pk.name + ": " + err;
             return false;
         }
@@ -3202,7 +3283,7 @@ bool build_one_linear_pack(const ShardPool& pool, const std::unordered_map<std::
             << "}\n";
     } else {
         uint64_t d_off = 0, s_off = 0;
-        if (!encode_linear_blobs(pool, wmap, pk.tensors, O, K, is_f16, ws, ws.bw, d_off, s_off, err)) {
+        if (!encode_linear_blobs(weights, pk.tensors, O, K, is_f16, ws, ws.bw, d_off, s_off, err)) {
             err = "pack " + pk.name + ": " + err;
             return false;
         }
@@ -3279,43 +3360,70 @@ bool linear_bundle_present(const std::string& dir, const AneLinearPack& p, const
 }
 
 // Fills in each pack's `out` (and `mid` for SwigluMlp) from the weight shapes.
-bool resolve_pack_shapes(const std::string& model_dir, std::vector<AneLinearPack>& packs, ShardPool& pool,
-                         const std::unordered_map<std::string, std::string>& wmap, std::string& err) {
+bool resolve_pack_shapes(const std::string& model_dir, std::vector<AneLinearPack>& packs, LinearWeights& weights,
+                         const std::unordered_map<std::string, std::string>& wmap, const std::string& format, std::string& err) {
+    const Json cfg = linear_qwen4_config(model_dir);
+    weights.mixed = q4m::ht_mixed(cfg);
+    if (weights.mixed) {
+        const char* flag = std::getenv("LUNAMICA_MIXED_ANE");
+        if (!flag || std::strcmp(flag, "1") != 0 || format != "f16") {
+            err = "Qwen4 native mixed ANE packs require LUNAMICA_MIXED_ANE=1 and f16";
+            return false;
+        }
+    }
+    const Json& tc = cfg.contains("text_config") ? cfg["text_config"] : cfg;
+    const auto hidden = tc["hidden_size"].as_int();
+    const auto middle = tc["shared_expert_intermediate_size"].as_int();
+    const Json& quant = cfg.contains("quantization") ? cfg["quantization"] : cfg["quantization_config"];
+    const int64_t q4_group = cfg.is_object() ? quant["group_size"].as_int(64) : 0;
     std::vector<std::string> all;
     for (const auto& p : packs) all.insert(all.end(), p.tensors.begin(), p.tensors.end());
-    if (!pool.load_tensors(model_dir, wmap, all)) { err = "cannot open the safetensors shards"; return false; }
+    if (!weights.pool.load_tensors(model_dir, wmap, all)) { err = "cannot open the safetensors shards"; return false; }
+    for (const auto& t : all) {
+        auto [it, inserted] = weights.refs.try_emplace(t);
+        if (inserted && !resolve_linear_ref(weights, wmap, t, q4_group, it->second)) {
+            err = t + (weights.mixed ? ": expected a 2-D U32 Q8 g64 projection with BF16 scales and biases"
+                                     : ": invalid or missing linear weight");
+            return false;
+        }
+    }
     for (auto& p : packs) {
         if (p.kind == AnePackKind::SwigluMlp) {
             if (p.tensors.size() != 3) { err = "pack " + p.name + ": SwigluMlp needs 3 tensors"; return false; }
-            uint32_t go = 0, gk = 0, uo = 0, uk = 0, do_ = 0, dk = 0;
-            if (!weight_shape(pool, wmap, p.tensors[0], go, gk) || !weight_shape(pool, wmap, p.tensors[1], uo, uk) ||
-                !weight_shape(pool, wmap, p.tensors[2], do_, dk)) {
-                err = "pack " + p.name + ": missing SwigluMlp weight";
-                return false;
-            }
-            if (gk != uk || go != uo || dk != go || gk % 64u != 0u || go % 64u != 0u || do_ == 0) {
+            const auto& gate = weights.refs.at(p.tensors[0]);
+            const auto& up = weights.refs.at(p.tensors[1]);
+            const auto& down = weights.refs.at(p.tensors[2]);
+            if (gate.K != up.K || gate.O != up.O || down.K != gate.O || gate.K % 64u != 0u || gate.O % 64u != 0u ||
+                (weights.mixed && (down.O != gate.K || (hidden && gate.K != hidden) || (middle && gate.O != middle)))) {
                 err = "pack " + p.name + ": unsupported SwigluMlp shape";
                 return false;
             }
-            p.in = gk;
-            p.mid = go;
-            p.out = do_;
+            p.in = gate.K;
+            p.mid = gate.O;
+            p.out = down.O;
             continue;
         }
         uint64_t total_out = 0;
         for (const auto& t : p.tensors) {
-            uint32_t o = 0, k = 0;
-            if (!weight_shape(pool, wmap, t, o, k)) { err = "missing weight " + t; return false; }
-            if (p.in == 0) p.in = k;
-            if (k != p.in) { err = "pack " + p.name + ": " + t + " has " + std::to_string(k) + " inputs, expected " + std::to_string(p.in); return false; }
-            total_out += o;
+            const auto& ref = weights.refs.at(t);
+            if (p.in == 0) p.in = ref.K;
+            if (ref.K != p.in) {
+                err = "pack " + p.name + ": " + t + " has " + std::to_string(ref.K) +
+                      " inputs, expected " + std::to_string(p.in);
+                return false;
+            }
+            total_out += ref.O;
             if (total_out > std::numeric_limits<uint32_t>::max()) {
                 err = "pack " + p.name + ": stacked output channels overflow uint32";
                 return false;
             }
         }
         p.out = static_cast<uint32_t>(total_out);
-        if (p.out == 0 || p.in % 64u != 0u) { err = "pack " + p.name + ": unsupported shape"; return false; }
+        if (p.out == 0 || p.in % 64u != 0u || (weights.mixed && hidden &&
+            ((p.name.ends_with("_in") && p.in != hidden) || (p.name.ends_with("_out") && p.out != hidden)))) {
+            err = "pack " + p.name + ": unsupported shape";
+            return false;
+        }
     }
     return true;
 }
@@ -3381,9 +3489,9 @@ uint64_t qwen4_ane_linear_pack_bytes(const std::string& model_dir, const std::st
         std::vector<AneLinearPack> packs = qwen4_ane_linear_packs(model_dir);
         if (packs.empty() || !is_ane_linear_format(format)) return 0;
         const auto wmap = read_weight_map(model_dir);
-        ShardPool pool;
+        LinearWeights weights;
         std::string err;
-        if (!resolve_pack_shapes(model_dir, packs, pool, wmap, err)) return 0;
+        if (!resolve_pack_shapes(model_dir, packs, weights, wmap, format, err)) return 0;
         uint64_t n = 0;
         const bool is_f16 = (format == "f16");
         for (const auto& p : packs) {
@@ -3459,8 +3567,11 @@ uint64_t qwen4_wired_weight_bytes(const std::string& model_dir) {
 }
 
 std::string default_ane_linear_dir(const std::string& model_dir, const std::string& format, int rows) {
-    // The MLP cache path with a "lin-<format>" tag: <root>/<basename>-lin-<format>-r<rows>
-    std::string d = default_ane_cache_dir(model_dir, "lin-" + format, rows, /*conv4d=*/false);
+    // Keep mixed bundles out of the legacy Q4 directory, even for equal model basenames.
+    const Json cfg = linear_qwen4_config(model_dir);
+    const bool mixed = cfg["quantization"]["bits"].as_double() == 6 || cfg["quantization_config"]["bits"].as_double() == 6;
+    const std::string tag = (mixed ? "lin-ht01-q8-g64-" : "lin-") + format;
+    std::string d = default_ane_cache_dir(model_dir, tag, rows, /*conv4d=*/false);
     if (rows == 256) d += "-r256";
     return d;
 }
@@ -3473,9 +3584,9 @@ bool verify_ane_linear_packs(const AneLinearBuildOptions& opts, const std::strin
         if (!is_ane_linear_format(opts.format)) return fail("unknown pack format " + opts.format);
         const auto wmap = read_weight_map(opts.model_dir);
         std::vector<AneLinearPack> packs = opts.packs;
-        ShardPool pool;
+        LinearWeights weights;
         std::string err;
-        if (!resolve_pack_shapes(opts.model_dir, packs, pool, wmap, err)) return fail(err);
+        if (!resolve_pack_shapes(opts.model_dir, packs, weights, wmap, opts.format, err)) return fail(err);
         const std::string meta_path = dir + "/.ane_linear_meta_" + opts.format;
         std::ifstream mf(meta_path, std::ios::binary);
         if (!mf) return fail("missing .ane_linear_meta_" + opts.format);
@@ -3484,7 +3595,7 @@ bool verify_ane_linear_packs(const AneLinearBuildOptions& opts, const std::strin
         std::error_code ec_c;
         fs::path canon = fs::weakly_canonical(fs::path(opts.model_dir), ec_c);
         const std::string want = linear_meta_string(ec_c ? opts.model_dir : canon.string(), compute_model_fingerprint(opts.model_dir, wmap),
-                                                    opts.format, opts.rows, packs);
+                                                    opts.format, opts.rows, packs, weights.mixed);
         if (ss.str() != want) return fail("build metadata does not match the model, format or rows");
         const size_t np = packs.size();
         const size_t nw = std::max<size_t>(1, std::min<size_t>(8, np));
@@ -3554,9 +3665,9 @@ AneBuildResult build_ane_linear_packs(const AneLinearBuildOptions& opts_in) {
         res.total_layers = static_cast<int>(opts.packs.size());
 
         const auto wmap = read_weight_map(opts.model_dir);
-        ShardPool pool;
+        LinearWeights weights;
         std::string err;
-        if (!resolve_pack_shapes(opts.model_dir, opts.packs, pool, wmap, err)) {
+        if (!resolve_pack_shapes(opts.model_dir, opts.packs, weights, wmap, opts.format, err)) {
             res.error = err;
             return res;
         }
@@ -3576,7 +3687,7 @@ AneBuildResult build_ane_linear_packs(const AneLinearBuildOptions& opts_in) {
         std::error_code ec_c;
         fs::path canon = fs::weakly_canonical(fs::path(opts.model_dir), ec_c);
         const std::string meta = linear_meta_string(ec_c ? opts.model_dir : canon.string(), compute_model_fingerprint(opts.model_dir, wmap),
-                                                    opts.format, opts.rows, opts.packs);
+                                                    opts.format, opts.rows, opts.packs, weights.mixed);
         const std::string meta_path = out_dir + "/.ane_linear_meta_" + opts.format;
         bool meta_match = false;
         {
@@ -3619,7 +3730,7 @@ AneBuildResult build_ane_linear_packs(const AneLinearBuildOptions& opts_in) {
                             const size_t ti = next.fetch_add(1);
                             if (ti >= todo.size()) break;
                             std::string e;
-                            if (!build_one_linear_pack(pool, wmap, opts.packs[todo[ti]], out_dir, opts.format, opts.rows, ws, e)) {
+                            if (!build_one_linear_pack(weights, opts.packs[todo[ti]], out_dir, opts.format, opts.rows, ws, e)) {
                                 failed.store(true);
                                 std::lock_guard<std::mutex> lk(err_mtx);
                                 if (err_msg.empty()) err_msg = e;

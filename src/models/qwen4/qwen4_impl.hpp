@@ -675,6 +675,8 @@ struct Qwen4Model::Impl {
     void flush_df_pending_commit();
     void encode_df_draft_step(id<MTLComputeCommandEncoder> enc, int start_pos, int anchor_token, Sampler* sampler);
 
+    void head_row(id<MTLComputeCommandEncoder> encoder, size_t x_off, id row_logits, id row_argmax,
+                  size_t logits_off, size_t argmax_off, bool skip);
     // verify: a speculative verify call (see run_chunk). before_commit: called after the first command buffer is
     // recorded and before its commit (the CPU-side inputs it reads may still be changed then).
     void run_chunk(const int* tokens, uint32_t M, bool last, double* gpu_ms, bool verify = false,

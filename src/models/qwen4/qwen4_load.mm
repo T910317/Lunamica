@@ -1,5 +1,5 @@
 #include "qwen4_impl.hpp"
-#include "ht_config.hpp"
+#include "ht_ane_policy.hpp"
 
 namespace mi {
 
@@ -218,13 +218,19 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
     const bool mixed = q4m::ht_mixed(cfg);
     const char* output_peft = std::getenv("LUNAMICA_OUTPUT_PEFT");
     const bool use_adapter = output_peft && *output_peft;
-    if (use_adapter && (!mixed || enable_pld || !ane_cfg.dir.empty()))
-        throw std::runtime_error("qwen4: experimental output PEFT requires HT01, --no-pld and --ane-models off");
-    if (mixed && (q4m::ht_requested(ane_cfg.dir) || q4m::ht_requested(mtp_dir) ||
+    const bool mixed_ane = mixed && q4m::ht_ane_request(std::getenv("LUNAMICA_MIXED_ANE"),
+        ane_cfg.dir, ane_cfg.format, kv_bits, enable_pld, use_adapter);
+    if (mixed_ane && !q4m::ht_ane_loadable(mixed_ane, ane_cfg.verified, ane_cfg.format, ane_cfg.verified_rows))
+        throw std::runtime_error("qwen4: expected verified f16 ANE packs with 256..512 rows");
+    if (use_adapter && (!mixed || enable_pld || (!mixed_ane && !ane_cfg.dir.empty())))
+        throw std::runtime_error("qwen4: experimental output PEFT requires HT01 and --no-pld");
+    if (mixed && (q4m::ht_requested(mtp_dir) ||
                   q4m::ht_requested(dflash_dir) || q4m::ht_requested(loop_opt.dir) ||
                   q4m::ht_requested(edit_opt.path)))
-        throw std::runtime_error("qwen4: native mixed checkpoint requires GPU-only, no draft or adapters");
-    if (mixed)
+        throw std::runtime_error("qwen4: mixed weights cannot use drafts, loop or edit adapters");
+    if (mixed_ane)
+        std::fprintf(stderr, "[qwen4] native 6/8-bit affine g64 + BF16, requesting f16 ANE projections; GPU MoE and PEFT\n");
+    else if (mixed)
         std::fprintf(stderr, "[qwen4] native 6/8-bit affine g64 + BF16, disabling speculation, ANE and Tile288\n");
     I.pld_enabled = enable_pld && !mixed;
     q4m::Dims& dm = I.dims;
@@ -344,12 +350,15 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
                 ") is unsupported (disable --loop or exclude PLE layers from the core)");
         }
     }
-    if (!mixed && !ane_cfg.dir.empty() && !I.loop_ple_in_core) {
+    if ((!mixed || mixed_ane) && !ane_cfg.dir.empty() && !I.loop_ple_in_core) {
         const uint32_t out_in = (bd.Hv * bd.Dv == bd.Hq * bd.Dh) ? (bd.Hv * bd.Dv) : 0u;
         const uint32_t ch_bg[q4m::AneProj::PLANES] = {
             dm.D, bd.C() + bd.Hv * bd.Dv, 2u * bd.Hq * bd.Dh + 2u * bd.Hkv * bd.Dh, dm.D, out_in};
         const int max_chunk_bg = static_cast<int>(dm.max_rows);
-        ane_thread = std::thread([dev, ane_cfg, is_attn, ch_bg, max_chunk_bg, &ane_bg, &ane_fmt_bg, &ane_err_bg]() {
+        const int required_rows = mixed_ane ? ane_cfg.verified_rows : 0;
+        const uint32_t qsa_ch = bd.qsa ? (bd.qsa_dims.IH + 1u) * bd.qsa_dims.ID : 0u;
+        ane_thread = std::thread([dev, ane_cfg, is_attn, ch_bg, max_chunk_bg, required_rows, qsa_ch,
+                                  &ane_bg, &ane_fmt_bg, &ane_err_bg]() {
             @autoreleasepool {
                 try {
                     std::string fmt = ane_cfg.format;
@@ -359,7 +368,8 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
                     }
                     if (fmt.empty()) throw std::runtime_error("no L0_in_<format>.mlmodelc in " + ane_cfg.dir);
                     ane_fmt_bg = fmt;
-                    ane_bg = std::make_unique<q4m::AneProj>(dev, ane_cfg.dir, fmt, is_attn, ch_bg, max_chunk_bg, ane_cfg.verified);
+                    ane_bg = std::make_unique<q4m::AneProj>(dev, ane_cfg.dir, fmt, is_attn, ch_bg, max_chunk_bg,
+                                                             ane_cfg.verified, required_rows, qsa_ch);
                 } catch (const std::exception& e) {
                     ane_err_bg = e.what();
                     ane_bg.reset();
@@ -733,7 +743,7 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
     if (I.df.on) I.init_dflash_runtime(dev, n_gdn, vocab);
 
     // ---- ANE prefill (launched concurrently above)
-    if (!mixed && !ane_cfg.dir.empty() && !I.loop_ple_in_core) {
+    if ((!mixed || mixed_ane) && !ane_cfg.dir.empty() && !I.loop_ple_in_core) {
         if (ane_thread.joinable()) ane_thread.join();
         if (ane_bg) {
             I.ane = std::move(ane_bg);
@@ -766,6 +776,8 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
                          I.ane->has_out() ? ", out" : "", I.loop.active() ? ", loop-aware" : "",
                          ane_cfg.dir.c_str(), I.ane->load_ms());
         } else {
+            if (mixed_ane)
+                throw std::runtime_error("qwen4: mixed ANE load failed: " + ane_err_bg);
             std::fprintf(stderr, "[qwen4] ANE prefill unavailable (%s); running on the GPU only\n", ane_err_bg.c_str());
             I.ane.reset();
         }
@@ -864,6 +876,11 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
                       (kv_bits == 16 ? "f16" : ("kv" + std::to_string(kv_bits))) + " KV" +
                       (bd.bkeys_f16 ? "" : " (bk32)");
     if (I.output_adapter.ready()) info.quant_desc += ", lm_head PEFT";
+    if (mixed_ane) {
+        if (!I.ane || !I.output_adapter.ready())
+            throw std::runtime_error("qwen4: mixed ANE or output PEFT unavailable");
+        info.quant_desc += ", ANE-f16-io-v1-r" + std::to_string(I.ane->rows());
+    }
     if (I.loop.active()) {
         const q4m::LoopConfig& lc = I.loop.config();
         info.quant_desc += ", loop T=" + std::to_string(lc.num_passes);
