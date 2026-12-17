@@ -2985,7 +2985,7 @@ bool linear_bundle_sum(const std::string& mlc, std::string& out) {
 
 }  // namespace
 
-bool ane_linear_bundle_check(const std::string& mlc, std::string* out_reason) {
+static bool verified_linear_bundle(const std::string& mlc, std::string* out_reason, const std::string* binding) {
     auto fail = [&](const std::string& r) { if (out_reason) *out_reason = r; return false; };
     std::ifstream f(mlc + "/mometal.sum", std::ios::binary);
     if (!f) return fail(mlc + ": no mometal.sum (built before integrity sums, or not by build_ane_linear_packs)");
@@ -2995,7 +2995,12 @@ bool ane_linear_bundle_check(const std::string& mlc, std::string* out_reason) {
     std::string got;
     if (!linear_bundle_sum(mlc, got)) return fail(mlc + ": unreadable bundle");
     if (got != want) return fail(mlc + ": contents do not match mometal.sum");
+    if (binding && got != *binding) return fail(mlc + ": projection does not match its slot in the model plan");
     return true;
+}
+
+bool ane_linear_bundle_check(const std::string& mlc, std::string* out_reason) {
+    return verified_linear_bundle(mlc, out_reason, nullptr);
 }
 
 namespace {
@@ -3124,10 +3129,27 @@ std::string linear_meta_string(const std::string& canon_model_dir, const std::st
     char hb[24];
     std::snprintf(hb, sizeof(hb), "%016llx", static_cast<unsigned long long>(h));
     std::ostringstream oss;
-    oss << (mixed ? "v=2|kind=linear|input=ht01-q8-g64|model=" : "v=1|kind=linear|model=")
+    oss << (mixed ? "v=3|kind=linear|input=ht01-q8-g64|model=" : "v=1|kind=linear|model=")
         << canon_model_dir << "|fp=" << model_fp << "|fmt=" << fmt << "|rows=" << rows
         << "|packs=" << packs.size() << "|plan=" << hb << "\n";
     return oss.str();
+}
+
+// A valid self-checksum does not identify a layer. The mixed header pins the
+// ordered plan, followed by one checksum per slot. Legacy Q4 is unchanged.
+// This detects accidental copies across slots, not deliberate modifications.
+bool linear_plan_sums(const std::string& contents, const std::string& header, bool mixed,
+                      std::vector<std::string>& sums) {
+    if (!mixed) return contents == header;
+    constexpr size_t line = 3 + 16 + 1; // "v2 " + hex + newline
+    if (contents.size() != header.size() + sums.size() * line || contents.compare(0, header.size(), header) != 0)
+        return false;
+    for (size_t i = 0; i < sums.size(); ++i) {
+        size_t start = header.size() + i * line;
+        if (contents.compare(start, 3, kSumTag) != 0 || contents[start + line - 1] != '\n') return false;
+        sums[i] = contents.substr(start, line - 1);
+    }
+    return true;
 }
 
 // Encodes one or more stacked weight matrices of shape [O, K] (or column slice [k_start, k_start + k_len)) into f16 or
@@ -3202,7 +3224,7 @@ bool encode_linear_blobs(const LinearWeights& weights,
 // Writes one pack bundle: model.mil, weights/weight.bin and coremldata.bin, installed by an atomic rename.
 bool build_one_linear_pack(const LinearWeights& weights,
                            const AneLinearPack& pk, const std::string& out_dir, const std::string& fmt, int rows,
-                           WorkerScratch& ws, std::string& err) {
+                           WorkerScratch& ws, std::string& sum, std::string& err) {
     const uint32_t K = pk.in, O = pk.out;
     const bool is_f16 = (fmt == "f16");
     auto sh4 = [](uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
@@ -3315,7 +3337,6 @@ bool build_one_linear_pack(const LinearWeights& weights,
     fs::create_directories(tmp + "/weights", ec);
     if (ec) { err = "cannot create " + tmp; return false; }
     const std::string ms = mil.str();
-    std::string sum;
     if (!write_bytes_fd(tmp + "/coremldata.bin", cmd.data(), cmd.size()) || !write_bytes_fd(tmp + "/model.mil", ms.data(), ms.size()) ||
         !ws.bw.write_to(tmp + "/weights/weight.bin") || !linear_bundle_sum(tmp, sum) ||
         !write_bytes_fd(tmp + "/mometal.sum", sum.data(), sum.size())) {
@@ -3341,7 +3362,8 @@ bool build_one_linear_pack(const LinearWeights& weights,
 }
 
 // why (optional): what is wrong when it returns false.
-bool linear_bundle_present(const std::string& dir, const AneLinearPack& p, const std::string& fmt, std::string* why = nullptr) {
+bool linear_bundle_present(const std::string& dir, const AneLinearPack& p, const std::string& fmt,
+                           const std::string* binding, std::string* why = nullptr) {
     const std::string mlc = dir + "/" + p.name + "_" + fmt + ".mlmodelc";
     std::error_code ec;
     const uint64_t bpe = (fmt == "f16" ? 2u : 1u);
@@ -3356,7 +3378,7 @@ bool linear_bundle_present(const std::string& dir, const AneLinearPack& p, const
         return no("missing bundle files in " + mlc);
     const auto sz = fs::file_size(mlc + "/weights/weight.bin", ec);
     if (ec || sz < min_w) return no("missing or truncated " + mlc + "/weights/weight.bin");
-    return ane_linear_bundle_check(mlc, why);
+    return verified_linear_bundle(mlc, why, binding);
 }
 
 // Fills in each pack's `out` (and `mid` for SwigluMlp) from the weight shapes.
@@ -3596,7 +3618,9 @@ bool verify_ane_linear_packs(const AneLinearBuildOptions& opts, const std::strin
         fs::path canon = fs::weakly_canonical(fs::path(opts.model_dir), ec_c);
         const std::string want = linear_meta_string(ec_c ? opts.model_dir : canon.string(), compute_model_fingerprint(opts.model_dir, wmap),
                                                     opts.format, opts.rows, packs, weights.mixed);
-        if (ss.str() != want) return fail("build metadata does not match the model, format or rows");
+        std::vector<std::string> bindings(packs.size());
+        if (!linear_plan_sums(ss.str(), want, weights.mixed, bindings))
+            return fail("build metadata does not match the model, format or rows");
         const size_t np = packs.size();
         const size_t nw = std::max<size_t>(1, std::min<size_t>(8, np));
         std::atomic<size_t> next{0};
@@ -3612,7 +3636,7 @@ bool verify_ane_linear_packs(const AneLinearBuildOptions& opts, const std::strin
                     try {
                         for (size_t i; !failed.load(std::memory_order_relaxed) && (i = next.fetch_add(1)) < np;) {
                             std::string why;
-                            if (!linear_bundle_present(dir, packs[i], opts.format, &why)) {
+                            if (!linear_bundle_present(dir, packs[i], opts.format, weights.mixed ? &bindings[i] : nullptr, &why)) {
                                 failed.store(true, std::memory_order_relaxed);
                                 std::lock_guard<std::mutex> lk(err_mtx);
                                 if (first_why.empty()) first_why = std::move(why);
@@ -3686,21 +3710,23 @@ AneBuildResult build_ane_linear_packs(const AneLinearBuildOptions& opts_in) {
 
         std::error_code ec_c;
         fs::path canon = fs::weakly_canonical(fs::path(opts.model_dir), ec_c);
-        const std::string meta = linear_meta_string(ec_c ? opts.model_dir : canon.string(), compute_model_fingerprint(opts.model_dir, wmap),
+        std::string meta = linear_meta_string(ec_c ? opts.model_dir : canon.string(), compute_model_fingerprint(opts.model_dir, wmap),
                                                     opts.format, opts.rows, opts.packs, weights.mixed);
         const std::string meta_path = out_dir + "/.ane_linear_meta_" + opts.format;
+        std::vector<std::string> bindings(opts.packs.size());
         bool meta_match = false;
         {
             std::ifstream mf(meta_path, std::ios::binary);
             if (mf) {
                 std::ostringstream ss;
                 ss << mf.rdbuf();
-                meta_match = (ss.str() == meta);
+                meta_match = linear_plan_sums(ss.str(), meta, weights.mixed, bindings);
             }
         }
         std::vector<size_t> todo;
         for (size_t i = 0; i < opts.packs.size(); ++i)
-            if (!meta_match || !linear_bundle_present(out_dir, opts.packs[i], opts.format)) todo.push_back(i);
+            if (!meta_match || !linear_bundle_present(out_dir, opts.packs[i], opts.format,
+                                                       weights.mixed ? &bindings[i] : nullptr)) todo.push_back(i);
         res.cached_layers = static_cast<int>(opts.packs.size() - todo.size());
         if (todo.empty()) {
             res.ok = true;
@@ -3730,7 +3756,8 @@ AneBuildResult build_ane_linear_packs(const AneLinearBuildOptions& opts_in) {
                             const size_t ti = next.fetch_add(1);
                             if (ti >= todo.size()) break;
                             std::string e;
-                            if (!build_one_linear_pack(weights, opts.packs[todo[ti]], out_dir, opts.format, opts.rows, ws, e)) {
+                            if (!build_one_linear_pack(weights, opts.packs[todo[ti]], out_dir, opts.format, opts.rows,
+                                                       ws, bindings[todo[ti]], e)) {
                                 failed.store(true);
                                 std::lock_guard<std::mutex> lk(err_mtx);
                                 if (err_msg.empty()) err_msg = e;
@@ -3761,6 +3788,8 @@ AneBuildResult build_ane_linear_packs(const AneLinearBuildOptions& opts_in) {
             return res;
         }
         const std::string tmp_meta = meta_path + ".tmp." + std::to_string(static_cast<long long>(::getpid()));
+        if (weights.mixed)
+            for (const auto& sum : bindings) meta += sum + "\n";
         bool meta_ok = write_bytes_fd(tmp_meta, meta.data(), meta.size());
         if (meta_ok) {
             std::error_code ec_rn;

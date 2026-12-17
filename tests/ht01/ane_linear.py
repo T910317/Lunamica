@@ -212,7 +212,7 @@ class LinearTest(unittest.TestCase):
                                       "quantization_config": quant}))
         self.assertEqual(self.run_driver(), (expected, 0, 1, 3, 0, 1))
         meta = self.out / ".ane_linear_meta_f16"
-        key = "v=2|kind=linear|input=ht01-q8-g64"
+        key = "v=3|kind=linear|input=ht01-q8-g64"
         self.assertTrue(meta.read_text().startswith(key))
         meta.write_text(meta.read_text().replace(key, "v=1|kind=linear"))
         self.assertEqual(self.run_driver(), (expected, 0, 1, 3, 0, 1))
@@ -222,6 +222,21 @@ class LinearTest(unittest.TestCase):
         weight.write_bytes(data)
         self.assertEqual(self.run_driver(), (expected, 0, 1, 1, 2, 1))
         self.compare()
+
+    def test_swapped_whole_layers_are_not_accepted(self):
+        expected = self.make()
+        self.assertEqual(self.run_driver(), (expected, 0, 1, 6, 0, 1), self.err)
+        a, b = [self.out / f"L{i}_out_f16.mlmodelc" for i in (0, 1)]
+        self.assertNotEqual((a / "mometal.sum").read_bytes(), (b / "mometal.sum").read_bytes())
+        temp = self.out / "tmp"
+        a.rename(temp)
+        b.rename(a)
+        temp.rename(b)
+        # Each bundle has its own valid checksum. Its position in the plan is wrong.
+        self.assertEqual(self.run_driver(action="verify")[-1], 0)
+        self.assertEqual(self.run_driver(), (expected, 0, 1, 2, 4, 1), self.err)
+        self.compare()
+        self.assertEqual(self.run_driver(), (expected, 1, 1, 0, 6, 1))
 
     def test_40_layers(self):
         expected = self.make(layers=40)
