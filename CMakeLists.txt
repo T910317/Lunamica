@@ -6,7 +6,7 @@ if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum macOS deployment version" FORCE)
 endif()
 
-project(mometal VERSION 0.1.0 LANGUAGES C CXX OBJCXX ASM)
+project(mometal VERSION 0.2.0 LANGUAGES C CXX OBJCXX ASM)
 
 execute_process(
     COMMAND git rev-parse --short HEAD
@@ -102,15 +102,26 @@ target_include_directories(mometal_host PUBLIC ${MOMETAL_INCLUDE_DIRS})
 target_include_directories(mometal_runtime PUBLIC ${MOMETAL_INCLUDE_DIRS})
 target_include_directories(mometal_models PUBLIC ${MOMETAL_INCLUDE_DIRS})
 
-target_compile_definitions(mometal_runtime PUBLIC
-    MOMETAL_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders"
-    MOMETAL_METALLIB_DIR="${CMAKE_CURRENT_BINARY_DIR}"
-)
+option(LUNAMICA_PORTABLE "Use the relocated app's Metal sources, never the build host's paths" OFF)
+if(LUNAMICA_PORTABLE)
+    target_compile_definitions(mometal_runtime PUBLIC
+        LUNAMICA_PORTABLE=1 MOMETAL_SHADER_DIR="" MOMETAL_METALLIB_DIR="")
+else()
+    target_compile_definitions(mometal_runtime PUBLIC
+        MOMETAL_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+        MOMETAL_METALLIB_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    )
+endif()
 
 option(MOMETAL_ENABLE_LTO "Enable ThinLTO in Release builds (AppleClang)" ON)
 
 # Optimization, warnings and ARC shared by every target in this file.
 function(mometal_target_defaults TARGET)
+    if(LUNAMICA_PORTABLE)
+        target_compile_options(${TARGET} PRIVATE
+            "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=."
+            "-ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=./build")
+    endif()
     target_compile_options(${TARGET} PRIVATE
         $<$<CONFIG:Release>:-O3>
         $<$<CONFIG:Release,RelWithDebInfo>:-fno-math-errno>

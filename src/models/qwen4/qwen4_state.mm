@@ -281,7 +281,7 @@ bool Qwen4Model::Impl::evict_lru_ram_snapshot_for_kv(bool is_mtp) {
     if (!is_mtp) {
         for (auto it = prior_documents.rbegin(); it != prior_documents.rend(); ++it) {
             if (!it->valid) continue;
-            discard_side(*it);
+            discard_side(*it, "kv-demand");
             return true;
         }
     }
@@ -659,7 +659,7 @@ bool Qwen4Model::capture_ram_snapshot(const std::vector<int>& tokens, const std:
         for (auto& entry : I.prior_documents) {
             if (!entry.valid) continue;
             if (!retain || !mi::edit_has_parent(I.ram_snapshots, entry) || !quota.reserve(entry.position)) {
-                I.discard_side(entry);
+                I.discard_side(entry, retain ? "retention-budget-or-parent" : "rotation-off");
                 continue;
             }
             auto& dst = I.prior_documents[kept++];
@@ -871,7 +871,7 @@ int Qwen4Model::restore_best_ram_snapshot(const std::vector<int>& target_tokens,
         if (!prior.valid) continue;
         if (!I.kv.empty() && prior.page_slots.size() <
                 ((prior.tokens.size() + RadixKvPool::PAGE_TOK - 1u) >> RadixKvPool::PAGE_SHIFT)) {
-            I.discard_side(prior);
+            I.discard_side(prior, "missing-pages");
             continue;
         }
         if ((!edit.valid || I.edit_is_document) &&
@@ -893,8 +893,8 @@ int Qwen4Model::restore_best_ram_snapshot(const std::vector<int>& target_tokens,
         if (idx == edit_idx && !side->valid) continue;
         auto& cand = lookup(idx);
         if (!mi::state_bank::wait_and_pin_candidate(cand.save_cb, cand.state_buf, [&]() {
-                if (idx == edit_idx && side != &edit) I.discard_side(*side);
-                else if (idx == edit_idx) I.discard_edit_snapshot();
+                if (idx == edit_idx && side != &edit) I.discard_side(*side, "restore-unavailable");
+                else if (idx == edit_idx) I.discard_edit_snapshot("restore-unavailable");
                 else {
                     invalidate_slot(cand);
                     I.prune_edit_snapshot();

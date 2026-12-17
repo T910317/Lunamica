@@ -73,7 +73,11 @@ fn run() -> io::Result<()> {
         }
         _ => {}
     }
-    let mut cmd = Command::new(env::current_exe()?.with_file_name("mometal"));
+    let mut cmd = Command::new(
+        env::current_exe()?
+            .canonicalize()?
+            .with_file_name("mometal"),
+    );
     configure(&mut cmd, profile);
     Err(cmd.args(args).exec())
 }

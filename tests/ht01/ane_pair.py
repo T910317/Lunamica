@@ -67,6 +67,9 @@ def main(exe):
                                mixed_ane=(packs,adapter),document_pair=enabled,test_max=max_seq)
             log=(home/'server.log').read_text(errors='replace')
             print('pair',max_seq,enabled,hits,flush=True)
+            for line in log.splitlines():
+                if line.startswith(('[snapshot-drop]', '[document-depth]', '[document-tail]')):
+                    print(line, flush=True)
             assert hits[:2]==[0,0] and hits[6]==12309 and hits[8:10]==[0,0]
             assert '[qwen4 mixed ane]' in log and 'native lm_head PEFT enabled' in log
             if not enabled:

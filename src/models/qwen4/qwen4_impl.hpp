@@ -345,7 +345,14 @@ struct Qwen4Model::Impl {
     }
     bool edit_is_document = false;
     bool restored_document = false;
-    void discard_side(RamSnapshot& s) {
+    // Emit positions and the cause only. Never log tokens or input text.
+    void discard_side(RamSnapshot& s, const char* reason = "clear") {
+        if (s.valid) {
+            if (const char* trace = std::getenv("MM_NIGHT_TRACE"); trace && !std::strcmp(trace, "1")) {
+                std::fprintf(stderr, "[snapshot-drop] pos=%d kind=%s reason=%s\n",
+                             s.position, &s == &edit_snapshot ? "current" : "prior", reason);
+            }
+        }
         if (s.save_cb != nil) {
             [(id<MTLCommandBuffer>)s.save_cb waitUntilCompleted];
             s.save_cb = nil;
@@ -356,33 +363,33 @@ struct Qwen4Model::Impl {
         s = RamSnapshot{};
     }
 
-    void discard_edit_snapshot() {
-        discard_side(edit_snapshot);
+    void discard_edit_snapshot(const char* reason = "clear") {
+        discard_side(edit_snapshot, reason);
         edit_is_document = false;
     }
 
     void prune_edit_snapshot() {
         for (auto& s : prior_documents)
-            if (s.valid && !mi::edit_has_parent(ram_snapshots, s)) discard_side(s);
+            if (s.valid && !mi::edit_has_parent(ram_snapshots, s)) discard_side(s, "no-parent");
         if (edit_snapshot.valid && !mi::edit_has_parent(ram_snapshots, edit_snapshot))
-            discard_edit_snapshot();
+            discard_edit_snapshot("no-parent");
     }
 
     // reset_state() also has to drain reads before overwriting the source.
     // Check the completion status before releasing the command buffer.
     void service_side(RamSnapshot& s, bool wait, bool shed) {
         if (!s.valid) return;
-        auto release = [&]() {
-            if (&s == &edit_snapshot) discard_edit_snapshot();
-            else discard_side(s);
+        auto release = [&](const char* reason) {
+            if (&s == &edit_snapshot) discard_edit_snapshot(reason);
+            else discard_side(s, reason);
         };
         if (shed || MemoryGovernor::instance().pressure() != MemoryPressureLevel::NORMAL) {
-            release();
+            release("pressure");
             return;
         }
         if (wait && s.save_cb != nil)
             [(id<MTLCommandBuffer>)s.save_cb waitUntilCompleted];
-        if (!mi::state_bank::poll_capture_cb(s.save_cb, release)) return;
+        if (!mi::state_bank::poll_capture_cb(s.save_cb, [&] { release("capture"); })) return;
         if (s.save_cb == nil) mi::state_bank::mark_buffer_volatile(s.state_buf);
     }
 

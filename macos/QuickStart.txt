@@ -1,0 +1,34 @@
+Lunamica 月雲母　0.2.0-alpha.1
+讓每個人都玩得起 Local AI。
+
+適用 Apple Silicon、macOS 15 以上。程式已編譯好，無須安裝 Python、Rust、Xcode 或其他推理引擎。
+本包只含程式，請自備相容的 Qwen4 MoE MLX 模型。要用繁中補丁，另備相容的輸出層 PEFT。
+
+第一次開啟
+1. 解壓縮後打開 Lunamica.app。可以把整個 App 移到「應用程式」再開啟。
+2. 選取含 config.json、tokenizer.json 和 .safetensors 的模型資料夾。
+3. 原版 4-bit 選 GPU 並留空補丁。混合 6/8-bit 可選取含 adapter_config.json 及
+   adapter_model.safetensors 的 v3.2 補丁目錄。若模型在外接磁碟，請保持連接。
+4. 先用 GPU、32K，按「啟動引擎」，顯示「運作中」後輸入問題。停止會釋放這個 App 啟動的模型。
+   如記憶體不足，請改用較小的相容權重或低一級的上下文，不要同時載入多份相同模型。
+
+關於首次開啟的提示
+這是本機簽章的預覽版，沒有 Apple Developer ID 簽章或公證。
+請先確認檔案來自 T910317/Lunamica 的 GitHub Releases，並核對該版 SHA-256。
+若 macOS 阻擋開啟，僅在確認來源可信後，依 Apple 說明在「系統設定」的
+「隱私權與安全性」處理這個 App 的提示。請勿停用全機安全機制。
+https://support.apple.com/zh-tw/guide/mac-help/mh40616/mac
+
+實驗選項
+．GPU + NPU 需要已支援的混合 6/8-bit、group size 64 及輸出層補丁。第一次會建立
+  約 2.64 GiB 的本機投影檔，之後會先驗證再重用。這項加速主要用來閱讀長文。
+．勾選文件快照後，可用「單次查表」保留文件，逐次改問題。適合詢問短代碼。
+  每次只傳這份文件和當次問題，最多回覆 24 token。最多四份快照，需有足夠的上下文與記憶體。
+．遇到異常，先用「純 GPU 基準」保留同一模型、補丁和 KV16，關閉實驗加速。
+．只提供本機 API，預設 http://127.0.0.1:8089/v1，模型名稱 lunamica-qwen4。
+  同一台 Mac 的其他程式也可以連線。請在可信任的環境使用，退出 App 會停止服務。
+
+使用說明、驗收結果與限制
+https://github.com/T910317/Lunamica/releases/tag/v0.2.0-alpha.1
+
+App 內 Contents/Resources/ 保留授權文件與必要聲明。
