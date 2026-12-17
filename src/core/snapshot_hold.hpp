@@ -65,6 +65,42 @@ inline bool keep_document_pair(const char* flag, bool next_document, bool previo
            parent && !pressure && ordinary && budget > ordinary && budget - ordinary >= 2;
 }
 
+// Depth is an upper bound, never an entitlement. Absent the pair
+// opt-in the historical single-slot implementation is unchanged.
+inline int document_slots(const char* flag, const char* depth) noexcept {
+    if (!flag || flag[0]!='1' || flag[1]!='\0') return 1;
+    if (depth && (depth[0]=='3' || depth[0]=='4') && depth[1]=='\0') return depth[0]-'0';
+    return 2;
+}
+
+struct DocumentBudget {
+    int left;
+    int64_t tokens;
+    bool reserve(int prefix) noexcept {
+        const int64_t need = int64_t(prefix) + 256;
+        if (left<=0 || prefix<=0 || need>tokens) return false;
+        --left;
+        tokens-=need;
+        return true;
+    }
+};
+
+inline DocumentBudget document_budget(int depth, size_t ordinary, size_t budget,
+                                      int context, int next) noexcept {
+    if (depth<2 || depth>4 || !ordinary || ordinary>=budget || next<=0)
+        return {0,0};
+    return {static_cast<int>(std::min<size_t>(depth, budget-ordinary))-1, int64_t(context)-next-256};
+}
+
+// Rotate only the selected state to the front. Both the save and the
+// restore path move the handles and their page ownership as one unit.
+template<class Slot, class Array>
+void promote_document(Slot& current, Array& previous, size_t i) noexcept {
+    if (i >= previous.size()) return;
+    for (; i>0; --i) std::swap(previous[i],previous[i-1]);
+    std::swap(current,previous[0]);
+}
+
 // Only valid while a normal text snapshot still owns this exact path.
 // A normal duplicate supersedes the optional copy, even if it is older.
 template<class Ring, class Slot>

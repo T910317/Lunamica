@@ -32,6 +32,7 @@
 #include "vision.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -151,7 +152,7 @@ struct Qwen4Model::Impl {
             mtp.chain_cb = nil;
         }
         wait_pending_save();
-        discard_side(previous_document);
+        clear_prior();
         discard_edit_snapshot();
         for (auto& s : ram_snapshots) {
             if (s.save_cb != nil) {
@@ -332,9 +333,16 @@ struct Qwen4Model::Impl {
     // This optional text checkpoint never participates in the ordinary
     // six-slot replacement, parked-reader generation or yield protocols.
     RamSnapshot edit_snapshot;
-    // Bounded alternative document. Its owner, pages and pending blit move
-    // together under infer_mtx. Ordinary chat entries cannot enter this slot.
-    RamSnapshot previous_document;
+    // Bounded alternative documents, newest first. The owner, pages and
+    // pending blit move together under infer_mtx. No ordinary chat entries.
+    std::array<RamSnapshot, 3> prior_documents;
+    bool has_prior() const noexcept {
+        for (const auto& s : prior_documents) if (s.valid) return true;
+        return false;
+    }
+    void clear_prior() {
+        for (auto& s : prior_documents) if (s.valid) discard_side(s);
+    }
     bool edit_is_document = false;
     bool restored_document = false;
     void discard_side(RamSnapshot& s) {
@@ -354,8 +362,8 @@ struct Qwen4Model::Impl {
     }
 
     void prune_edit_snapshot() {
-        if (previous_document.valid && !mi::edit_has_parent(ram_snapshots, previous_document))
-            discard_side(previous_document);
+        for (auto& s : prior_documents)
+            if (s.valid && !mi::edit_has_parent(ram_snapshots, s)) discard_side(s);
         if (edit_snapshot.valid && !mi::edit_has_parent(ram_snapshots, edit_snapshot))
             discard_edit_snapshot();
     }
@@ -379,7 +387,7 @@ struct Qwen4Model::Impl {
     }
 
     void service_edit_snapshot(bool wait, bool shed) {
-        service_side(previous_document, wait, shed);
+        for (auto& s : prior_documents) service_side(s, wait, shed);
         service_side(edit_snapshot, wait, shed);
     }
 

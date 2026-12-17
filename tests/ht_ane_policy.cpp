@@ -1,6 +1,7 @@
 // No Metal or model required. Verify the opt-in before starting the loader.
 #include "ht_ane_policy.hpp"
 #include "snapshot_hold.hpp"
+#include <array>
 #include <cassert>
 #include <cstdio>
 #include <stdexcept>
@@ -21,6 +22,36 @@ int main() {
     assert(!mi::document_pair_fits(8192, 8192, 16895));
     assert(!mi::document_pair_fits(0, 8192, 16896));
     assert(!mi::document_pair_fits(INT32_MAX, INT32_MAX, INT32_MAX));
+    // A requested depth is a cap. Check the context boundary, repeated
+    // rotation, transient empty entries and fallback to the old pair path.
+    assert(mi::document_slots(nullptr, "4") == 1);
+    assert(mi::document_slots("0", "4") == 1);
+    assert(mi::document_slots("1", nullptr) == 2);
+    assert(mi::document_slots("1", "3") == 3);
+    assert(mi::document_slots("1", "4") == 4);
+    for (auto bad : {"", "0", "-3", "03", "5", "4a", "40", " 4"})
+        assert(mi::document_slots("1", bad) == 2);
+    for (int slots=1;slots<=4;++slots) {
+        for (int budget=0;budget<=15;++budget) {
+            auto q=mi::document_budget(slots, 6, budget, 65536, 12160);
+            int depth=1;
+            for (int i=0;i<4;++i) if (q.reserve(12160)) ++depth;
+            assert(depth==std::min(slots,std::max(1,budget-6)));
+        }
+    }
+    auto q = mi::document_budget(4,6,10,3*(12160+256),12160);
+    assert(!q.reserve(0) && !q.reserve(-1));
+    assert(q.reserve(12160) && q.reserve(12160) && !q.reserve(1));
+    auto z = mi::document_budget(4,6,10,65536,12160);
+    assert(!z.reserve(INT32_MAX) && z.reserve(12160));
+    std::array<int,3> pool{20,30,40};
+    int current=10;
+    mi::promote_document(current,pool,1);
+    assert(current==30 && pool[0]==10 && pool[1]==20 && pool[2]==40);
+    mi::promote_document(current,pool,2);
+    assert(current==40 && pool[0]==30 && pool[1]==10 && pool[2]==20);
+    mi::promote_document(current,pool,0);
+    assert(current==30 && pool[0]==40 && pool[1]==10 && pool[2]==20);
     // The optional second copy cannot take an ordinary slot, and remains
     // ineligible if it would compete with the edit path or pressure guard.
     for (auto flag : flags) {
