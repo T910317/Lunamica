@@ -276,6 +276,15 @@ void Qwen4Model::Impl::use_kv_slab_resources(id enc_id, const q4m::KvCache& c, u
 
 bool Qwen4Model::Impl::evict_lru_ram_snapshot_for_kv(bool is_mtp) {
     const RadixKvPool& pool = is_mtp ? mtp_pool : kv_pool;
+    // Release this optional reference before calculating ordinary victims.
+    // It can own no unique pages, so the caller always rechecks demand.
+    if (!is_mtp) {
+        for (auto it = prior_documents.rbegin(); it != prior_documents.rend(); ++it) {
+            if (!it->valid) continue;
+            discard_side(*it);
+            return true;
+        }
+    }
     const bool side = !is_mtp && edit_snapshot.valid;
     const auto* borrowed = side ? &edit_snapshot.page_slots : nullptr;
     // An entirely shared copy cannot satisfy even a one-page shortage.
@@ -331,7 +340,7 @@ void Qwen4Model::Impl::prepare_kv_write(int start_pos, int n_tokens, bool is_mtp
     const uint32_t cap_limit = static_cast<uint32_t>(ctx_limit);
     // Keep the accounting mode for the entire write even if the first
     // pressure victim is the edit copy itself.
-    const bool exact_demand = !is_mtp && edit_snapshot.valid;
+    const bool exact_demand = !is_mtp && (edit_snapshot.valid || has_prior());
     while (pool.total_token_capacity() >= cap_limit && pool.free_pages() < range_pages) {
         // A partial decode page may already be writable. Recompute after
         // each eviction because releasing a reference can also avoid COW.
@@ -558,7 +567,7 @@ bool Qwen4Model::save_edit_snapshot(const std::vector<int>& tokens, bool documen
     if (!impl_->dims.mixed_moe || impl_->df.on || impl_->mtp.on ||
         !impl_->active_image_hashes.empty() || impl_->token_history != tokens) return false;
     try {
-        if (!capture_ram_snapshot(tokens, {}, 0, nullptr, true)) return false;
+        if (!capture_ram_snapshot(tokens, {}, 0, nullptr, true, document)) return false;
         impl_->edit_is_document = document;
         return true;
     } catch (const std::bad_alloc&) {
@@ -575,7 +584,7 @@ void Qwen4Model::finish_yield_snapshot(uint64_t tag) noexcept {
 }
 
 bool Qwen4Model::capture_ram_snapshot(const std::vector<int>& tokens, const std::vector<uint64_t>& image_hashes,
-                                      int pin_priority, uint64_t* tag, bool spare_only) {
+                                      int pin_priority, uint64_t* tag, bool spare_only, bool document) {
     Impl& I = *impl_;
     I.flush_pending_commit();
     I.flush_df_pending_commit();
@@ -601,15 +610,18 @@ bool Qwen4Model::capture_ram_snapshot(const std::vector<int>& tokens, const std:
     const size_t max_slots_by_budget = mi::state_bank::max_snapshot_slots(
         I.ctx.recommended_max_working_set_size(), slot_bytes, Impl::MAX_RAM_SNAPSHOTS);
     if (max_slots_by_budget == 0u) return false;
+    const int depth = spare_only && document
+        ? mi::document_slots(std::getenv("LUNAMICA_DOCUMENT_PAIR"), std::getenv("LUNAMICA_DOCUMENT_SLOTS")) : 1;
+    size_t extra_budget = 0;
     if (spare_only) {
         // Never turn a writable tail into a COW allocation for a speculative edit.
         if (tokens.size() % RadixKvPool::PAGE_TOK || I.active_kv_pages.size() != tokens.size() / RadixKvPool::PAGE_TOK)
             return false;
         for (auto page : I.active_kv_pages)
             if (page >= I.kv_pool.total_pages() || !I.kv_pool.page(page).sealed) return false;
-        const size_t budget = mi::state_bank::max_snapshot_slots(
-            I.ctx.recommended_max_working_set_size(), slot_bytes, Impl::MAX_RAM_SNAPSHOTS + 1);
-        if (!mi::edit_snapshot_room(I.ram_snapshots, Impl::MAX_RAM_SNAPSHOTS, budget,
+        extra_budget = mi::state_bank::max_snapshot_slots(
+            I.ctx.recommended_max_working_set_size(), slot_bytes, Impl::MAX_RAM_SNAPSHOTS + depth);
+        if (!mi::edit_snapshot_room(I.ram_snapshots, Impl::MAX_RAM_SNAPSHOTS, extra_budget,
                 shedding || I.pending_pressure_shed.load(std::memory_order_acquire) != 0 ||
                 MemoryGovernor::instance().pressure() != MemoryPressureLevel::NORMAL)) return false;
     }
@@ -632,11 +644,56 @@ bool Qwen4Model::capture_ram_snapshot(const std::vector<int>& tokens, const std:
     if (spare_only) {
         if (I.edit_snapshot.valid && I.edit_snapshot.tokens == tokens &&
             I.edit_snapshot.rope_delta == I.rope_delta) return false;
+        for (const auto& s : I.prior_documents)
+            if (document && s.valid && s.tokens == tokens && s.rope_delta == I.rope_delta) return false;
+        // Admission is never allowed to evict ordinary snapshots. Reserve
+        // the new entry and only the most recent prefixes that still fit.
+        const bool retain = depth > 1 && (!I.edit_snapshot.valid || I.edit_is_document) &&
+            !I.pending_pressure_shed.load(std::memory_order_acquire) &&
+            MemoryGovernor::instance().pressure() == MemoryPressureLevel::NORMAL;
+        auto quota = mi::document_budget(retain ? depth : 1, Impl::MAX_RAM_SNAPSHOTS,
+                                         extra_budget, I.ctx_limit, I.pos);
+        const bool move_old = retain && I.edit_snapshot.valid &&
+            mi::edit_has_parent(I.ram_snapshots, I.edit_snapshot) && quota.reserve(I.edit_snapshot.position);
+        size_t kept = 0;
+        for (auto& entry : I.prior_documents) {
+            if (!entry.valid) continue;
+            if (!retain || !mi::edit_has_parent(I.ram_snapshots, entry) || !quota.reserve(entry.position)) {
+                I.discard_side(entry);
+                continue;
+            }
+            auto& dst = I.prior_documents[kept++];
+            if (&dst != &entry) std::swap(dst, entry);
+        }
+        if (move_old) {
+            // Kept <= depth - 2. Rotate the first empty slot to the front.
+            mi::promote_document(I.edit_snapshot, I.prior_documents, kept);
+            I.edit_is_document = false;
+            if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && std::strcmp(v,"1") == 0) {
+                std::fprintf(stderr, "[document-pair] retain=%d next=%d bytes=%zu budget=%zu\n",
+                    I.prior_documents[0].position, I.pos, slot_bytes, extra_budget);
+                std::fprintf(stderr, "[document-depth] requested=%d retained=%zu\n", depth, kept + 1);
+            }
+        }
         if (I.edit_snapshot.valid) I.discard_edit_snapshot();
     } else {
         const size_t candidate = mi::state_bank::select_capture_slot(
             I.ram_snapshots, max_slots_by_budget, [](const Impl::RamSnapshot& s) { return s.valid; });
         target_idx = mi::avoid_parked(I.ram_snapshots, candidate, pin_priority);
+        if (I.edit_is_document && pin_priority == 1 && !tag && image_hashes.empty() && !shedding &&
+            !I.pending_pressure_shed.load(std::memory_order_acquire) &&
+            MemoryGovernor::instance().pressure() == MemoryPressureLevel::NORMAL &&
+            mi::document_slots(std::getenv("LUNAMICA_DOCUMENT_PAIR"), std::getenv("LUNAMICA_DOCUMENT_SLOTS")) == 4) {
+            if (const char* option = std::getenv("LUNAMICA_DOCUMENT_PARENTS"); option && !std::strcmp(option, "1")) {
+                const size_t chosen = mi::retain_one_parent(I.ram_snapshots, target_idx, I.edit_snapshot,
+                                                          I.prior_documents, tokens, I.rope_delta);
+                if (chosen != target_idx) {
+                    if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && !std::strcmp(v, "1"))
+                        std::fprintf(stderr, "[document-parents] original=%zu chosen=%zu\n", target_idx, chosen);
+                    target_idx = chosen;
+                }
+            }
+        }
         if (target_idx == I.ram_snapshots.size()) {
             if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && std::strcmp(v,"1") == 0)
                 std::fprintf(stderr, "[night] skip ordinary save for parked guest pos=%d\n", I.pos);
@@ -763,6 +820,7 @@ int Qwen4Model::restore_best_ram_snapshot(const std::vector<int>& target_tokens,
     I.restored_document = false;
     if (out_image_hashes) out_image_hashes->clear();
     if (I.ram_snapshots.empty()) {
+        I.clear_prior();
         if (I.edit_snapshot.valid) I.discard_edit_snapshot();
         return 0;
     }
@@ -777,11 +835,12 @@ int Qwen4Model::restore_best_ram_snapshot(const std::vector<int>& target_tokens,
     };
 
     const size_t edit_idx = I.ram_snapshots.size();
-    auto lookup = [&I, edit_idx](size_t index) -> Impl::RamSnapshot& {
-        return index == edit_idx ? I.edit_snapshot : I.ram_snapshots[index];
+    auto* side = &I.edit_snapshot;
+    auto lookup = [&I, edit_idx, &side](size_t index) -> Impl::RamSnapshot& {
+        return index == edit_idx ? *side : I.ram_snapshots[index];
     };
     std::vector<size_t> cands;
-    cands.reserve(edit_idx + size_t(I.edit_snapshot.valid));
+    cands.reserve(edit_idx + size_t(I.edit_snapshot.valid || I.has_prior()));
     for (size_t i = 0; i < edit_idx; ++i) {
         auto& s = I.ram_snapshots[i];
         if (!s.valid) continue;
@@ -804,19 +863,38 @@ int Qwen4Model::restore_best_ram_snapshot(const std::vector<int>& target_tokens,
     if (edit.valid && !I.kv.empty() && edit.page_slots.size() <
             ((edit.tokens.size() + RadixKvPool::PAGE_TOK - 1u) >> RadixKvPool::PAGE_SHIFT))
         I.discard_edit_snapshot();
+    // Offer only the longest matching optional prefix. Never move a slot
+    // while candidates are borrowing its address. A failed pin is a miss.
+    size_t prior_index = I.prior_documents.size();
+    for (size_t i = 0; i < I.prior_documents.size(); ++i) {
+        auto& prior = I.prior_documents[i];
+        if (!prior.valid) continue;
+        if (!I.kv.empty() && prior.page_slots.size() <
+                ((prior.tokens.size() + RadixKvPool::PAGE_TOK - 1u) >> RadixKvPool::PAGE_SHIFT)) {
+            I.discard_side(prior);
+            continue;
+        }
+        if ((!edit.valid || I.edit_is_document) &&
+            mi::edit_matches(prior, target_tokens, !target_image_hashes.empty()) &&
+            (prior.position > side->position || !mi::edit_matches(*side, target_tokens, !target_image_hashes.empty()))) {
+            side = &prior;
+            prior_index = i;
+        }
+    }
     mi::state_bank::sort_restore_candidates(I.ram_snapshots, cands);
-    if (mi::edit_matches(edit, target_tokens, !target_image_hashes.empty()))
-        mi::insert_edit_candidate(I.ram_snapshots, cands, edit.position);
+    if (mi::edit_matches(*side, target_tokens, !target_image_hashes.empty()))
+        mi::insert_edit_candidate(I.ram_snapshots, cands, side->position);
     if (cands.empty()) return 0;
 
     int best_idx = -1;
     for (size_t idx : cands) {
         // A longer candidate might just have lost its only backing
         // state. Never promote the cleared side slot to an empty hit.
-        if (idx == edit_idx && !edit.valid) continue;
+        if (idx == edit_idx && !side->valid) continue;
         auto& cand = lookup(idx);
         if (!mi::state_bank::wait_and_pin_candidate(cand.save_cb, cand.state_buf, [&]() {
-                if (idx == edit_idx) I.discard_edit_snapshot();
+                if (idx == edit_idx && side != &edit) I.discard_side(*side);
+                else if (idx == edit_idx) I.discard_edit_snapshot();
                 else {
                     invalidate_slot(cand);
                     I.prune_edit_snapshot();
@@ -942,13 +1020,24 @@ int Qwen4Model::restore_best_ram_snapshot(const std::vector<int>& target_tokens,
             }
         }
     }
-    I.restored_document = static_cast<size_t>(best_idx) == edit_idx && I.edit_is_document;
+    const bool used_side = static_cast<size_t>(best_idx) == edit_idx;
     out_tokens = best.tokens;
-    return best.position;
+    const int restored = best.position;
+    // Only a successfully restored prior document changes recency. An
+    // ordinary N-1 winner, failed pin or failed blit leaves the order alone.
+    if (used_side && side != &edit) {
+        mi::promote_document(edit, I.prior_documents, prior_index);
+        I.edit_is_document = true;
+        if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && std::strcmp(v,"1") == 0)
+            std::fprintf(stderr, "[document-pair] select=%d\n", restored);
+    }
+    I.restored_document = used_side && I.edit_is_document;
+    return restored;
 }
 
 void Qwen4Model::clear_ram_snapshots() {
     Impl& I = *impl_;
+    I.clear_prior();
     I.discard_edit_snapshot();
     for (auto& s : I.ram_snapshots) {
         if (s.save_cb != nil) {

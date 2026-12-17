@@ -343,7 +343,7 @@ public:
 
 private:
     bool capture_ram_snapshot(const std::vector<int>& tokens, const std::vector<uint64_t>& image_hashes,
-                              int pin_priority, uint64_t* tag, bool spare_only = false);
+                              int pin_priority, uint64_t* tag, bool spare_only = false, bool document = false);
     // One speculative round; sampler null: greedy acceptance.
     void mtp_round(int anchor_token, Sampler* sampler, std::vector<int>& out_tokens, StepStats* stats);
     void dflash_round(int anchor_token, Sampler* sampler, std::vector<int>& out_tokens, StepStats* stats);
