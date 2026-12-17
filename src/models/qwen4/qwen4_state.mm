@@ -539,9 +539,16 @@ bool Qwen4Model::save_yield_snapshot(const std::vector<int>& tokens, uint64_t& t
 
 int Qwen4Model::document_chunk_size() const noexcept {
     const Impl& I = *impl_;
-    if (!I.dims.mixed_moe || I.ane || I.df.on || I.mtp.on || std::getenv("MOMETAL_QWEN4_CHUNK") ||
+    if (!I.dims.mixed_moe || I.df.on || I.mtp.on || std::getenv("MOMETAL_QWEN4_CHUNK") ||
         (I.edit_snapshot.valid && !I.edit_is_document)) return 0;
-    return static_cast<int>(I.dims.max_rows);
+    const int rows = static_cast<int>(I.dims.max_rows);
+    if (!I.ane) return rows;
+    // run_triple drains its Metal and Core ML work before exposing a
+    // cancellation boundary. Capture only after the ordinary resume to cut.
+    if (!I.ane->usable() || !I.ane->has_out() || !I.output_adapter.ready() ||
+        std::getenv("MOMETAL_QWEN4_PROFILE") || std::getenv("MOMETAL_QWEN4_DUMP")) return 0;
+    const int r = I.ane->rows();
+    return r > 0 && r <= rows ? 3 * (rows / r) * r : 0;
 }
 
 bool Qwen4Model::restored_document() const noexcept { return impl_->restored_document; }

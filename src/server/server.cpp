@@ -2012,7 +2012,7 @@ bool GenerationRequest::run_locked() {
                         // Keep existing peer, tool, image, chat and short-turn handling. The optional
                         // edit slot is only useful for a long document in a single user message.
                         const bool document_mode = night_enabled("LUNAMICA_DOCUMENT_TAIL") &&
-                            night_yield && !turn.guest && !history_cut && !st.disk_cache.enabled() &&
+                            mi::allow_document_tail(max_tokens) && night_yield && !turn.guest && !history_cut && !st.disk_cache.enabled() &&
                             api_mode == ApiMode::OPENAI_CHAT && !thinking_enabled && sc.temperature == 0 &&
                             st.model.info().arch == "qwen4" && !st.model.has_mtp() && !st.model.has_dflash() &&
                             merged_cuts.empty() && !shared_cut && !span_cut && !yield_prefix &&

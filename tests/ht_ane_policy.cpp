@@ -1,5 +1,6 @@
 // No Metal or model required. Verify the opt-in before starting the loader.
 #include "ht_ane_policy.hpp"
+#include "snapshot_hold.hpp"
 #include <cassert>
 #include <cstdio>
 #include <stdexcept>
@@ -8,6 +9,12 @@ int main() {
     using namespace q4m;
     const char* flags[] = {nullptr, "", "0", "on", "01", "10", " 1", "1"};
     int checked = 0;
+    for (int n : {-1, 0, 1, 24, 25, 32, 256, 1024})
+        assert(mi::allow_document_tail(n) == (n == 1 || n == 24));
+    assert(mi::document_checkpoint(0, 6144, 12310, false, 6144) == 12160);
+    assert(mi::document_checkpoint(0, 6144, 12310, true, 6144) == 0);
+    assert(mi::document_checkpoint(0, 6144, 12310, false, 2048) == 0);
+    assert(mi::document_checkpoint(1, 6144, 12310, false, 6144) == 0);
     for (auto flag : flags) {
         bool enabled = flag && std::string(flag) == "1";
         for (const auto& path : {"", "off", "none", "auto", "./packs"}) {

@@ -13,6 +13,12 @@ struct SnapshotHold {
     uint32_t readers = 0;
 };
 
+// A different split can change scores in long free-form generation. Limit
+// the research hint to explicitly short requests, never truncate an output.
+inline bool allow_document_tail(int output_limit) noexcept {
+    return output_limit > 0 && output_limit <= 24;
+}
+
 // Single-message document followed by a variable question. A hint only:
 // the model must still verify every token and the complete state on restore.
 // Reserve at least 128 tail tokens, align to 32-token pages, and never
