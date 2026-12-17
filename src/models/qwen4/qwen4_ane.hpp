@@ -1,7 +1,7 @@
 // Qwen4 input projections on the Neural Engine (prefill): one CoreML pack per decoder layer, built by
 // mi::build_ane_linear_packs (mi::qwen4_ane_linear_packs: "L<i>_in" holds Gated DeltaNet in_proj_qkv + in_proj_z, or
 // attention q_proj + k_proj + v_proj), run on IOSurface-backed buffers that the GPU reads and writes as MTLBuffers. The
-// packs are a separate copy of these weights; the GPU keeps its own MLX 4-bit weights for everything else and for decode.
+// packs are a separate copy of these weights; the GPU retains the original MLX weights, including the mixed 6/8-bit path.
 //
 // Layout: a pack's input and output are FP16 planes [channel][token] of rows() tokens with a row stride (stride(), in
 // elements). A prefill chunk in flight owns a slot; a chunk of up to subs() * rows() tokens uses sub-blocks 0..n-1.
@@ -63,7 +63,7 @@ public:
     void submit(int layer, int slot, int n_subs, uint64_t wait, uint64_t signal, PackKind kind = PACK_IN);
     // The first error since the last call ("" if none).
     std::string take_error();
-    // Releases every GPU wait on the ane events (after a failure, so command buffers can finish).
+    // Close prediction admission and release GPU waits after a failure. Call abandon() before reuse.
     void release_waits();
     // After a prefill call stopped part-way (its command buffers ended or waited for): raises the gpu events to the last
     // values handed out, so the packs queued for command buffers that were never committed run now instead of during a

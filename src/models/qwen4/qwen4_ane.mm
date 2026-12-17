@@ -294,6 +294,10 @@ std::string AneProj::take_error() {
 }
 
 void AneProj::release_waits() {
+    // A timeout can wake Metal producers before abandon() begins. Close
+    // admission first so their notifications cannot start new predictions
+    // on the same per-slot IOSurfaces. Only a successful drain reopens it.
+    impl_->cancelled.store(true, std::memory_order_release);
     for (int s = 0; s < kSlots; ++s) impl_->raise(impl_->ane_ev[s], ane_val_[s]);
 }
 
