@@ -14,7 +14,8 @@ use std::{
 };
 
 const HELP: &str = "lunamica local --model DIR [--adapter PEFT_DIR] [--mode gpu|ane|baseline]
-                [--context 32768|65536|131072|196608] [--port 8089]
+                [--context 32768|65536|131072|196608] [--port 8089] [--documents]
+--documents enables up to four in-memory checkpoints for single-turn lookups.
 Qwen4 MoE, loopback only. Default: GPU, 32K, KV16. ANE needs mixed
 6/8-bit weights and an output PEFT. No model download or external service.";
 
@@ -36,13 +37,19 @@ struct Local {
     mode: Mode,
     context: u32,
     port: u16,
+    documents: bool,
 }
 
 impl Local {
     fn parse(mut args: impl Iterator<Item = OsString>) -> io::Result<Self> {
         let mut values = BTreeMap::new();
+        let mut documents = false;
         while let Some(flag) = args.next() {
             let key = flag.to_str().ok_or_else(|| invalid(HELP))?;
+            if key == "--documents" && !documents {
+                documents = true;
+                continue;
+            }
             if !matches!(
                 key,
                 "--model" | "--adapter" | "--mode" | "--port" | "--context"
@@ -71,6 +78,9 @@ impl Local {
             "baseline" => Mode::Baseline,
             _ => return Err(invalid(HELP)),
         };
+        if mode == Mode::Baseline && documents {
+            return Err(invalid("純 GPU 基準已關閉文件快照，請移除 --documents。"));
+        }
         if mode == Mode::Ane && adapter.is_none() {
             return Err(invalid(
                 "使用 NPU 需要 6/8-bit 模型和輸出層補丁，請選擇補丁或改用 GPU。",
@@ -95,6 +105,7 @@ impl Local {
             mode,
             context,
             port,
+            documents,
         })
     }
 
@@ -180,6 +191,16 @@ impl Local {
                 cmd.env(format!("LUNAMICA_{name}"), "1");
             }
         }
+        if self.documents {
+            cmd.env("LUNAMICA_DOCUMENT_TAIL", "1")
+                .env("LUNAMICA_DOCUMENT_PAIR", "1")
+                .env("LUNAMICA_DOCUMENT_PARENTS", "1")
+                .env("LUNAMICA_DOCUMENT_SLOTS", "4")
+                .env("LUNAMICA_DOCUMENT_WAVE", "1");
+            if self.mode == Mode::Ane {
+                cmd.env("LUNAMICA_ANE_CONTINUATION", "3");
+            }
+        }
         if let Some(dir) = &self.adapter {
             cmd.env("LUNAMICA_OUTPUT_PEFT", dir);
         }
@@ -241,9 +262,16 @@ pub(super) fn run(args: &[OsString]) -> io::Result<()> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute() && p.is_dir())
         .ok_or_else(|| invalid("找不到使用者家目錄。"))?;
-    let executable = env::current_exe()?;
+    // macOS can return the path used for exec, including an external symlink.
+    // Resolve it before locating either sibling in the movable app.
+    let executable = env::current_exe()?.canonicalize()?;
     let mut cmd = Command::new(executable.with_file_name("mometal"));
     local.configure(&mut cmd, &home);
+    // The GUI gives us its PID. The backend verifies direct parentage before
+    // loading the model and watches that exact process for abnormal exit.
+    if let Some(parent) = env::var_os("LUNAMICA_APP_PARENT") {
+        cmd.env("LUNAMICA_APP_PARENT", parent);
+    }
     // Fail before allocating GPU memory. The server owns the definitive bind.
     let _port = TcpListener::bind(("127.0.0.1", local.port))
         .map_err(|_| invalid("本機連接埠已被使用，請選擇另一個連接埠。"))?;
@@ -322,12 +350,39 @@ mod tests {
             &["--model", "x", "--port", "65536"],
             &["--model", "x", "--context", "1024"],
             &["--model", "x", "--mode", "auto"],
+            &["--model", "x", "--documents", "--documents"],
+            &["--model", "x", "--mode", "baseline", "--documents"],
             &["--model", "x", "--model", "y"],
             &["--model", "x", "--adapter", ""],
         ] {
             assert!(read(flags).is_err(), "{flags:?}");
         }
     }
+    #[test]
+    fn four_documents_are_explicit() {
+        let (_, default) = options(&["--model", "x"]);
+        assert!(!default.contains_key("LUNAMICA_DOCUMENT_WAVE"));
+        for mode in ["gpu", "ane"] {
+            let (_, e) = options(&[
+                "--documents",
+                "--model",
+                "x",
+                "--mode",
+                mode,
+                "--adapter",
+                "/adapter",
+            ]);
+            assert_eq!(e["LUNAMICA_DOCUMENT_SLOTS"], "4");
+            for key in ["TAIL", "PAIR", "PARENTS", "WAVE"] {
+                assert_eq!(e[&format!("LUNAMICA_DOCUMENT_{key}")], "1");
+            }
+            assert_eq!(
+                e.get("LUNAMICA_ANE_CONTINUATION").map(String::as_str),
+                if mode == "ane" { Some("3") } else { None }
+            );
+        }
+    }
+
     #[test]
     fn rollback_keeps_precision_and_correction() {
         for mode in ["ane", "baseline"] {

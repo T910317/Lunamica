@@ -1,4 +1,8 @@
-# v0.1.0-alpha
+# v0.2.0-alpha.1
+
+本版提供 [Mac App](../macos/QuickStart.txt)、[本機 CLI](../docs/development/local.md)、可關閉的長文 Core ML 分工與四份文件查表快照。程式、效能及品質的驗收範圍見[本版紀錄](../docs/research/alpha1/README.md)。正式路由、未完成的其他排程支線、網頁後台和重跑中段層均不在這次發版範圍。
+
+## v0.1.0-alpha 歷史
 
 Lunamica 已建立為獨立的公開研究 Fork。Rust 主導啟動設定和四個執行時決策，C++ 原生後端持有模型與快取。基準 profile 為 v5b，dual8 是可關閉的研究選項。新程式採 PolyForm Noncommercial 1.0.0，上游原始碼保留 MIT。
 

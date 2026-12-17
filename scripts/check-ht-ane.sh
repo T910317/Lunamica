@@ -19,6 +19,8 @@ python3 -B tests/ht01/ane_event.py "$build"
 python3 -B tests/ht01/mini_ane.py "$build/mometal" --extended
 python3 -B tests/ht01/mini_ane.py "$build/mometal" --routing --extended --dump
 python3 -B tests/ht01/ane_document.py "$build/lunamica"
-python3 -B tests/ht01/local_launch.py "$build/lunamica"
+for test in ane_pair ane_docset ane_parents ane_continuation ane_wave local_launch; do
+    python3 -B "tests/ht01/$test.py" "$build/lunamica"
+done
 python3 -B docs/research/tenfold/verify_trace.py
 echo 'PASS synthetic dispatch, output adapter, shared experts, cancellation and document reuse'

@@ -32,6 +32,7 @@
 #include "vision.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -151,6 +152,7 @@ struct Qwen4Model::Impl {
             mtp.chain_cb = nil;
         }
         wait_pending_save();
+        clear_prior();
         discard_edit_snapshot();
         for (auto& s : ram_snapshots) {
             if (s.save_cb != nil) {
@@ -331,10 +333,26 @@ struct Qwen4Model::Impl {
     // This optional text checkpoint never participates in the ordinary
     // six-slot replacement, parked-reader generation or yield protocols.
     RamSnapshot edit_snapshot;
+    // Bounded alternative documents, newest first. The owner, pages and
+    // pending blit move together under infer_mtx. No ordinary chat entries.
+    std::array<RamSnapshot, 3> prior_documents;
+    bool has_prior() const noexcept {
+        for (const auto& s : prior_documents) if (s.valid) return true;
+        return false;
+    }
+    void clear_prior() {
+        for (auto& s : prior_documents) if (s.valid) discard_side(s);
+    }
     bool edit_is_document = false;
     bool restored_document = false;
-    void discard_edit_snapshot() {
-        auto& s = edit_snapshot;
+    // Emit positions and the cause only. Never log tokens or input text.
+    void discard_side(RamSnapshot& s, const char* reason = "clear") {
+        if (s.valid) {
+            if (const char* trace = std::getenv("MM_NIGHT_TRACE"); trace && !std::strcmp(trace, "1")) {
+                std::fprintf(stderr, "[snapshot-drop] pos=%d kind=%s reason=%s\n",
+                             s.position, &s == &edit_snapshot ? "current" : "prior", reason);
+            }
+        }
         if (s.save_cb != nil) {
             [(id<MTLCommandBuffer>)s.save_cb waitUntilCompleted];
             s.save_cb = nil;
@@ -343,27 +361,41 @@ struct Qwen4Model::Impl {
         kv_pool.release_pages(s.page_slots);
         mtp_pool.release_pages(s.mtp_page_slots);
         s = RamSnapshot{};
+    }
+
+    void discard_edit_snapshot(const char* reason = "clear") {
+        discard_side(edit_snapshot, reason);
         edit_is_document = false;
     }
 
     void prune_edit_snapshot() {
+        for (auto& s : prior_documents)
+            if (s.valid && !mi::edit_has_parent(ram_snapshots, s)) discard_side(s, "no-parent");
         if (edit_snapshot.valid && !mi::edit_has_parent(ram_snapshots, edit_snapshot))
-            discard_edit_snapshot();
+            discard_edit_snapshot("no-parent");
     }
 
     // reset_state() also has to drain reads before overwriting the source.
     // Check the completion status before releasing the command buffer.
-    void service_edit_snapshot(bool wait, bool shed) {
-        auto& s = edit_snapshot;
+    void service_side(RamSnapshot& s, bool wait, bool shed) {
         if (!s.valid) return;
+        auto release = [&](const char* reason) {
+            if (&s == &edit_snapshot) discard_edit_snapshot(reason);
+            else discard_side(s, reason);
+        };
         if (shed || MemoryGovernor::instance().pressure() != MemoryPressureLevel::NORMAL) {
-            discard_edit_snapshot();
+            release("pressure");
             return;
         }
         if (wait && s.save_cb != nil)
             [(id<MTLCommandBuffer>)s.save_cb waitUntilCompleted];
-        if (!mi::state_bank::poll_capture_cb(s.save_cb, [&]() { discard_edit_snapshot(); })) return;
+        if (!mi::state_bank::poll_capture_cb(s.save_cb, [&] { release("capture"); })) return;
         if (s.save_cb == nil) mi::state_bank::mark_buffer_volatile(s.state_buf);
+    }
+
+    void service_edit_snapshot(bool wait, bool shed) {
+        for (auto& s : prior_documents) service_side(s, wait, shed);
+        service_side(edit_snapshot, wait, shed);
     }
 
     bool service_snapshot_pressure_and_volatility() {

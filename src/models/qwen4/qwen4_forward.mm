@@ -1379,9 +1379,18 @@ const float* Qwen4Model::forward(const int* tokens, int n_tokens, int* out_argma
     // With the ANE loaded, prefill runs two chunks at a time (run_pair) while at least ane_min tokens remain; the layer
     // activation dump and the stage profile run on the GPU only.
     if (I.ane && !I.ane->usable()) throw std::runtime_error("qwen4: ANE unavailable after failed drain");
-    const bool use_ane = I.ane != nullptr && (!I.ane_long_only || n_tokens > 2 * chunk) &&
+    // Only promote an explicitly marked, already committed long text
+    // request. Preserve every ordinary cut, cache key, and short prompt.
+    const int tail_parts = stats && (stats->ane_tail_parts == 2 || stats->ane_tail_parts == 3) &&
+        I.ane_long_only && I.ane && I.ane->has_out() && I.ane->rows() == 256 &&
+        I.dims.mixed_moe && !I.df.on && !I.mtp.on && I.output_adapter.ready() &&
+        chunk == 2048 && old_pos >= 6144 && n_tokens >= 3072 && n_tokens <= 4096 &&
+        n_tokens >= I.ane_min ? stats->ane_tail_parts : 0;
+    const bool use_ane = I.ane != nullptr && (!I.ane_long_only || n_tokens > 2 * chunk || tail_parts) &&
                          !I.loop_ple_in_core && I.dump.n_slots == 0 && !I.prof_on &&
                          std::getenv("MOMETAL_QWEN4_CHUNK") == nullptr;
+    if (use_ane && tail_parts && std::getenv("MOMETAL_QWEN4_ANE_PROFILE"))
+        std::fprintf(stderr, "[ane-continuation] start=%d count=%d parts=%d\n", old_pos,n_tokens,tail_parts);
     int done = 0;
     for (; done < n_tokens;) {
         if (done > 0 && I.prefill_cancel_fn && I.prefill_cancel_fn()) {
@@ -1397,7 +1406,7 @@ const float* Qwen4Model::forward(const int* tokens, int n_tokens, int* out_argma
                 std::fprintf(stderr, "[kv-window] extend=%d count=%d free=%u\n", old_pos + done, rem,
                              static_cast<unsigned>(I.kv_pool.free_pages()));
         }
-        if (use_ane && I.ane->has_out() && rem > 2 * chunk) {
+        if (use_ane && I.ane->has_out() && (rem > 2 * chunk || tail_parts == 3)) {
             const int R = I.ane->rows();
             const int max_sub = std::max(1, chunk / R);
             const int max_c = std::min(chunk, max_sub * R);

@@ -59,10 +59,11 @@ int plan(int rem, int done, Stats* stats){
     assert(M0+M1+M2==triple);
     return triple;
 }
-void test(int first,int base,int arrival,int cut,bool second,int history=0,bool urgent=false,int prefix=0,bool document=false){
+void test(int first,int base,int arrival,int cut,bool second,int history=0,bool urgent=false,int prefix=0,bool document=false,int wave=0){
     State st; Stats tail_stats{first,0,0};
     const int cur_pos=base,tail_len=document?12310:8287, document_chunk=2048;
-    bool document_branch=false;
+    bool document_branch=false, wave_branch=false;
+    const bool wave_lookup=wave>0;
     const bool late_history=history>0;
     const int history_cut=base+history;
     st.urgent_requests=urgent;
@@ -71,6 +72,12 @@ void test(int first,int base,int arrival,int cut,bool second,int history=0,bool 
     bool bad_second=false,yield_now=false,first_observed=false,cancel=false;
     auto fast_begin=SteadyClock::now();
     std::vector<int> prompt_ids(base+tail_len);
+    std::vector<int> queued(wave?12310:0, wave==3?0:1);
+    const std::vector<const std::vector<int>*> pending{&queued};
+    const auto wave_admitted=[&]{
+        return mi::distinct_document_wave(prompt_ids,pending,st.urgent_requests.load(),
+            wave==2?0:1,st.night_short_waiting.load()>0,32768);
+    };
     const int scheduled_end=base+(prefix ? prefix : tail_len-1);
     const int span_cut=0;
     auto check_prefill_cancel=[&](){return cancel;};
@@ -89,7 +96,8 @@ void test(int first,int base,int arrival,int cut,bool second,int history=0,bool 
         cancel=arrival==3;
         st.night_short_waiting=arrival==1;
         const bool stopped=poll();
-        const bool expect=base==0 && !cut && !urgent && arrival==0;
+        const bool expect=base==0 && !cut && (!urgent || wave==1) && arrival==0;
+        assert(wave_branch==(urgent && wave==1 && expect));
         assert(!bad_second && !parked_branch);
         assert(document_branch==expect);
         assert(yield_now==(arrival==1));
@@ -138,6 +146,10 @@ int main(){
     for(int base:{0,225}) for(int cut:{0,11900}) for(int arrival:{0,1,3}) for(bool urgent:{false,true})
         test(0,base,arrival,cut,false,0,urgent,0,true);
     std::puts("PASS 24 document callback cases, pending peer, short waiter, partial hit and cancellation");
+    for(int wave:{1,2,3}) for(int base:{0,225}) for(int cut:{0,11900})
+    for(int arrival:{0,1,3}) for(bool urgent:{false,true})
+        test(0,base,arrival,cut,false,0,urgent,0,true,wave);
+    std::puts("PASS 72 wave callback cases including shared, unclassified, short and cancelled");
     for(int base:{0,225}) test(0,base,1,0,false,0,false,7000);
     for(int first:{1536,1792,2048,2304,2560,3072})
     for(int base:{0,333,4096}) for(int arrival=0;arrival<5;++arrival)

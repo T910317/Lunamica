@@ -258,12 +258,14 @@ bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t lo
 class PrefixWaiter {
     ServerState& st;
     const std::vector<int>* ids;
+    const bool lookup;
 public:
-    PrefixWaiter(ServerState& s, const std::vector<int>& t, bool enabled)
-      : st(s), ids(enabled && t.size() >= 512 ? &t : nullptr) {
+    PrefixWaiter(ServerState& s, const std::vector<int>& t, bool enabled, bool document = false)
+      : st(s), ids(enabled && t.size() >= 512 ? &t : nullptr), lookup(document) {
         if (!ids) return;
         std::lock_guard<std::mutex> lk(st.prefix_mtx);
         st.prefix_pending.push_back(ids);
+        if (lookup) ++st.document_waiters;
         st.prefix_ready.notify_one();
     }
     PrefixWaiter(const PrefixWaiter&) = delete;
@@ -273,7 +275,10 @@ public:
         std::lock_guard<std::mutex> lk(st.prefix_mtx);
         auto& q = st.prefix_pending;
         auto it = std::find(q.begin(), q.end(), ids);
-        if (it != q.end()) q.erase(it);
+        if (it != q.end()) {
+            q.erase(it);
+            if (lookup) --st.document_waiters;
+        }
         ids = nullptr;
     }
     ~PrefixWaiter() { leave(); }
@@ -1261,6 +1266,7 @@ struct GenerationRequest {
     std::vector<int> completion_prompt_ids;
     bool thinking_enabled = false;
     bool allow_tool_parsing = false;
+    bool has_tool_fields = false;
     ResolvedImagesState img_state;
     size_t pre_sys_prefix_len = 0;
     size_t history_cut = 0;
@@ -1465,6 +1471,7 @@ bool GenerationRequest::parse(std::string& body) {
     }
     effort = normalize_effort_string(effort);
     thinking_enabled = (effort != "none");
+    has_tool_fields = req.contains("tools") || req.contains("tool_choice");
     allow_tool_parsing = is_chat && !tools_json.empty() && !suppress_tools;
     if (q4_tools.required && allow_tool_parsing && night_enabled("LUNAMICA_TOOL_OPEN")) {
         // Only the OpenAI Qwen4 parser can set required. Never constrain a
@@ -1619,7 +1626,21 @@ bool GenerationRequest::run_locked() {
     const bool trace_turn = night_enabled("LUNAMICA_TURN_TRACE");
     const auto queued_at = trace_turn ? SteadyClock::now() : SteadyClock::time_point{};
     NightShortWait short_ticket(st, priority, resumable, allow_timed, fd, detect_fin);
-    PrefixWaiter waiter(st, pre_prompt_ids, night_shared || night_late);
+    // Register only a count for this opt-in subset, using the existing
+    // tokenized queue. No new waiter owns another request's prompt.
+    const bool wave_lookup = night_enabled("LUNAMICA_DOCUMENT_WAVE") &&
+        night_enabled("LUNAMICA_DOCUMENT_TAIL") && night_enabled("LUNAMICA_DOCUMENT_PARENTS") &&
+        mi::document_slots(std::getenv("LUNAMICA_DOCUMENT_PAIR"), std::getenv("LUNAMICA_DOCUMENT_SLOTS"))==4 &&
+        night_late && night_yield && !priority && !resumable && !thinking_enabled &&
+        sc.temperature==0 && api_mode==ApiMode::OPENAI_CHAT && !history_cut &&
+        mi::allow_document_tail(max_tokens) && pre_prompt_ids.size()>=8320 &&
+        pre_cache_breakpoints.empty() && tool_breakpoint_indices.empty() && tools_json.empty() &&
+        !has_tool_fields &&
+        (msgs.size()==1 || (msgs.size()==2 && msgs.front().role=="system")) &&
+        msgs.back().role=="user" && msgs.back().tool_calls.empty() &&
+        st.model.info().arch=="qwen4" && !st.model.has_mtp() && !st.model.has_dflash() &&
+        !st.disk_cache.enabled();
+    PrefixWaiter waiter(st, pre_prompt_ids, night_shared || night_late, wave_lookup);
     // infer_mtx serializes all model, vision and state access across connections.
     std::unique_lock<std::mutex> infer_lk(st.infer_mtx);
     NightTurn turn(st, infer_lk, short_ticket);
@@ -2058,6 +2079,19 @@ bool GenerationRequest::run_locked() {
                                 ? st.model.document_chunk_size() : 0;
                             const bool document = document_chunk > 0;
                             bool document_branch = false;
+                            bool wave_branch = false;
+                            // Same lock order as night_late_cut. Read counts and
+                            // borrowed token spans only while prefix_mtx is held.
+                            const auto wave_admitted = [&]() {
+                                if (!wave_lookup) return false;
+                                std::lock_guard<std::mutex> lk(st.prefix_mtx);
+                                const int waiting_requests=st.urgent_requests.load(std::memory_order_acquire);
+                                return mi::distinct_document_wave(prompt_ids,st.prefix_pending,waiting_requests,
+                                    st.document_waiters,st.night_short_waiting.load(std::memory_order_acquire)>0,
+                                    st.model.info().max_seq_len) &&
+                                    st.urgent_requests.load(std::memory_order_acquire)==waiting_requests &&
+                                    !st.night_short_waiting.load(std::memory_order_acquire);
+                            };
                             int parked_branch = 0;
                             bool bad_second = false;
                             bool first_observed = false;
@@ -2095,9 +2129,21 @@ bool GenerationRequest::run_locked() {
                                         branch = static_cast<int>(history_cut);
                                     }
                                     if (document && !branch && !yield_now && !parked_branch && !bad_second) {
+                                        const bool peer = st.urgent_requests.load(std::memory_order_acquire)>0;
+                                        const bool short_wait = st.night_short_waiting.load(std::memory_order_acquire)>0;
                                         branch = mi::document_checkpoint(cur_pos, pos, int(prompt_ids.size()),
-                                            st.urgent_requests.load(std::memory_order_acquire) > 0 ||
-                                            st.night_short_waiting.load(std::memory_order_acquire) > 0, document_chunk);
+                                            peer || short_wait, document_chunk);
+                                        if (peer && !short_wait && wave_lookup) {
+                                            const int candidate=mi::document_checkpoint(cur_pos, pos, int(prompt_ids.size()),
+                                                                                       false, document_chunk);
+                                            if (candidate && wave_admitted()) {
+                                                branch = candidate;
+                                                wave_branch = true;
+                                                if (night_enabled("MM_NIGHT_TRACE"))
+                                                    std::fprintf(stderr, "[document-wave] at=%d cut=%d total=%zu\n",
+                                                                 pos, branch, prompt_ids.size());
+                                            }
+                                        }
                                         document_branch = branch != 0;
                                     }
                                     if (fast && !first_observed) {
@@ -2197,6 +2243,20 @@ bool GenerationRequest::run_locked() {
                                     throw std::runtime_error("night: invalid partial prefill boundary");
                                 auto advance = [&](int from, int to) {
                                     StepStats step{};
+                                    if (const auto* mode = std::getenv("LUNAMICA_ANE_CONTINUATION")) {
+                                        const bool eligible = (document_branch || (late_history &&
+                                            branch == static_cast<int>(history_cut))) && !cur_pos && !span_cut &&
+                                            !fast && !turn.guest && !thinking_enabled && sc.temperature == 0 &&
+                                            api_mode == ApiMode::OPENAI_CHAT && !st.disk_cache.enabled() &&
+                                            merged_cuts.empty() && !shared_cut && !yield_prefix &&
+                                            req_image_hashes.empty() && cache_breakpoints.empty() && tools_json.empty() &&
+                                            tool_breakpoint_indices.empty() &&
+                                            (!st.urgent_requests.load(std::memory_order_acquire) ||
+                                                (wave_branch && wave_admitted())) &&
+                                            !st.night_short_waiting.load(std::memory_order_acquire);
+                                        step.ane_tail_parts = mi::ane_continuation(mode, from, to, checkpoint,
+                                                                                  branch, max_tokens, eligible);
+                                    }
                                     run_span(from, to, step, 0, 0);
                                     pf_stats.gpu_ms += step.gpu_ms;
                                     if (!prefill_aborted && !st.model.was_prefill_cancelled() && st.model.position() != to)
@@ -2208,8 +2268,10 @@ bool GenerationRequest::run_locked() {
                                     if (document_branch) {
                                         bool stored = false;
                                         try {
-                                            std::vector<int> prefix(prompt_ids.begin(), prompt_ids.begin() + branch);
-                                            stored = st.model.save_edit_snapshot(prefix, true);
+                                            if (!wave_branch || wave_admitted()) {
+                                                std::vector<int> prefix(prompt_ids.begin(), prompt_ids.begin() + branch);
+                                                stored = st.model.save_edit_snapshot(prefix, true);
+                                            }
                                         } catch (const std::bad_alloc&) {
                                             // A discretionary copy must never prevent the original reply.
                                         }

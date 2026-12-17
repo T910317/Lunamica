@@ -24,6 +24,8 @@
 #include <iostream>
 #ifdef __APPLE__
 #include <malloc/malloc.h>
+#include <cerrno>
+#include <sys/event.h>
 #endif
 #include <memory>
 #include <sstream>
@@ -850,6 +852,39 @@ int Cli::chat() {
 
 } // namespace mi
 
+#ifdef __APPLE__
+// The GUI is the direct parent across the Rust launcher's exec. A normal
+// shutdown still uses the standard server stop path. If the GUI crashes,
+// release only this child, including during model load or cache preparation.
+static bool watch_app_parent() {
+    const char* parent = std::getenv("LUNAMICA_APP_PARENT");
+    const char* local = std::getenv("LUNAMICA_LOCAL");
+    if (!parent || !local || std::string(local) != "1") return true;
+    const pid_t owner = ::getppid();
+    if (owner <= 1 || std::to_string(owner) != parent) return false;
+    const int queue = ::kqueue();
+    if (queue < 0) return false;
+    struct kevent change{};
+    EV_SET(&change, static_cast<uintptr_t>(owner), EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, nullptr);
+    if (::kevent(queue, &change, 1, nullptr, 0, nullptr) < 0 || ::getppid() != owner) {
+        ::close(queue);
+        return false;
+    }
+    std::thread([queue] {
+        struct kevent event{};
+        int count;
+        do {
+            count = ::kevent(queue, nullptr, 0, &event, 1, nullptr);
+        } while (count < 0 && errno == EINTR);
+        ::close(queue);
+        // Never signal a saved process ID. No C++ destructors are safe to run
+        // concurrently with an in-flight Metal command on another thread.
+        std::_Exit(count == 1 ? 0 : 1);
+    }).detach();
+    return true;
+}
+#endif
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         mi::print_usage();
@@ -866,6 +901,12 @@ int main(int argc, char** argv) {
     }
 
     try {
+#ifdef __APPLE__
+        if (cmd == "serve" && !watch_app_parent()) {
+            std::fprintf(stderr, "無法確認月雲母 App 正在執行，已取消載入。\n");
+            return 1;
+        }
+#endif
         mi::Cli cli;
         cli.cmd = cmd;
         if (!cli.parse_args(argc, argv)) return 1;
