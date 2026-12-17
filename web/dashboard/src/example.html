@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><title>Lunamica SDK</title>
+<style>body{font:16px system-ui;max-width:640px;margin:8vh auto;padding:16px;background:#101920;color:#c9fbea}button{padding:8px}</style>
+<h1>自訂前端 · 模擬節點</h1><button id="reload">重新讀取</button><pre id="output"></pre>
+<script src="/sdk.js"></script>
+<script>
+const client=createLunamica(httpTransport())
+async function update(){
+  const out=document.getElementById('output')
+  try{
+    const {slots,models}=await client.state()
+    out.textContent=slots.map(s=>s.name+' · '+models[s.m][0]+' · '+(s.live?'執行 '+s.active:'未載入')).join('\n')
+  }catch(e){out.textContent=e.message}
+}
+document.getElementById('reload').onclick=update
+update()
+</script>
