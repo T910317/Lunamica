@@ -4,12 +4,18 @@ Lunamica 月雲母　0.2.0-alpha.1
 適用 Apple Silicon、macOS 15 以上。程式已編譯好，無須安裝 Python、Rust、Xcode 或其他推理引擎。
 本包只含程式，請自備相容的 Qwen4 MoE MLX 模型。要用繁中補丁，另備相容的輸出層 PEFT。
 
+選模型前先看容量
+測過的 mlx-community/Qwen4-35B-A3B-4bit 權重分片合計約 29.95 GiB，
+混合 6/8-bit g64 的版本約 43.82 GiB。這是實測檔案大小，無法當作最低記憶體需求。
+35B 實測使用 128 GiB 的 M4 Max。系統、引擎和長上下文都需要額外空間。
+
 第一次開啟
 1. 解壓縮後打開 Lunamica.app。可以把整個 App 移到「應用程式」再開啟。
 2. 選取含 config.json、tokenizer.json 和 .safetensors 的模型資料夾。
 3. 原版 4-bit 選 GPU 並留空補丁。混合 6/8-bit 可選取含 adapter_config.json 及
    adapter_model.safetensors 的 v3.2 補丁目錄。若模型在外接磁碟，請保持連接。
-4. 先用 GPU、32K，按「啟動引擎」，顯示「運作中」後輸入問題。停止會釋放這個 App 啟動的模型。
+4. 先用 GPU、32K，按「啟動引擎」，等到顯示「運作中」再輸入問題。啟動時需載入權重，
+   也可能需要編譯 Metal 程式。停止會釋放這個 App 啟動的模型。
    如記憶體不足，請改用較小的相容權重或低一級的上下文，不要同時載入多份相同模型。
 
 關於首次開啟的提示
