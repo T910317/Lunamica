@@ -3324,18 +3324,22 @@ void handle_connection(ServerState& st, int fd, bool allow_keep_alive = false,
     }
 }
 
-void validate_cors_origin_config(const std::string& cors_origin) {
-    for (unsigned char c : cors_origin) {
+void validate_cors_origin_config(const ServerConfig& cfg) {
+    for (unsigned char c : cfg.cors_origin) {
         if (c == '\r' || c == '\n' || c == '\0') {
             throw std::runtime_error("cors_origin must not contain CR, LF, or NUL characters");
         }
+    }
+    // With '*' and no key, any web page the user opens can call the model and read its answers.
+    if (cfg.cors_origin == "*" && cfg.api_key.empty()) {
+        throw std::runtime_error("cors_origin '*' requires an api_key");
     }
 }
 
 } // namespace
 
 void run_http_server(Model& model, const Tokenizer& tok, const ServerConfig& cfg) {
-    validate_cors_origin_config(cfg.cors_origin);
+    validate_cors_origin_config(cfg);
     if (cfg.port < 0 || cfg.port > 65535) {
         throw std::runtime_error("Invalid port: " + std::to_string(cfg.port));
     }
@@ -3732,7 +3736,7 @@ void serve_single_http_connection(Model& model, const Tokenizer& tok, const Serv
         int fd = -1;
         ~FdGuard() { if (fd >= 0) close(fd); }
     } fd_guard{client_fd};
-    validate_cors_origin_config(cfg.cors_origin);
+    validate_cors_origin_config(cfg);
 #ifdef SO_NOSIGPIPE
     int nosig = 1;
     setsockopt(client_fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof(nosig));
