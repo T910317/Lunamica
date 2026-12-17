@@ -1,5 +1,9 @@
 # 實驗日誌
 
+## 0.2.0-alpha.1
+
+在 M4 Max 使用相同混合精度權重、補丁、上下文與 KV 精度，分開衡量初次讀取、文件重用、改稿、工具、程式及繁中短句。公開[合成資料與核對程式](../docs/research/alpha1/README.md)。另以合成權重驗證 App 用戶端和封裝完整性，測試做法見[桌面文件](../docs/development/macos.md)。
+
 ## 建立前
 
 [研究摘要](../docs/research/README.md) 記錄多路快取、推測解碼、GPU 與 ANE 活動、冷暖分離、短題時間、工具錯誤與長文反例。十組原生補丁經各自 SHA-256 核對、重播、比對 src 及 shaders。

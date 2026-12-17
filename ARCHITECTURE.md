@@ -1,5 +1,11 @@
 # Lunamica 架構
 
+## v0.2 桌面與本機服務
+
+SwiftUI → `lunamica local` → `mometal serve`。App 子程序直接替換為最終引擎，維持相同 PID。服務只接受回環連線。App 在送出訊息前核對引擎擁有已接通的 socket，並經由 `/v1/models` 讀回模型名稱和輸出入總上限。聊天走 OpenAI 相容的 SSE 介面。App 結束時先停止自己的子程序。引擎也會透過 kqueue 監看已驗證的直接父程序，以處理 App 異常結束。
+
+GPU 為預設。選擇 NPU 時，Core ML 只分擔符合條件的長文工作。選擇文件快照時，模型後端共用現有 KV 頁面，快照受窗口、一般槽位、記憶體壓力與完整前綴限制。無法驗證時重讀。純 GPU 基準關閉這些選項並保留模型設定。詳細行為見[本機啟動](docs/development/local.md)。
+
 ## v0.1 呼叫路徑
 
 1. `crates/cli` 選擇設定，透過 Unix exec 啟動同目錄的 `mometal`。沿用原程序的 PID、標準輸出、結束狀態與訊號處理。沒有第二層 HTTP 代理。
