@@ -316,7 +316,9 @@ public:
                                   std::vector<uint64_t>* out_image_hashes = nullptr) override;
     bool save_yield_snapshot(const std::vector<int>& tokens, uint64_t& tag) override;
     void finish_yield_snapshot(uint64_t tag) noexcept override;
-    bool save_edit_snapshot(const std::vector<int>& tokens) override;
+    bool save_edit_snapshot(const std::vector<int>& tokens, bool document = false) override;
+    int document_chunk_size() const noexcept override;
+    bool restored_document() const noexcept override;
     void clear_ram_snapshots() override;
     uint64_t hold_latest_snapshot() noexcept override;
     void release_snapshot_hold(uint64_t generation) noexcept override;

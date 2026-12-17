@@ -331,6 +331,8 @@ struct Qwen4Model::Impl {
     // This optional text checkpoint never participates in the ordinary
     // six-slot replacement, parked-reader generation or yield protocols.
     RamSnapshot edit_snapshot;
+    bool edit_is_document = false;
+    bool restored_document = false;
     void discard_edit_snapshot() {
         auto& s = edit_snapshot;
         if (s.save_cb != nil) {
@@ -341,6 +343,7 @@ struct Qwen4Model::Impl {
         kv_pool.release_pages(s.page_slots);
         mtp_pool.release_pages(s.mtp_page_slots);
         s = RamSnapshot{};
+        edit_is_document = false;
     }
 
     void prune_edit_snapshot() {

@@ -198,7 +198,10 @@ public:
     }
     virtual void finish_yield_snapshot(uint64_t) noexcept {}
     // Optional extra RAM prefix for edits. Never replace a live slot.
-    virtual bool save_edit_snapshot(const std::vector<int>&) { return false; }
+    virtual bool save_edit_snapshot(const std::vector<int>&, bool = false) { return false; }
+    // Opt in only when the backend has a known GPU polling interval and a spare state bank.
+    virtual int document_chunk_size() const noexcept { return 0; }
+    virtual bool restored_document() const noexcept { return false; }
 };
 
 } // namespace mi

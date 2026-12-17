@@ -119,7 +119,7 @@ def exercise(port, enabled):
     return rows
 
 
-def server(exe, model, home, enabled, probe=exercise, *, require_reply_room=False, edit_window=None):
+def server(exe, model, home, enabled, probe=exercise, *, require_reply_room=False, edit_window=None, document_tail=False):
     home.mkdir()
     with socket.socket() as s:
         s.bind((HOST,0))
@@ -141,6 +141,8 @@ def server(exe, model, home, enabled, probe=exercise, *, require_reply_room=Fals
                    LUNAMICA_LATE_SHORT8="1", LUNAMICA_KV_WINDOW="1")
         if edit_window:
             env["LUNAMICA_EDIT_PREFIX"] = "1"
+    if document_tail:
+        env["LUNAMICA_DOCUMENT_TAIL"] = "1"
     lsof = shutil.which("lsof")
     if not lsof:
         raise RuntimeError("lsof required to verify child listener")
