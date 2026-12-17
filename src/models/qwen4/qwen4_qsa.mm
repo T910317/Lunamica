@@ -77,18 +77,30 @@ void validate_qsa_dims(const QsaDims& d) {
         throw std::runtime_error("qwen4 QSA: QSA flat attention supports 16-bit KV only");
 }
 
-// Rows lo..lo+n of a Q4 weight as a weight of its own.
+// The key-only projection uses the same native layout as the full QSA indexer.
 Q4W q4_rows(const Q4W& w, uint32_t lo, uint32_t n) {
+    const bool bf16 = w.bits == 16u;
+    if (w.experts || !n || lo >= w.out || n > w.out - lo || !w.in || (w.in & 63u) ||
+        (!bf16 && w.bits != 4u && w.bits != 6u && w.bits != 8u))
+        throw std::runtime_error("qwen4 QSA: invalid index projection or row range");
     Q4W r = w;
-    const size_t wrow = size_t(w.in) / 2u, srow = size_t(w.in) / 64u * 2u;
-    for (auto [t, rb] : {std::pair<mi::TensorView*, size_t>{&r.w, wrow}, {&r.s, srow}, {&r.b, srow}}) {
-        t->offset += size_t(lo) * rb;
-        if (t->host_ptr != nullptr) t->host_ptr += size_t(lo) * rb;
-        t->nbytes = size_t(n) * rb;
-        t->shape[0] = n;
+    auto slice = [&](mi::TensorView& t, size_t rb) {
+        if (!t.valid() || t.shape.size() != 2 || t.shape[0] != w.out ||
+            t.nbytes % w.out != 0 || t.nbytes / w.out != rb)
+            throw std::runtime_error("qwen4 QSA: malformed index projection row layout");
+        t.offset += size_t(lo) * rb;
+        if (t.host_ptr != nullptr) t.host_ptr += size_t(lo) * rb;
+        t.nbytes = size_t(n) * rb;
+        t.shape[0] = n;
+    };
+    slice(r.w, size_t(w.in) * w.bits / 8u);
+    if (!bf16) {
+        const size_t srow = size_t(w.in) / 64u * 2u;
+        slice(r.s, srow);
+        slice(r.b, srow);
     }
     r.out = n;
-    if (w.tile.valid() && (lo & 31u) == 0u && (n & 31u) == 0u) {
+    if (w.bits == 4u && w.tile.valid() && (lo & 31u) == 0u && (n & 31u) == 0u) {
         const size_t slab_bytes = static_cast<size_t>(w.in / 64u) * 4u * 288u;
         r.tile.offset += static_cast<size_t>(lo / 32u) * slab_bytes;
         if (r.tile.host_ptr != nullptr) r.tile.host_ptr += static_cast<size_t>(lo / 32u) * slab_bytes;

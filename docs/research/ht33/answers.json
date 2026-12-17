@@ -1,0 +1,644 @@
+[
+  {
+    "PY01": [
+      200,
+      null,
+      "[4, 1, 7, 3]\na[::2] = a[2::-2]\n\na[2::-2] takes elements starting from index 2 going backwards by step 2: indices 2, 0 → values [7, 4]\n\na[::2] assigns to indices 0, 2:\na[0] = 7, a[2] = 4\n\na becomes [7, 1, 4, 3]\n\nsum(i*x for i, x in enumerate(a)) = 0×7 + 1×1",
+      "length",
+      1,
+      93,
+      128,
+      true,
+      []
+    ],
+    "PY02": [
+      200,
+      null,
+      "c1/a2/b1/b2",
+      "stop",
+      1,
+      87,
+      8,
+      true,
+      []
+    ],
+    "PY03": [
+      200,
+      null,
+      "[[3, 8], [4]] → sum of sums = 3+8+4 = 15\n\n15",
+      "stop",
+      1,
+      92,
+      27,
+      true,
+      []
+    ],
+    "PY04": [
+      200,
+      null,
+      "`-4 // 3 = -2`, `-4 % 3 = 2`\n`3 // 3 = 1`, `3 % 3 = 0`\n`11 // 3 = 3`, `11 % 3 = 2`\n`-5 // 3 = -2`, `-5 % 3 = 1`\n\nSum of `//`: `-2 + 1 + 3 + (-2) = 0`\nSum of `%`: `2 + 0 + 2 + 1 = 5`\n\n0 5",
+      "stop",
+      1,
+      90,
+      125,
+      true,
+      []
+    ],
+    "PY05": [
+      200,
+      null,
+      "```\n0 1 65\n```",
+      "stop",
+      1,
+      76,
+      10,
+      true,
+      []
+    ],
+    "PY06": [
+      200,
+      null,
+      "12",
+      "stop",
+      1,
+      85,
+      2,
+      true,
+      []
+    ],
+    "PY07": [
+      200,
+      null,
+      "丙戊甲乙",
+      "stop",
+      1,
+      78,
+      4,
+      true,
+      []
+    ],
+    "PY08": [
+      200,
+      null,
+      "361485",
+      "stop",
+      1,
+      98,
+      6,
+      true,
+      []
+    ],
+    "TK01": [
+      200,
+      null,
+      "",
+      "tool_calls",
+      1,
+      377,
+      77,
+      true,
+      [
+        [
+          "check_seats",
+          {
+            "count": 2,
+            "desk": "019",
+            "period": "上午",
+            "power": true,
+            "site": "竹北"
+          }
+        ]
+      ]
+    ],
+    "TK01reply": [
+      200,
+      null,
+      "031872",
+      "stop",
+      1,
+      196,
+      6,
+      true,
+      []
+    ],
+    "TK02": [
+      200,
+      null,
+      "",
+      "tool_calls",
+      null,
+      372,
+      76,
+      true,
+      [
+        [
+          "check_seats",
+          {
+            "count": 3,
+            "desk": "034",
+            "period": "下午",
+            "power": false,
+            "site": "高雄"
+          }
+        ]
+      ]
+    ],
+    "TK02reply": [
+      200,
+      null,
+      "998146",
+      "stop",
+      1,
+      195,
+      6,
+      true,
+      []
+    ],
+    "TK03": [
+      200,
+      null,
+      "",
+      "tool_calls",
+      1,
+      317,
+      79,
+      true,
+      [
+        [
+          "check_seats",
+          {
+            "count": 4,
+            "desk": "201",
+            "period": "傍晚",
+            "power": true,
+            "site": "臺南分館"
+          }
+        ]
+      ]
+    ],
+    "TK04": [
+      200,
+      null,
+      "",
+      "tool_calls",
+      null,
+      377,
+      78,
+      true,
+      [
+        [
+          "check_seats",
+          {
+            "count": 1,
+            "desk": "007",
+            "period": "中午",
+            "power": false,
+            "site": "中壢"
+          }
+        ]
+      ]
+    ],
+    "TK04reply": [
+      200,
+      null,
+      "167005",
+      "stop",
+      1,
+      197,
+      6,
+      true,
+      []
+    ],
+    "TW01": [
+      200,
+      null,
+      "Let me work through this step by step.\n\n**Initial total:**\n- 4 boxes × 16 pens = 64 pens\n- Plus 9 loose pens\n- Total = 73 pens\n\n**28 pens were reserved by a customer.**\n\n**Customer cancelled 6 of those reserved pens:**\n- Reserved pens now: 28 - 6 = 22 still reserved\n- The 6 cancelled pens become available again\n\n**5 defective pens picked from the unreserved pens:**\n- These 5 are no longer sellable\n\n**Now let's count what's available to sell to",
+      "length",
+      1,
+      105,
+      128,
+      true,
+      []
+    ],
+    "TW02": [
+      200,
+      null,
+      "**志豪|雅婷**\n\n推理過程：\n1. 原始：一＝怡君、二＝志豪、三＝雅婷\n2. 怡君與志豪互換 → 一＝志豪、二＝怡君、三＝雅婷\n3. 雅婷與換班後星期一的「志豪」互換 → 一＝雅婷、二＝怡君、三＝志豪\n\n所以星期一是雅婷，星期三是志豪。",
+      "stop",
+      1,
+      108,
+      104,
+      true,
+      []
+    ],
+    "TW03": [
+      200,
+      null,
+      "**14:50**\n\n**推導過程：**\n\n1. **抵達時間：** 13:48 + 36 分鐘 = **14:24** 抵達並完成報到。\n\n2. **接駁車時刻表（13:50 起，每 20 分鐘）：**\n   | 發車時間 | 報到截止（發車前 ≥10 分鐘） |\n   |---------|--------------------------|\n   | 13:50 | 13:40 ❌ |\n   | ",
+      "length",
+      1,
+      121,
+      128,
+      true,
+      []
+    ],
+    "TW04": [
+      200,
+      null,
+      "1500 + 820 - 260 - 1000 = **1060**",
+      "stop",
+      1,
+      116,
+      27,
+      true,
+      []
+    ],
+    "TW05": [
+      200,
+      null,
+      "**乙-024-7**\n\n推理過程：\n1. 限定乙區 → 排除甲-015-9，剩下乙-021-8、乙-024-2、乙-024-7、乙-031-9。\n2. 排除已封存的乙-021-8 → 剩乙-024-2、乙-024-7、乙-031-9。\n3. 批號最小 → 024（小於031），同批兩",
+      "length",
+      1,
+      151,
+      128,
+      true,
+      []
+    ],
+    "TW06": [
+      200,
+      null,
+      "俊豪\n\n**推理過程：**\n\n- 9:00 欣怡將甲案轉給俊豪\n- 9:10 俊豪確認接手 → 負責人變為**俊豪**\n- 9:30 俊豪將甲案轉給佩珊，但佩珊尚未確認\n- 10:00 佩珊還沒按確認（她10:20才確認），所以根據規定「在確認前，案件仍由原負責人處理」，負責人仍是**俊豪**",
+      "stop",
+      1,
+      123,
+      114,
+      true,
+      []
+    ],
+    "TW07": [
+      200,
+      null,
+      "**7**\n\n**推理過程：**\n\n- 每份內文 13 頁，雙面列印（每張紙最多印 2 頁），所以每份內文需要 ⌈13/2⌉ = **7 張紙**。\n- 每份另需 **1 張**封面。\n- 每份總共需要 7 + 1 = **8 張紙**。\n- 已完成 2 份，剩下 9 − 2 = **7 份**。\n- 因此還需要 7 × 8 = **56",
+      "length",
+      1,
+      114,
+      128,
+      true,
+      []
+    ],
+    "TW08": [
+      200,
+      null,
+      "**星期四**\n\n推導過程：\n1. 週五下午4:10收到稿件（超過4點）→ 順延至下一個工作日受理。週六、日休息，下週一放假，所以下一個工作日是**下週二**受理。\n2. 從受理日的下一個工作日算第一天：下週三為第一天，下週四為第二天交件。",
+      "stop",
+      1,
+      130,
+      84,
+      true,
+      []
+    ],
+    "short817": [
+      200,
+      null,
+      "296440",
+      "stop",
+      null,
+      40,
+      6,
+      true,
+      []
+    ],
+    "short818": [
+      200,
+      null,
+      "296459",
+      "stop",
+      null,
+      40,
+      6,
+      true,
+      []
+    ]
+  },
+  {
+    "PY01": [
+      200,
+      null,
+      "[4, 1, 7, 3]\na[::2] = a[2::-2]\n\na[2::-2] takes elements starting from index 2 going backwards by step 2: indices 2, 0 → values [7, 4]\n\na[::2] assigns to indices 0, 2:\na[0] = 7, a[2] = 4\n\na becomes [7, 1, 4, 3]\n\nsum(i*x for i, x in enumerate(a)) = 0×7 + 1×1",
+      "length",
+      1,
+      93,
+      128,
+      true,
+      []
+    ],
+    "PY02": [
+      200,
+      null,
+      "c1/a2/b1/b2",
+      "stop",
+      1,
+      87,
+      8,
+      true,
+      []
+    ],
+    "PY03": [
+      200,
+      null,
+      "[[3, 8], [4]] → sum of sums = 3+8+4 = 15\n\n15",
+      "stop",
+      1,
+      92,
+      27,
+      true,
+      []
+    ],
+    "PY04": [
+      200,
+      null,
+      "`-4 // 3 = -2`, `-4 % 3 = 2`\n`3 // 3 = 1`, `3 % 3 = 0`\n`11 // 3 = 3`, `11 % 3 = 2`\n`-5 // 3 = -2`, `-5 % 3 = 1`\n\nSum of `//`: `-2 + 1 + 3 + (-2) = 0`\nSum of `%`: `2 + 0 + 2 + 1 = 5`\n\n0 5",
+      "stop",
+      1,
+      90,
+      125,
+      true,
+      []
+    ],
+    "PY05": [
+      200,
+      null,
+      "```\n0 1 65\n```",
+      "stop",
+      1,
+      76,
+      10,
+      true,
+      []
+    ],
+    "PY06": [
+      200,
+      null,
+      "12",
+      "stop",
+      1,
+      85,
+      2,
+      true,
+      []
+    ],
+    "PY07": [
+      200,
+      null,
+      "丙戊甲乙",
+      "stop",
+      1,
+      78,
+      4,
+      true,
+      []
+    ],
+    "PY08": [
+      200,
+      null,
+      "361485",
+      "stop",
+      1,
+      98,
+      6,
+      true,
+      []
+    ],
+    "TK01": [
+      200,
+      null,
+      "",
+      "tool_calls",
+      1,
+      377,
+      77,
+      true,
+      [
+        [
+          "check_seats",
+          {
+            "count": 2,
+            "desk": "019",
+            "period": "上午",
+            "power": true,
+            "site": "竹北"
+          }
+        ]
+      ]
+    ],
+    "TK01reply": [
+      200,
+      null,
+      "031872",
+      "stop",
+      1,
+      196,
+      6,
+      true,
+      []
+    ],
+    "TK02": [
+      200,
+      null,
+      "",
+      "tool_calls",
+      null,
+      372,
+      76,
+      true,
+      [
+        [
+          "check_seats",
+          {
+            "count": 3,
+            "desk": "034",
+            "period": "下午",
+            "power": false,
+            "site": "高雄"
+          }
+        ]
+      ]
+    ],
+    "TK02reply": [
+      200,
+      null,
+      "998146",
+      "stop",
+      1,
+      195,
+      6,
+      true,
+      []
+    ],
+    "TK03": [
+      200,
+      null,
+      "",
+      "tool_calls",
+      1,
+      317,
+      79,
+      true,
+      [
+        [
+          "check_seats",
+          {
+            "count": 4,
+            "desk": "201",
+            "period": "傍晚",
+            "power": true,
+            "site": "臺南分館"
+          }
+        ]
+      ]
+    ],
+    "TK04": [
+      200,
+      null,
+      "",
+      "tool_calls",
+      null,
+      377,
+      78,
+      true,
+      [
+        [
+          "check_seats",
+          {
+            "count": 1,
+            "desk": "007",
+            "period": "中午",
+            "power": false,
+            "site": "中壢"
+          }
+        ]
+      ]
+    ],
+    "TK04reply": [
+      200,
+      null,
+      "167005",
+      "stop",
+      1,
+      197,
+      6,
+      true,
+      []
+    ],
+    "TW01": [
+      200,
+      null,
+      "Let me work through this step by step.\n\n**Initial total:**\n- 4 boxes × 16 pens = 64 pens\n- Plus 9 loose pens\n- Total = 73 pens\n\n**28 pens were reserved by a customer.**\n\n**Customer cancelled 6 of those reserved pens:**\n- Reserved pens now: 28 - 6 = 22 still reserved\n- The 6 cancelled pens become available again\n\n**5 defective pens picked from the unreserved pens:**\n- These 5 are no longer sellable\n\n**Now let's count what's available to sell to",
+      "length",
+      1,
+      105,
+      128,
+      true,
+      []
+    ],
+    "TW02": [
+      200,
+      null,
+      "**志豪|雅婷**\n\n推理過程：\n1. 原始：一＝怡君、二＝志豪、三＝雅婷\n2. 怡君與志豪互換 → 一＝志豪、二＝怡君、三＝雅婷\n3. 雅婷與換班後星期一的「志豪」互換 → 一＝雅婷、二＝怡君、三＝志豪\n\n所以星期一是雅婷，星期三是志豪。",
+      "stop",
+      1,
+      108,
+      104,
+      true,
+      []
+    ],
+    "TW03": [
+      200,
+      null,
+      "**14:50**\n\n**推導過程：**\n\n1. **抵達時間：** 13:48 + 36 分鐘 = **14:24** 抵達並完成報到。\n\n2. **接駁車時刻表（13:50 起，每 20 分鐘）：**\n   | 發車時間 | 報到截止（發車前 ≥10 分鐘） |\n   |---------|--------------------------|\n   | 13:50 | 13:40 ❌ |\n   | ",
+      "length",
+      1,
+      121,
+      128,
+      true,
+      []
+    ],
+    "TW04": [
+      200,
+      null,
+      "1500 + 820 - 260 - 1000 = **1060**",
+      "stop",
+      1,
+      116,
+      27,
+      true,
+      []
+    ],
+    "TW05": [
+      200,
+      null,
+      "**乙-024-7**\n\n推理過程：\n1. 限定乙區 → 排除甲-015-9，剩下乙-021-8、乙-024-2、乙-024-7、乙-031-9。\n2. 排除已封存的乙-021-8 → 剩乙-024-2、乙-024-7、乙-031-9。\n3. 批號最小 → 024（小於031），同批兩",
+      "length",
+      1,
+      151,
+      128,
+      true,
+      []
+    ],
+    "TW06": [
+      200,
+      null,
+      "俊豪\n\n**推理過程：**\n\n- 9:00 欣怡將甲案轉給俊豪\n- 9:10 俊豪確認接手 → 負責人變為**俊豪**\n- 9:30 俊豪將甲案轉給佩珊，但佩珊尚未確認\n- 10:00 佩珊還沒按確認（她10:20才確認），所以根據規定「在確認前，案件仍由原負責人處理」，負責人仍是**俊豪**",
+      "stop",
+      1,
+      123,
+      114,
+      true,
+      []
+    ],
+    "TW07": [
+      200,
+      null,
+      "**7**\n\n**推理過程：**\n\n- 每份內文 13 頁，雙面列印（每張紙最多印 2 頁），所以每份內文需要 ⌈13/2⌉ = **7 張紙**。\n- 每份另需 **1 張**封面。\n- 每份總共需要 7 + 1 = **8 張紙**。\n- 已完成 2 份，剩下 9 − 2 = **7 份**。\n- 因此還需要 7 × 8 = **56",
+      "length",
+      1,
+      114,
+      128,
+      true,
+      []
+    ],
+    "TW08": [
+      200,
+      null,
+      "**星期四**\n\n推導過程：\n1. 週五下午4:10收到稿件（超過4點）→ 順延至下一個工作日受理。週六、日休息，下週一放假，所以下一個工作日是**下週二**受理。\n2. 從受理日的下一個工作日算第一天：下週三為第一天，下週四為第二天交件。",
+      "stop",
+      1,
+      130,
+      84,
+      true,
+      []
+    ],
+    "short817": [
+      200,
+      null,
+      "296440",
+      "stop",
+      null,
+      40,
+      6,
+      true,
+      []
+    ],
+    "short818": [
+      200,
+      null,
+      "296459",
+      "stop",
+      null,
+      40,
+      6,
+      true,
+      []
+    ]
+  }
+]

@@ -1,0 +1,1819 @@
+{
+  "a9": {
+    "rows": {
+      "main": {
+        "hash": "7c430193c15ba0c6dc0329217a6d25f083ab9a9f56eea8a916b68c81066d14f2",
+        "start": 0.0,
+        "wall": 50.8641,
+        "headers": 0.0043,
+        "hit": 0,
+        "answer": "157718,112026,277230"
+      },
+      "g00": {
+        "hash": "edab030358a1a2d058a73e7973f971692059d69fb23bdc62ef317d06b17fac44",
+        "start": 0.015692,
+        "wall": 1.5047,
+        "headers": 1.2993,
+        "hit": 0,
+        "answer": "321880"
+      },
+      "g01": {
+        "hash": "5fc89918da3caf6883e4b531ae0081fda31c1bbb9becb237c9e9e55bb49e9e96",
+        "start": 0.038185,
+        "wall": 2.5078,
+        "headers": 2.3044,
+        "hit": 0,
+        "answer": "321897"
+      },
+      "g02": {
+        "hash": "5e0ec5b91bf8c0252d3c6cdbc387788795c95be14150aeb6d4cf00d8aa7babe5",
+        "start": 0.045733,
+        "wall": 1.6804,
+        "headers": 1.4763,
+        "hit": 0,
+        "answer": "321914"
+      },
+      "g03": {
+        "hash": "d133839a243b7b1450a8f2decad4d7fb5d0d6b17efdd4f1c936daf2967dc2108",
+        "start": 0.068173,
+        "wall": 4.2278,
+        "headers": 4.022,
+        "hit": 0,
+        "answer": "321931"
+      },
+      "g04": {
+        "hash": "d13a716098b80c48f4157546b177fbeabd1f1de8b976fcbdf7f90c974ac24042",
+        "start": 0.07572,
+        "wall": 1.8559,
+        "headers": 1.6518,
+        "hit": 0,
+        "answer": "321948"
+      },
+      "g05": {
+        "hash": "e62b5f30dc2604ca093bbfce1a2ad56a8776a43ada948eb41ddc2e6f1f53aec4",
+        "start": 0.098126,
+        "wall": 2.6539,
+        "headers": 2.4491,
+        "hit": 0,
+        "answer": "321965"
+      },
+      "g06": {
+        "hash": "b6239385a248df8393b1bbcc081d808bb087b61f5572b4f223303e2eaf9a0cf4",
+        "start": 0.109415,
+        "wall": 2.0278,
+        "headers": 1.8234,
+        "hit": 0,
+        "answer": "321982"
+      },
+      "g07": {
+        "hash": "803242b618acce6e2ba8a4e2a4650a6a514e336dfc61ab59841202be3e28f979",
+        "start": 0.12628,
+        "wall": 42.9015,
+        "headers": 42.6959,
+        "hit": 0,
+        "answer": "321999"
+      },
+      "g08": {
+        "hash": "c2073f350c9950819a63fa75c0401d2cbfd53fae87a958ea593ef8f92957b1db",
+        "start": 0.140319,
+        "wall": 2.2014,
+        "headers": 1.9981,
+        "hit": 0,
+        "answer": "322016"
+      },
+      "g09": {
+        "hash": "a7081413e8c578ea51573fbea1a8bd3097e85cb3bb21357425b6d3d99f648f5b",
+        "start": 0.155817,
+        "wall": 45.9413,
+        "headers": 45.6812,
+        "hit": 168,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      },
+      "g10": {
+        "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20",
+        "start": 0.170544,
+        "wall": 43.5453,
+        "headers": 42.8585,
+        "hit": 0,
+        "answer": [
+          "get_weather",
+          {
+            "city": "高雄"
+          }
+        ]
+      },
+      "g11": {
+        "hash": "3994ad09cc381e64780f9963eea26d4143e78eff929c9cb5a0dcc9739321a7c9",
+        "start": 0.185716,
+        "wall": 47.0458,
+        "headers": 45.9129,
+        "hit": 0,
+        "answer": [
+          "search_books",
+          {
+            "keyword": "攝影",
+            "limit": 11,
+            "available_only": true
+          }
+        ]
+      },
+      "g12": {
+        "hash": "b80bfbae46e5f3af11eb92f00abbaa0230f30451ed468b0372aa5a35738bc642",
+        "start": 0.200598,
+        "wall": 44.0196,
+        "headers": 43.5167,
+        "hit": 0,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      },
+      "g13": {
+        "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf",
+        "start": 0.215665,
+        "wall": 49.8875,
+        "headers": 49.2028,
+        "hit": 0,
+        "answer": [
+          "get_weather",
+          {
+            "city": "台中"
+          }
+        ]
+      },
+      "g14": {
+        "hash": "e93e2e5e282259aaf6fb6fe56db07dcb30de04448578caa4ebf96206c74f1e4a",
+        "start": 0.230626,
+        "wall": 47.8376,
+        "headers": 47.0022,
+        "hit": 225,
+        "answer": [
+          "search_books",
+          {
+            "keyword": "攝影",
+            "limit": 15,
+            "available_only": true
+          }
+        ]
+      },
+      "g15": {
+        "hash": "424d4d33fb03089fb229ea5ea3bcf26728f3a89ca9961b7216a4d48ea132a26a",
+        "start": 0.245651,
+        "wall": 44.2358,
+        "headers": 43.9757,
+        "hit": 168,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      }
+    },
+    "checkpoints": [
+      {
+        "pos": 2048,
+        "resumed": 2048,
+        "waiting": 16,
+        "served": 7,
+        "pause_ms": 1444.184,
+        "invites": [],
+        "attempts": 7,
+        "spent": 1444175
+      },
+      {
+        "pos": 4096,
+        "resumed": 4096,
+        "waiting": 9,
+        "served": 1,
+        "pause_ms": 211.358,
+        "invites": [],
+        "attempts": 8,
+        "spent": 1655528
+      },
+      {
+        "pos": 65536,
+        "resumed": 65536,
+        "waiting": 8,
+        "served": 4,
+        "pause_ms": 1662.933,
+        "invites": [
+          [
+            "long-queue",
+            7,
+            2000000,
+            199,
+            256,
+            1
+          ],
+          [
+            "long-queue",
+            6,
+            2000000,
+            190,
+            192,
+            1
+          ],
+          [
+            "long-queue",
+            5,
+            2000000,
+            190,
+            192,
+            1
+          ]
+        ],
+        "attempts": 12,
+        "spent": 3318453
+      },
+      {
+        "pos": 67584,
+        "resumed": 67584,
+        "waiting": 4,
+        "served": 3,
+        "pause_ms": 2235.032,
+        "invites": [
+          [
+            "long-queue",
+            4,
+            2000000,
+            190,
+            192,
+            1
+          ],
+          [
+            "long-queue",
+            3,
+            2000000,
+            255,
+            256,
+            1
+          ],
+          [
+            "long-queue",
+            2,
+            2000000,
+            255,
+            256,
+            1
+          ]
+        ],
+        "attempts": 15,
+        "spent": 5553478
+      },
+      {
+        "pos": 69632,
+        "resumed": 69632,
+        "waiting": 1,
+        "served": 1,
+        "pause_ms": 688.406,
+        "invites": [
+          [
+            "long-queue",
+            1,
+            2000000,
+            199,
+            256,
+            1
+          ]
+        ],
+        "attempts": 16,
+        "spent": 6241875
+      }
+    ],
+    "parked": [],
+    "resumed": []
+  },
+  "b9": {
+    "rows": {
+      "main": {
+        "hash": "7c430193c15ba0c6dc0329217a6d25f083ab9a9f56eea8a916b68c81066d14f2",
+        "start": 0.0,
+        "wall": 50.6307,
+        "headers": 0.004,
+        "hit": 0,
+        "answer": "157718,112026,277230"
+      },
+      "g00": {
+        "hash": "edab030358a1a2d058a73e7973f971692059d69fb23bdc62ef317d06b17fac44",
+        "start": 0.015653,
+        "wall": 1.5009,
+        "headers": 1.2955,
+        "hit": 0,
+        "answer": "321880"
+      },
+      "g01": {
+        "hash": "5fc89918da3caf6883e4b531ae0081fda31c1bbb9becb237c9e9e55bb49e9e96",
+        "start": 0.038193,
+        "wall": 2.5147,
+        "headers": 2.3085,
+        "hit": 0,
+        "answer": "321897"
+      },
+      "g02": {
+        "hash": "5e0ec5b91bf8c0252d3c6cdbc387788795c95be14150aeb6d4cf00d8aa7babe5",
+        "start": 0.045798,
+        "wall": 1.678,
+        "headers": 1.4724,
+        "hit": 0,
+        "answer": "321914"
+      },
+      "g03": {
+        "hash": "d133839a243b7b1450a8f2decad4d7fb5d0d6b17efdd4f1c936daf2967dc2108",
+        "start": 0.068134,
+        "wall": 2.6902,
+        "headers": 2.4856,
+        "hit": 0,
+        "answer": "321931"
+      },
+      "g04": {
+        "hash": "d13a716098b80c48f4157546b177fbeabd1f1de8b976fcbdf7f90c974ac24042",
+        "start": 0.075737,
+        "wall": 1.855,
+        "headers": 1.6493,
+        "hit": 0,
+        "answer": "321948"
+      },
+      "g05": {
+        "hash": "e62b5f30dc2604ca093bbfce1a2ad56a8776a43ada948eb41ddc2e6f1f53aec4",
+        "start": 0.09811,
+        "wall": 4.2029,
+        "headers": 3.9975,
+        "hit": 0,
+        "answer": "321965"
+      },
+      "g06": {
+        "hash": "b6239385a248df8393b1bbcc081d808bb087b61f5572b4f223303e2eaf9a0cf4",
+        "start": 0.105729,
+        "wall": 2.0325,
+        "headers": 1.8267,
+        "hit": 0,
+        "answer": "321982"
+      },
+      "g07": {
+        "hash": "803242b618acce6e2ba8a4e2a4650a6a514e336dfc61ab59841202be3e28f979",
+        "start": 0.128124,
+        "wall": 6.9752,
+        "headers": 6.77,
+        "hit": 0,
+        "answer": "321999"
+      },
+      "g08": {
+        "hash": "c2073f350c9950819a63fa75c0401d2cbfd53fae87a958ea593ef8f92957b1db",
+        "start": 0.135728,
+        "wall": 2.2091,
+        "headers": 2.0033,
+        "hit": 0,
+        "answer": "322016"
+      },
+      "g09": {
+        "hash": "a7081413e8c578ea51573fbea1a8bd3097e85cb3bb21357425b6d3d99f648f5b",
+        "start": 0.158115,
+        "wall": 18.7781,
+        "headers": 18.5168,
+        "hit": 168,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      },
+      "g10": {
+        "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20",
+        "start": 0.165713,
+        "wall": 10.651,
+        "headers": 10.215,
+        "hit": 176,
+        "answer": [
+          "get_weather",
+          {
+            "city": "高雄"
+          }
+        ]
+      },
+      "g11": {
+        "hash": "3994ad09cc381e64780f9963eea26d4143e78eff929c9cb5a0dcc9739321a7c9",
+        "start": 0.188119,
+        "wall": 15.0883,
+        "headers": 13.9526,
+        "hit": 0,
+        "answer": [
+          "search_books",
+          {
+            "keyword": "攝影",
+            "limit": 11,
+            "available_only": true
+          }
+        ]
+      },
+      "g12": {
+        "hash": "b80bfbae46e5f3af11eb92f00abbaa0230f30451ed468b0372aa5a35738bc642",
+        "start": 0.19572,
+        "wall": 11.1291,
+        "headers": 10.6257,
+        "hit": 0,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      },
+      "g13": {
+        "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf",
+        "start": 0.218121,
+        "wall": 7.5707,
+        "headers": 6.8865,
+        "hit": 0,
+        "answer": [
+          "get_weather",
+          {
+            "city": "台中"
+          }
+        ]
+      },
+      "g14": {
+        "hash": "e93e2e5e282259aaf6fb6fe56db07dcb30de04448578caa4ebf96206c74f1e4a",
+        "start": 0.225717,
+        "wall": 18.4481,
+        "headers": 17.6133,
+        "hit": 225,
+        "answer": [
+          "search_books",
+          {
+            "keyword": "攝影",
+            "limit": 15,
+            "available_only": true
+          }
+        ]
+      },
+      "g15": {
+        "hash": "424d4d33fb03089fb229ea5ea3bcf26728f3a89ca9961b7216a4d48ea132a26a",
+        "start": 0.24811,
+        "wall": 13.8896,
+        "headers": 13.6277,
+        "hit": 168,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      }
+    },
+    "checkpoints": [
+      {
+        "pos": 2048,
+        "resumed": 2048,
+        "waiting": 16,
+        "served": 7,
+        "pause_ms": 1454.545,
+        "invites": [],
+        "attempts": 7,
+        "spent": 1454535
+      },
+      {
+        "pos": 4096,
+        "resumed": 4096,
+        "waiting": 9,
+        "served": 1,
+        "pause_ms": 211.844,
+        "invites": [],
+        "attempts": 8,
+        "spent": 1666372
+      },
+      {
+        "pos": 8192,
+        "resumed": 8192,
+        "waiting": 8,
+        "served": 2,
+        "pause_ms": 898.396,
+        "invites": [
+          [
+            "timed-text",
+            8,
+            2000000,
+            42,
+            48,
+            0
+          ],
+          [
+            "long-queue",
+            7,
+            2000000,
+            199,
+            256,
+            1
+          ]
+        ],
+        "attempts": 10,
+        "spent": 2564762
+      },
+      {
+        "pos": 12288,
+        "resumed": 12288,
+        "waiting": 6,
+        "served": 2,
+        "pause_ms": 947.74,
+        "invites": [
+          [
+            "long-queue",
+            6,
+            2000000,
+            199,
+            256,
+            1
+          ],
+          [
+            "long-queue",
+            5,
+            2000000,
+            190,
+            192,
+            1
+          ]
+        ],
+        "attempts": 12,
+        "spent": 3512497
+      },
+      {
+        "pos": 16384,
+        "resumed": 16384,
+        "waiting": 4,
+        "served": 2,
+        "pause_ms": 1404.375,
+        "invites": [
+          [
+            "long-queue",
+            4,
+            2000000,
+            190,
+            192,
+            1
+          ],
+          [
+            "long-queue",
+            3,
+            2000000,
+            255,
+            256,
+            1
+          ]
+        ],
+        "attempts": 14,
+        "spent": 4916864
+      },
+      {
+        "pos": 20480,
+        "resumed": 20480,
+        "waiting": 2,
+        "served": 2,
+        "pause_ms": 1100.403,
+        "invites": [
+          [
+            "long-queue",
+            2,
+            2000000,
+            255,
+            256,
+            1
+          ],
+          [
+            "long-queue",
+            1,
+            2000000,
+            190,
+            192,
+            1
+          ]
+        ],
+        "attempts": 16,
+        "spent": 6017260
+      }
+    ],
+    "parked": [],
+    "resumed": []
+  },
+  "b12": {
+    "rows": {
+      "main": {
+        "hash": "7c430193c15ba0c6dc0329217a6d25f083ab9a9f56eea8a916b68c81066d14f2",
+        "start": 0.0,
+        "wall": 49.9552,
+        "headers": 0.0043,
+        "hit": 0,
+        "answer": "157718,112026,277230"
+      },
+      "g00": {
+        "hash": "edab030358a1a2d058a73e7973f971692059d69fb23bdc62ef317d06b17fac44",
+        "start": 0.015714,
+        "wall": 1.5022,
+        "headers": 1.2966,
+        "hit": 0,
+        "answer": "321880"
+      },
+      "g01": {
+        "hash": "5fc89918da3caf6883e4b531ae0081fda31c1bbb9becb237c9e9e55bb49e9e96",
+        "start": 0.038181,
+        "wall": 2.7114,
+        "headers": 2.508,
+        "hit": 0,
+        "answer": "321897"
+      },
+      "g02": {
+        "hash": "5e0ec5b91bf8c0252d3c6cdbc387788795c95be14150aeb6d4cf00d8aa7babe5",
+        "start": 0.045743,
+        "wall": 1.6792,
+        "headers": 1.474,
+        "hit": 0,
+        "answer": "321914"
+      },
+      "g03": {
+        "hash": "d133839a243b7b1450a8f2decad4d7fb5d0d6b17efdd4f1c936daf2967dc2108",
+        "start": 0.068186,
+        "wall": 7.2433,
+        "headers": 7.0382,
+        "hit": 0,
+        "answer": "321931"
+      },
+      "g04": {
+        "hash": "d13a716098b80c48f4157546b177fbeabd1f1de8b976fcbdf7f90c974ac24042",
+        "start": 0.075729,
+        "wall": 1.8549,
+        "headers": 1.6506,
+        "hit": 0,
+        "answer": "321948"
+      },
+      "g05": {
+        "hash": "e62b5f30dc2604ca093bbfce1a2ad56a8776a43ada948eb41ddc2e6f1f53aec4",
+        "start": 0.098161,
+        "wall": 4.1986,
+        "headers": 3.993,
+        "hit": 0,
+        "answer": "321965"
+      },
+      "g06": {
+        "hash": "b6239385a248df8393b1bbcc081d808bb087b61f5572b4f223303e2eaf9a0cf4",
+        "start": 0.1057,
+        "wall": 2.0288,
+        "headers": 1.8258,
+        "hit": 0,
+        "answer": "321982"
+      },
+      "g07": {
+        "hash": "803242b618acce6e2ba8a4e2a4650a6a514e336dfc61ab59841202be3e28f979",
+        "start": 0.128147,
+        "wall": 9.9753,
+        "headers": 9.7703,
+        "hit": 0,
+        "answer": "321999"
+      },
+      "g08": {
+        "hash": "c2073f350c9950819a63fa75c0401d2cbfd53fae87a958ea593ef8f92957b1db",
+        "start": 0.135693,
+        "wall": 2.2038,
+        "headers": 1.9999,
+        "hit": 0,
+        "answer": "322016"
+      },
+      "g09": {
+        "hash": "826706f15c2539d6d789c36cb8804db54eae0170cc8b4267f7612207182ffded",
+        "start": 0.158077,
+        "wall": 6.9469,
+        "headers": 6.742,
+        "hit": 0,
+        "answer": "322033"
+      },
+      "g10": {
+        "hash": "cfc4038fa8b4ae4f143450122567226bacab1f18ef50e33c7733cf9560aec8e5",
+        "start": 0.169487,
+        "wall": 2.3754,
+        "headers": 2.1708,
+        "hit": 0,
+        "answer": "322050"
+      },
+      "g11": {
+        "hash": "e2ad855e6a796d8bf13d8dff60f9a648898c1e4737c7e5ac613e71516c8673ab",
+        "start": 0.186257,
+        "wall": 10.1237,
+        "headers": 9.9186,
+        "hit": 0,
+        "answer": "322067"
+      },
+      "g12": {
+        "hash": "a7081413e8c578ea51573fbea1a8bd3097e85cb3bb21357425b6d3d99f648f5b",
+        "start": 0.20037,
+        "wall": 13.1628,
+        "headers": 12.6619,
+        "hit": 0,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      },
+      "g13": {
+        "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20",
+        "start": 0.215811,
+        "wall": 17.5248,
+        "headers": 16.842,
+        "hit": 0,
+        "answer": [
+          "get_weather",
+          {
+            "city": "高雄"
+          }
+        ]
+      },
+      "g14": {
+        "hash": "3994ad09cc381e64780f9963eea26d4143e78eff929c9cb5a0dcc9739321a7c9",
+        "start": 0.230572,
+        "wall": 14.264,
+        "headers": 13.1338,
+        "hit": 0,
+        "answer": [
+          "search_books",
+          {
+            "keyword": "攝影",
+            "limit": 11,
+            "available_only": true
+          }
+        ]
+      },
+      "g15": {
+        "hash": "b80bfbae46e5f3af11eb92f00abbaa0230f30451ed468b0372aa5a35738bc642",
+        "start": 0.245714,
+        "wall": 17.9961,
+        "headers": 17.4956,
+        "hit": 0,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      }
+    },
+    "checkpoints": [
+      {
+        "pos": 2048,
+        "resumed": 2048,
+        "waiting": 16,
+        "served": 7,
+        "pause_ms": 1444.287,
+        "invites": [],
+        "attempts": 7,
+        "spent": 1444281
+      },
+      {
+        "pos": 4096,
+        "resumed": 4096,
+        "waiting": 9,
+        "served": 1,
+        "pause_ms": 211.776,
+        "invites": [],
+        "attempts": 8,
+        "spent": 1656051
+      },
+      {
+        "pos": 8192,
+        "resumed": 8192,
+        "waiting": 8,
+        "served": 2,
+        "pause_ms": 416.922,
+        "invites": [
+          [
+            "timed-text",
+            8,
+            2000000,
+            42,
+            48,
+            0
+          ],
+          [
+            "timed-text",
+            7,
+            2000000,
+            42,
+            48,
+            0
+          ]
+        ],
+        "attempts": 10,
+        "spent": 2072965
+      },
+      {
+        "pos": 12288,
+        "resumed": 12288,
+        "waiting": 6,
+        "served": 2,
+        "pause_ms": 417.161,
+        "invites": [
+          [
+            "timed-text",
+            6,
+            2000000,
+            42,
+            48,
+            0
+          ],
+          [
+            "timed-text",
+            5,
+            2000000,
+            42,
+            48,
+            0
+          ]
+        ],
+        "attempts": 12,
+        "spent": 2490118
+      },
+      {
+        "pos": 16384,
+        "resumed": 16384,
+        "waiting": 4,
+        "served": 2,
+        "pause_ms": 1637.114,
+        "invites": [
+          [
+            "long-queue",
+            4,
+            2000000,
+            190,
+            192,
+            1
+          ],
+          [
+            "long-queue",
+            3,
+            2000000,
+            255,
+            256,
+            1
+          ]
+        ],
+        "attempts": 14,
+        "spent": 4127225
+      },
+      {
+        "pos": 20480,
+        "resumed": 20480,
+        "waiting": 2,
+        "served": 2,
+        "pause_ms": 1189.605,
+        "invites": [
+          [
+            "long-queue",
+            2,
+            2000000,
+            199,
+            256,
+            1
+          ],
+          [
+            "long-queue",
+            1,
+            2000000,
+            190,
+            192,
+            1
+          ]
+        ],
+        "attempts": 16,
+        "spent": 5316817
+      }
+    ],
+    "parked": [],
+    "resumed": []
+  },
+  "b0": {
+    "rows": {
+      "main": {
+        "hash": "7c430193c15ba0c6dc0329217a6d25f083ab9a9f56eea8a916b68c81066d14f2",
+        "start": 0.0,
+        "wall": 53.6117,
+        "headers": 0.0043,
+        "hit": 0,
+        "answer": "157718,112026,277230"
+      },
+      "g00": {
+        "hash": "a7081413e8c578ea51573fbea1a8bd3097e85cb3bb21357425b6d3d99f648f5b",
+        "start": 0.015663,
+        "wall": 1.8003,
+        "headers": 1.2968,
+        "hit": 0,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      },
+      "g01": {
+        "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20",
+        "start": 0.038173,
+        "wall": 54.8531,
+        "headers": 45.5081,
+        "hit": 0,
+        "answer": [
+          "get_weather",
+          {
+            "city": "高雄"
+          }
+        ]
+      },
+      "g02": {
+        "hash": "3994ad09cc381e64780f9963eea26d4143e78eff929c9cb5a0dcc9739321a7c9",
+        "start": 0.045788,
+        "wall": 2.907,
+        "headers": 1.7719,
+        "hit": 0,
+        "answer": [
+          "search_books",
+          {
+            "keyword": "攝影",
+            "limit": 11,
+            "available_only": true
+          }
+        ]
+      },
+      "g03": {
+        "hash": "b80bfbae46e5f3af11eb92f00abbaa0230f30451ed468b0372aa5a35738bc642",
+        "start": 0.068131,
+        "wall": 49.9125,
+        "headers": 49.6509,
+        "hit": 168,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      },
+      "g04": {
+        "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf",
+        "start": 0.075737,
+        "wall": 3.5657,
+        "headers": 2.8786,
+        "hit": 0,
+        "answer": [
+          "get_weather",
+          {
+            "city": "台中"
+          }
+        ]
+      },
+      "g05": {
+        "hash": "e93e2e5e282259aaf6fb6fe56db07dcb30de04448578caa4ebf96206c74f1e4a",
+        "start": 0.098111,
+        "wall": 47.1713,
+        "headers": 46.0323,
+        "hit": 0,
+        "answer": [
+          "search_books",
+          {
+            "keyword": "攝影",
+            "limit": 15,
+            "available_only": true
+          }
+        ]
+      },
+      "g06": {
+        "hash": "424d4d33fb03089fb229ea5ea3bcf26728f3a89ca9961b7216a4d48ea132a26a",
+        "start": 0.105732,
+        "wall": 5.1321,
+        "headers": 4.8705,
+        "hit": 168,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      },
+      "g07": {
+        "hash": "f6c6934a05d1468aff7b4f1228789f93342f52f5b3ab600bb1e928f9fe64181c",
+        "start": 0.128107,
+        "wall": 50.5407,
+        "headers": 49.8533,
+        "hit": 0,
+        "answer": [
+          "get_weather",
+          {
+            "city": "南投"
+          }
+        ]
+      },
+      "g08": {
+        "hash": "315c900931abecb5a9cca9abaec6e934849a1ec9b2c7d7e1e12b787de0d1207a",
+        "start": 0.135711,
+        "wall": 5.9368,
+        "headers": 5.1032,
+        "hit": 225,
+        "answer": [
+          "search_books",
+          {
+            "keyword": "攝影",
+            "limit": 19,
+            "available_only": true
+          }
+        ]
+      },
+      "g09": {
+        "hash": "2de67ad786083572c03c90df555efcf0483d61c0ac1780b55ec05bbc15b22d17",
+        "start": 0.158137,
+        "wall": 48.7269,
+        "headers": 48.4659,
+        "hit": 168,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      },
+      "g10": {
+        "hash": "a1e0e8cda638d2448b30cc01a673cadf1fae1737d1c457a3a6a8327c25831e2b",
+        "start": 0.165743,
+        "wall": 6.364,
+        "headers": 5.9083,
+        "hit": 176,
+        "answer": [
+          "get_weather",
+          {
+            "city": "平溪"
+          }
+        ]
+      },
+      "g11": {
+        "hash": "bbfdf6d2b98a01ae0f8a962105c2485d2944478c6ebeaa81fb1fe1206b2b9bf8",
+        "start": 0.188101,
+        "wall": 54.2646,
+        "headers": 53.4248,
+        "hit": 225,
+        "answer": [
+          "search_books",
+          {
+            "keyword": "攝影",
+            "limit": 23,
+            "available_only": true
+          }
+        ]
+      },
+      "g12": {
+        "hash": "47c109498a5bef4b53b853e7cf69df2028ebac6366bcba56490116ba1bd45d87",
+        "start": 0.195699,
+        "wall": 7.8878,
+        "headers": 7.6287,
+        "hit": 168,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      },
+      "g13": {
+        "hash": "343430e6fb43fb696e05b31400f723ee30b998c190a27d81c9499c2b7ce9b29b",
+        "start": 0.21813,
+        "wall": 49.4994,
+        "headers": 48.668,
+        "hit": 225,
+        "answer": [
+          "search_books",
+          {
+            "keyword": "攝影",
+            "limit": 18,
+            "available_only": true
+          }
+        ]
+      },
+      "g14": {
+        "hash": "b9cfd750fd5ffe3a34485af8e4a3f088217919313664d67054dd4e9cd59ca0a7",
+        "start": 0.225724,
+        "wall": 45.3193,
+        "headers": 45.0568,
+        "hit": 168,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      },
+      "g15": {
+        "hash": "b06aaff4b6d7c26d6a621d13895e67c43cda7c59bfafbdd0bc4b1f45e1a18a4a",
+        "start": 0.248118,
+        "wall": 52.6002,
+        "headers": 51.7704,
+        "hit": 225,
+        "answer": [
+          "search_books",
+          {
+            "keyword": "攝影",
+            "limit": 22,
+            "available_only": true
+          }
+        ]
+      }
+    },
+    "checkpoints": [
+      {
+        "pos": 2048,
+        "resumed": 2048,
+        "waiting": 16,
+        "served": 3,
+        "pause_ms": 2336.748,
+        "invites": [],
+        "attempts": 3,
+        "spent": 2336741
+      },
+      {
+        "pos": 4096,
+        "resumed": 4096,
+        "waiting": 13,
+        "served": 3,
+        "pause_ms": 1557.354,
+        "invites": [],
+        "attempts": 6,
+        "spent": 3894086
+      },
+      {
+        "pos": 6144,
+        "resumed": 6144,
+        "waiting": 10,
+        "served": 1,
+        "pause_ms": 260.993,
+        "invites": [],
+        "attempts": 7,
+        "spent": 4155069
+      },
+      {
+        "pos": 65536,
+        "resumed": 65536,
+        "waiting": 9,
+        "served": 3,
+        "pause_ms": 1991.818,
+        "invites": [
+          [
+            "long-queue",
+            7,
+            2000000,
+            255,
+            256,
+            1
+          ]
+        ],
+        "attempts": 10,
+        "spent": 6146874
+      },
+      {
+        "pos": 67584,
+        "resumed": 67584,
+        "waiting": 6,
+        "served": 4,
+        "pause_ms": 2048.541,
+        "invites": [
+          [
+            "long-queue",
+            6,
+            2000000,
+            190,
+            192,
+            1
+          ],
+          [
+            "long-queue",
+            5,
+            2000000,
+            255,
+            256,
+            1
+          ],
+          [
+            "long-queue",
+            4,
+            2000000,
+            190,
+            192,
+            1
+          ],
+          [
+            "long-queue",
+            3,
+            1994788,
+            199,
+            256,
+            1
+          ]
+        ],
+        "attempts": 14,
+        "spent": 8195408
+      },
+      {
+        "pos": 69632,
+        "resumed": 69632,
+        "waiting": 2,
+        "served": 1,
+        "pause_ms": 833.088,
+        "invites": [
+          [
+            "long-queue",
+            2,
+            1304474,
+            255,
+            256,
+            1
+          ]
+        ],
+        "attempts": 15,
+        "spent": 9028490
+      }
+    ],
+    "parked": [
+      [
+        19,
+        217
+      ]
+    ],
+    "resumed": [
+      [
+        19,
+        217
+      ]
+    ]
+  },
+  "b09": {
+    "rows": {
+      "main": {
+        "hash": "7c430193c15ba0c6dc0329217a6d25f083ab9a9f56eea8a916b68c81066d14f2",
+        "start": 0.0,
+        "wall": 50.8381,
+        "headers": 0.0046,
+        "hit": 0,
+        "answer": "157718,112026,277230"
+      },
+      "g00": {
+        "hash": "edab030358a1a2d058a73e7973f971692059d69fb23bdc62ef317d06b17fac44",
+        "start": 0.015709,
+        "wall": 1.5008,
+        "headers": 1.2956,
+        "hit": 0,
+        "answer": "321880"
+      },
+      "g01": {
+        "hash": "5fc89918da3caf6883e4b531ae0081fda31c1bbb9becb237c9e9e55bb49e9e96",
+        "start": 0.038186,
+        "wall": 2.5067,
+        "headers": 2.3032,
+        "hit": 0,
+        "answer": "321897"
+      },
+      "g02": {
+        "hash": "5e0ec5b91bf8c0252d3c6cdbc387788795c95be14150aeb6d4cf00d8aa7babe5",
+        "start": 0.04574,
+        "wall": 1.6783,
+        "headers": 1.4726,
+        "hit": 0,
+        "answer": "321914"
+      },
+      "g03": {
+        "hash": "d133839a243b7b1450a8f2decad4d7fb5d0d6b17efdd4f1c936daf2967dc2108",
+        "start": 0.068187,
+        "wall": 7.0213,
+        "headers": 6.8171,
+        "hit": 0,
+        "answer": "321931"
+      },
+      "g04": {
+        "hash": "d13a716098b80c48f4157546b177fbeabd1f1de8b976fcbdf7f90c974ac24042",
+        "start": 0.075741,
+        "wall": 1.8543,
+        "headers": 1.6497,
+        "hit": 0,
+        "answer": "321948"
+      },
+      "g05": {
+        "hash": "e62b5f30dc2604ca093bbfce1a2ad56a8776a43ada948eb41ddc2e6f1f53aec4",
+        "start": 0.09163,
+        "wall": 4.198,
+        "headers": 3.9943,
+        "hit": 0,
+        "answer": "321965"
+      },
+      "g06": {
+        "hash": "b6239385a248df8393b1bbcc081d808bb087b61f5572b4f223303e2eaf9a0cf4",
+        "start": 0.11268,
+        "wall": 2.0228,
+        "headers": 1.8182,
+        "hit": 0,
+        "answer": "321982"
+      },
+      "g07": {
+        "hash": "803242b618acce6e2ba8a4e2a4650a6a514e336dfc61ab59841202be3e28f979",
+        "start": 0.12466,
+        "wall": 2.6242,
+        "headers": 2.4215,
+        "hit": 0,
+        "answer": "321999"
+      },
+      "g08": {
+        "hash": "c2073f350c9950819a63fa75c0401d2cbfd53fae87a958ea593ef8f92957b1db",
+        "start": 0.141159,
+        "wall": 2.1995,
+        "headers": 1.9952,
+        "hit": 0,
+        "answer": "322016"
+      },
+      "g09": {
+        "hash": "a7081413e8c578ea51573fbea1a8bd3097e85cb3bb21357425b6d3d99f648f5b",
+        "start": 0.155413,
+        "wall": 15.4884,
+        "headers": 15.2279,
+        "hit": 168,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      },
+      "g10": {
+        "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20",
+        "start": 0.170784,
+        "wall": 7.6013,
+        "headers": 6.9201,
+        "hit": 0,
+        "answer": [
+          "get_weather",
+          {
+            "city": "高雄"
+          }
+        ]
+      },
+      "g11": {
+        "hash": "3994ad09cc381e64780f9963eea26d4143e78eff929c9cb5a0dcc9739321a7c9",
+        "start": 0.18558,
+        "wall": 11.8159,
+        "headers": 10.6798,
+        "hit": 0,
+        "answer": [
+          "search_books",
+          {
+            "keyword": "攝影",
+            "limit": 11,
+            "available_only": true
+          }
+        ]
+      },
+      "g12": {
+        "hash": "b80bfbae46e5f3af11eb92f00abbaa0230f30451ed468b0372aa5a35738bc642",
+        "start": 0.200694,
+        "wall": 18.9368,
+        "headers": 18.6785,
+        "hit": 168,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      },
+      "g13": {
+        "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf",
+        "start": 0.215641,
+        "wall": 18.6624,
+        "headers": 17.9796,
+        "hit": 0,
+        "answer": [
+          "get_weather",
+          {
+            "city": "台中"
+          }
+        ]
+      },
+      "g14": {
+        "hash": "e93e2e5e282259aaf6fb6fe56db07dcb30de04448578caa4ebf96206c74f1e4a",
+        "start": 0.230661,
+        "wall": 15.1516,
+        "headers": 14.3225,
+        "hit": 225,
+        "answer": [
+          "search_books",
+          {
+            "keyword": "攝影",
+            "limit": 15,
+            "available_only": true
+          }
+        ]
+      },
+      "g15": {
+        "hash": "424d4d33fb03089fb229ea5ea3bcf26728f3a89ca9961b7216a4d48ea132a26a",
+        "start": 0.245659,
+        "wall": 10.619,
+        "headers": 10.1166,
+        "hit": 0,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      }
+    },
+    "checkpoints": [
+      {
+        "pos": 2048,
+        "resumed": 2048,
+        "waiting": 16,
+        "served": 7,
+        "pause_ms": 1444.12,
+        "invites": [],
+        "attempts": 7,
+        "spent": 1444113
+      },
+      {
+        "pos": 4096,
+        "resumed": 4096,
+        "waiting": 9,
+        "served": 1,
+        "pause_ms": 209.855,
+        "invites": [],
+        "attempts": 8,
+        "spent": 1653958
+      },
+      {
+        "pos": 8192,
+        "resumed": 8192,
+        "waiting": 8,
+        "served": 2,
+        "pause_ms": 891.902,
+        "invites": [
+          [
+            "timed-text",
+            8,
+            2000000,
+            42,
+            48,
+            0
+          ],
+          [
+            "long-queue",
+            7,
+            2000000,
+            199,
+            256,
+            1
+          ]
+        ],
+        "attempts": 10,
+        "spent": 2545853
+      },
+      {
+        "pos": 12288,
+        "resumed": 12288,
+        "waiting": 6,
+        "served": 2,
+        "pause_ms": 1645.079,
+        "invites": [
+          [
+            "long-queue",
+            6,
+            2000000,
+            190,
+            192,
+            1
+          ],
+          [
+            "long-queue",
+            5,
+            2000000,
+            255,
+            256,
+            1
+          ]
+        ],
+        "attempts": 12,
+        "spent": 4190924
+      },
+      {
+        "pos": 16384,
+        "resumed": 16384,
+        "waiting": 4,
+        "served": 2,
+        "pause_ms": 1093.52,
+        "invites": [
+          [
+            "long-queue",
+            4,
+            2000000,
+            255,
+            256,
+            1
+          ],
+          [
+            "long-queue",
+            3,
+            2000000,
+            190,
+            192,
+            1
+          ]
+        ],
+        "attempts": 14,
+        "spent": 5284437
+      },
+      {
+        "pos": 20480,
+        "resumed": 20480,
+        "waiting": 2,
+        "served": 2,
+        "pause_ms": 947.191,
+        "invites": [
+          [
+            "long-queue",
+            2,
+            2000000,
+            199,
+            256,
+            1
+          ],
+          [
+            "long-queue",
+            1,
+            2000000,
+            190,
+            192,
+            1
+          ]
+        ],
+        "attempts": 16,
+        "spent": 6231622
+      }
+    ],
+    "parked": [],
+    "resumed": []
+  },
+  "a09": {
+    "rows": {
+      "main": {
+        "hash": "7c430193c15ba0c6dc0329217a6d25f083ab9a9f56eea8a916b68c81066d14f2",
+        "start": 0.0,
+        "wall": 50.6831,
+        "headers": 0.0043,
+        "hit": 0,
+        "answer": "157718,112026,277230"
+      },
+      "g00": {
+        "hash": "edab030358a1a2d058a73e7973f971692059d69fb23bdc62ef317d06b17fac44",
+        "start": 0.015716,
+        "wall": 1.5047,
+        "headers": 1.2978,
+        "hit": 0,
+        "answer": "321880"
+      },
+      "g01": {
+        "hash": "5fc89918da3caf6883e4b531ae0081fda31c1bbb9becb237c9e9e55bb49e9e96",
+        "start": 0.038244,
+        "wall": 2.5176,
+        "headers": 2.3118,
+        "hit": 0,
+        "answer": "321897"
+      },
+      "g02": {
+        "hash": "5e0ec5b91bf8c0252d3c6cdbc387788795c95be14150aeb6d4cf00d8aa7babe5",
+        "start": 0.047975,
+        "wall": 1.681,
+        "headers": 1.4742,
+        "hit": 0,
+        "answer": "321914"
+      },
+      "g03": {
+        "hash": "d133839a243b7b1450a8f2decad4d7fb5d0d6b17efdd4f1c936daf2967dc2108",
+        "start": 0.064325,
+        "wall": 2.6996,
+        "headers": 2.4933,
+        "hit": 0,
+        "answer": "321931"
+      },
+      "g04": {
+        "hash": "d13a716098b80c48f4157546b177fbeabd1f1de8b976fcbdf7f90c974ac24042",
+        "start": 0.0814,
+        "wall": 1.8535,
+        "headers": 1.649,
+        "hit": 0,
+        "answer": "321948"
+      },
+      "g05": {
+        "hash": "e62b5f30dc2604ca093bbfce1a2ad56a8776a43ada948eb41ddc2e6f1f53aec4",
+        "start": 0.095364,
+        "wall": 4.2136,
+        "headers": 4.0079,
+        "hit": 0,
+        "answer": "321965"
+      },
+      "g06": {
+        "hash": "b6239385a248df8393b1bbcc081d808bb087b61f5572b4f223303e2eaf9a0cf4",
+        "start": 0.110884,
+        "wall": 2.0302,
+        "headers": 1.8248,
+        "hit": 0,
+        "answer": "321982"
+      },
+      "g07": {
+        "hash": "803242b618acce6e2ba8a4e2a4650a6a514e336dfc61ab59841202be3e28f979",
+        "start": 0.125616,
+        "wall": 42.9565,
+        "headers": 42.7512,
+        "hit": 0,
+        "answer": "321999"
+      },
+      "g08": {
+        "hash": "c2073f350c9950819a63fa75c0401d2cbfd53fae87a958ea593ef8f92957b1db",
+        "start": 0.140762,
+        "wall": 2.208,
+        "headers": 2.0012,
+        "hit": 0,
+        "answer": "322016"
+      },
+      "g09": {
+        "hash": "a7081413e8c578ea51573fbea1a8bd3097e85cb3bb21357425b6d3d99f648f5b",
+        "start": 0.155683,
+        "wall": 49.7644,
+        "headers": 49.5021,
+        "hit": 168,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      },
+      "g10": {
+        "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20",
+        "start": 0.170718,
+        "wall": 48.1374,
+        "headers": 47.6994,
+        "hit": 176,
+        "answer": [
+          "get_weather",
+          {
+            "city": "高雄"
+          }
+        ]
+      },
+      "g11": {
+        "hash": "3994ad09cc381e64780f9963eea26d4143e78eff929c9cb5a0dcc9739321a7c9",
+        "start": 0.185698,
+        "wall": 44.0329,
+        "headers": 42.8977,
+        "hit": 0,
+        "answer": [
+          "search_books",
+          {
+            "keyword": "攝影",
+            "limit": 11,
+            "available_only": true
+          }
+        ]
+      },
+      "g12": {
+        "hash": "b80bfbae46e5f3af11eb92f00abbaa0230f30451ed468b0372aa5a35738bc642",
+        "start": 0.20071,
+        "wall": 46.977,
+        "headers": 46.7153,
+        "hit": 168,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      },
+      "g13": {
+        "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf",
+        "start": 0.215704,
+        "wall": 47.6533,
+        "headers": 46.9629,
+        "hit": 0,
+        "answer": [
+          "get_weather",
+          {
+            "city": "台中"
+          }
+        ]
+      },
+      "g14": {
+        "hash": "e93e2e5e282259aaf6fb6fe56db07dcb30de04448578caa4ebf96206c74f1e4a",
+        "start": 0.230699,
+        "wall": 44.8215,
+        "headers": 43.9894,
+        "hit": 225,
+        "answer": [
+          "search_books",
+          {
+            "keyword": "攝影",
+            "limit": 15,
+            "available_only": true
+          }
+        ]
+      },
+      "g15": {
+        "hash": "424d4d33fb03089fb229ea5ea3bcf26728f3a89ca9961b7216a4d48ea132a26a",
+        "start": 0.245708,
+        "wall": 46.6696,
+        "headers": 46.1632,
+        "hit": 0,
+        "answer": [
+          "get_room",
+          {}
+        ]
+      }
+    },
+    "checkpoints": [
+      {
+        "pos": 2048,
+        "resumed": 2048,
+        "waiting": 16,
+        "served": 7,
+        "pause_ms": 1458.06,
+        "invites": [],
+        "attempts": 7,
+        "spent": 1458054
+      },
+      {
+        "pos": 4096,
+        "resumed": 4096,
+        "waiting": 9,
+        "served": 1,
+        "pause_ms": 213.577,
+        "invites": [],
+        "attempts": 8,
+        "spent": 1671625
+      },
+      {
+        "pos": 65536,
+        "resumed": 65536,
+        "waiting": 8,
+        "served": 3,
+        "pause_ms": 2179.563,
+        "invites": [
+          [
+            "long-queue",
+            7,
+            2000000,
+            255,
+            256,
+            1
+          ],
+          [
+            "long-queue",
+            6,
+            2000000,
+            255,
+            256,
+            1
+          ]
+        ],
+        "attempts": 11,
+        "spent": 3851180
+      },
+      {
+        "pos": 67584,
+        "resumed": 67584,
+        "waiting": 5,
+        "served": 4,
+        "pause_ms": 1903.238,
+        "invites": [
+          [
+            "long-queue",
+            5,
+            2000000,
+            190,
+            192,
+            1
+          ],
+          [
+            "long-queue",
+            4,
+            2000000,
+            190,
+            192,
+            1
+          ],
+          [
+            "long-queue",
+            3,
+            2000000,
+            199,
+            256,
+            1
+          ],
+          [
+            "long-queue",
+            2,
+            2000000,
+            199,
+            256,
+            1
+          ]
+        ],
+        "attempts": 15,
+        "spent": 5754411
+      },
+      {
+        "pos": 69632,
+        "resumed": 69632,
+        "waiting": 1,
+        "served": 1,
+        "pause_ms": 266.469,
+        "invites": [
+          [
+            "long-queue",
+            1,
+            2000000,
+            190,
+            192,
+            1
+          ]
+        ],
+        "attempts": 16,
+        "spent": 6020870
+      }
+    ],
+    "parked": [],
+    "resumed": []
+  }
+}

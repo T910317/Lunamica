@@ -1,0 +1,178 @@
+{
+  "a1": {
+    "z2": {
+      "checkpoint": 4096,
+      "closed": 6.049467,
+      "guests": 8,
+      "hit": 4096,
+      "longest": 4.293,
+      "n": 11549,
+      "next_delay": 0.8283759,
+      "recover": 1.5247,
+      "replay": "814876,790122,193753",
+      "retry": 5.1619,
+      "stop": 6144,
+      "tools": 6
+    },
+    "z3": {
+      "checkpoint": 4096,
+      "closed": 6.044989,
+      "guests": 8,
+      "hit": 4096,
+      "longest": 4.2952,
+      "n": 11556,
+      "next_delay": 0.8290498,
+      "recover": 0.2056,
+      "replay": "378131,790122,891225",
+      "retry": 5.1719,
+      "stop": 4096,
+      "tools": 6
+    },
+    "z4": {
+      "checkpoint": 4096,
+      "closed": 6.041442,
+      "guests": 8,
+      "hit": 4096,
+      "longest": 4.3037,
+      "n": 11570,
+      "next_delay": 0.8321017,
+      "recover": 1.5256,
+      "replay": "996978,790122,835572",
+      "retry": 5.1752,
+      "stop": 6144,
+      "tools": 6
+    }
+  },
+  "a2": {
+    "z2": {
+      "checkpoint": 4096,
+      "closed": 6.026165,
+      "guests": 8,
+      "hit": 4096,
+      "longest": 4.2868,
+      "n": 11549,
+      "next_delay": 0.8286851,
+      "recover": 1.5211,
+      "replay": "814876,790122,193753",
+      "retry": 5.1576,
+      "stop": 6144,
+      "tools": 6
+    },
+    "z3": {
+      "checkpoint": 4096,
+      "closed": 6.051709,
+      "guests": 8,
+      "hit": 4096,
+      "longest": 4.3152,
+      "n": 11556,
+      "next_delay": 0.8282687,
+      "recover": 0.2055,
+      "replay": "378131,790122,891225",
+      "retry": 5.1739,
+      "stop": 4096,
+      "tools": 6
+    },
+    "z4": {
+      "checkpoint": 4096,
+      "closed": 6.05344,
+      "guests": 8,
+      "hit": 4096,
+      "longest": 4.3012,
+      "n": 11570,
+      "next_delay": 0.8313102,
+      "recover": 1.5287,
+      "replay": "996978,790122,835572",
+      "retry": 5.1837,
+      "stop": 6144,
+      "tools": 6
+    }
+  },
+  "b1": {
+    "z2": {
+      "checkpoint": 4096,
+      "closed": 6.051838,
+      "guests": 8,
+      "hit": 4096,
+      "longest": 4.2952,
+      "n": 11549,
+      "next_delay": 0.8213475,
+      "recover": 0.2039,
+      "replay": "814876,790122,193753",
+      "retry": 5.1599,
+      "stop": 4096,
+      "tools": 6
+    },
+    "z3": {
+      "checkpoint": 4096,
+      "closed": 6.019351,
+      "guests": 8,
+      "hit": 4096,
+      "longest": 4.2826,
+      "n": 11556,
+      "next_delay": 0.8257025,
+      "recover": 0.2028,
+      "replay": "378131,790122,891225",
+      "retry": 5.1686,
+      "stop": 4096,
+      "tools": 6
+    },
+    "z4": {
+      "checkpoint": 4096,
+      "closed": 6.038374,
+      "guests": 8,
+      "hit": 4096,
+      "longest": 4.2963,
+      "n": 11570,
+      "next_delay": 0.8271973,
+      "recover": 0.2047,
+      "replay": "996978,790122,835572",
+      "retry": 5.1748,
+      "stop": 4096,
+      "tools": 6
+    }
+  },
+  "b2": {
+    "z2": {
+      "checkpoint": 4096,
+      "closed": 6.041924,
+      "guests": 8,
+      "hit": 4096,
+      "longest": 4.2979,
+      "n": 11549,
+      "next_delay": 0.823549,
+      "recover": 0.2033,
+      "replay": "814876,790122,193753",
+      "retry": 5.1621,
+      "stop": 4096,
+      "tools": 6
+    },
+    "z3": {
+      "checkpoint": 4096,
+      "closed": 6.038982,
+      "guests": 8,
+      "hit": 4096,
+      "longest": 4.2943,
+      "n": 11556,
+      "next_delay": 0.8261355,
+      "recover": 0.2025,
+      "replay": "378131,790122,891225",
+      "retry": 5.1658,
+      "stop": 4096,
+      "tools": 6
+    },
+    "z4": {
+      "checkpoint": 4096,
+      "closed": 6.048042,
+      "guests": 8,
+      "hit": 4096,
+      "longest": 4.2892,
+      "n": 11570,
+      "next_delay": 0.8228955,
+      "recover": 0.2038,
+      "replay": "996978,790122,835572",
+      "retry": 5.172,
+      "stop": 4096,
+      "tools": 6
+    }
+  }
+}

@@ -12,13 +12,20 @@ void Qwen4Model::reset() {
 }
 
 void Qwen4Model::Impl::reset_state() {
+    service_edit_snapshot(true, false);
     // Wait for any async RAM-snapshot blits reading gdn/ple/mtp/df buffers before zeroing them on the CPU.
     for (auto& s : ram_snapshots) {
         if (s.save_cb != nil) {
             [(id<MTLCommandBuffer>)s.save_cb waitUntilCompleted];
-            s.save_cb = nil;
+            mi::state_bank::poll_capture_cb(s.save_cb, [&]() {
+                mi::state_bank::discard_and_release_buffer(s.state_buf);
+                kv_pool.release_pages(s.page_slots);
+                mtp_pool.release_pages(s.mtp_page_slots);
+                s.valid = false;
+            });
         }
     }
+    prune_edit_snapshot();
     for (const q4m::GdnState& s : gdn) q4m::Branches::zero(s);
     for (auto& p : ples) p->reset();
     kv_pool.release_pages(active_kv_pages);
@@ -269,17 +276,32 @@ void Qwen4Model::Impl::use_kv_slab_resources(id enc_id, const q4m::KvCache& c, u
 
 bool Qwen4Model::Impl::evict_lru_ram_snapshot_for_kv(bool is_mtp) {
     const RadixKvPool& pool = is_mtp ? mtp_pool : kv_pool;
-    auto has_exclusive_page = [&](const RamSnapshot& s) -> bool {
-        const auto& slots = is_mtp ? s.mtp_page_slots : s.page_slots;
-        for (uint32_t slot : slots)
-            if (slot < pool.total_pages() && pool.page(slot).refcnt == 1u) return true;
-        return false;
-    };
+    const bool side = !is_mtp && edit_snapshot.valid;
+    const auto* borrowed = side ? &edit_snapshot.page_slots : nullptr;
+    // An entirely shared copy cannot satisfy even a one-page shortage.
+    // Release it first when it owns space or a real shed is pending.
+    if (side && (pending_pressure_shed.load(std::memory_order_acquire) ||
+                 MemoryGovernor::instance().pressure() != MemoryPressureLevel::NORMAL ||
+                 mi::state_bank::reclaimable_pages(pool, *borrowed))) {
+        discard_edit_snapshot();
+        return true;
+    }
     const size_t victim = mi::state_bank::select_kv_eviction_victim(
         ram_snapshots,
         [](const RamSnapshot& s) { return s.valid; },
-        has_exclusive_page);
-    if (victim == ram_snapshots.size()) return false;
+        [&](const RamSnapshot& s) {
+            return mi::state_bank::reclaimable_pages(pool, is_mtp ? s.mtp_page_slots : s.page_slots, borrowed);
+        });
+    if (victim == ram_snapshots.size()) {
+        if (!side) return false;
+        discard_edit_snapshot();
+        return true;
+    }
+    if (side) {
+        if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && std::strcmp(v,"1") == 0)
+            std::fprintf(stderr, "[edit-kv] free=%u evict=%d priority=%d\n",
+                         pool.free_pages(), ram_snapshots[victim].position, int(ram_snapshots[victim].pin_priority));
+    }
     if (ram_snapshots[victim].save_cb != nil) {
         [(id<MTLCommandBuffer>)ram_snapshots[victim].save_cb waitUntilCompleted];
         ram_snapshots[victim].save_cb = nil;
@@ -288,6 +310,9 @@ bool Qwen4Model::Impl::evict_lru_ram_snapshot_for_kv(bool is_mtp) {
     kv_pool.release_pages(ram_snapshots[victim].page_slots);
     mtp_pool.release_pages(ram_snapshots[victim].mtp_page_slots);
     ram_snapshots[victim].valid = false;
+    // Do not prune the side slot between a restore and its next save:
+    // the active path may still be producing its new history cut. Both
+    // ordinary save and restore prune it before it can be reused.
     return true;
 }
 
@@ -304,7 +329,14 @@ void Qwen4Model::Impl::prepare_kv_write(int start_pos, int n_tokens, bool is_mtp
     const uint32_t last_p = static_cast<uint32_t>(needed - 1) >> RadixKvPool::PAGE_SHIFT;
     const uint32_t range_pages = (last_p >= first_p) ? (last_p - first_p + 1u) : 0u;
     const uint32_t cap_limit = static_cast<uint32_t>(ctx_limit);
+    // Keep the accounting mode for the entire write even if the first
+    // pressure victim is the edit copy itself.
+    const bool exact_demand = !is_mtp && edit_snapshot.valid;
     while (pool.total_token_capacity() >= cap_limit && pool.free_pages() < range_pages) {
+        // A partial decode page may already be writable. Recompute after
+        // each eviction because releasing a reference can also avoid COW.
+        if (exact_demand && pool.free_pages() >=
+            mi::state_bank::writable_page_demand(pool, pages, first_p, size_t(last_p) + 1)) break;
         if (!evict_lru_ram_snapshot_for_kv(is_mtp)) break;
     }
 
@@ -479,6 +511,7 @@ struct Q4DiskPos3dTail {
     uint32_t has_partial_pos3d;
 };
 static_assert(sizeof(Q4DiskPos3dTail) == 16, "Q4DiskPos3dTail size");
+static_assert(((sizeof(Q4DiskStateMeta) + 15u) & ~size_t{15}) + sizeof(Q4DiskPos3dTail) == q4m::kDiskMetaBound);
 
 }  // namespace
 
@@ -487,14 +520,50 @@ void Qwen4Model::wait_pending_save() { impl_->wait_pending_save(); }
 void Qwen4Model::set_prefill_cancel_check(std::function<bool()> fn) { impl_->prefill_cancel_fn = std::move(fn); }
 bool Qwen4Model::was_prefill_cancelled() const { return impl_->prefill_cancelled; }
 
+uint64_t Qwen4Model::hold_latest_snapshot() noexcept {
+    return mi::hold_latest(impl_->ram_snapshots, impl_->ram_snap_seq);
+}
+
+void Qwen4Model::release_snapshot_hold(uint64_t generation) noexcept {
+    mi::release_hold(impl_->ram_snapshots, generation);
+}
+
 bool Qwen4Model::save_ram_snapshot(const std::vector<int>& tokens, const std::vector<uint64_t>& image_hashes, int pin_priority) {
+    return capture_ram_snapshot(tokens, image_hashes, pin_priority, nullptr);
+}
+
+bool Qwen4Model::save_yield_snapshot(const std::vector<int>& tokens, uint64_t& tag) {
+    tag = 0;
+    return capture_ram_snapshot(tokens, {}, 2, &tag);
+}
+
+bool Qwen4Model::save_edit_snapshot(const std::vector<int>& tokens) {
+    if (!impl_->dims.mixed_moe || impl_->df.on || impl_->mtp.on ||
+        !impl_->active_image_hashes.empty() || impl_->token_history != tokens) return false;
+    try {
+        return capture_ram_snapshot(tokens, {}, 0, nullptr, true);
+    } catch (const std::bad_alloc&) {
+        impl_->discard_edit_snapshot();
+        return false;
+    }
+}
+
+void Qwen4Model::finish_yield_snapshot(uint64_t tag) noexcept {
+    const bool retired = mi::retire_checkpoint(impl_->ram_snapshots, tag);
+    if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && std::strcmp(v, "1") == 0)
+        std::fprintf(stderr, "[yield-snapshot] id=%llu retired=%d\n",
+                     static_cast<unsigned long long>(tag), int(retired));
+}
+
+bool Qwen4Model::capture_ram_snapshot(const std::vector<int>& tokens, const std::vector<uint64_t>& image_hashes,
+                                      int pin_priority, uint64_t* tag, bool spare_only) {
     Impl& I = *impl_;
     I.flush_pending_commit();
     I.flush_df_pending_commit();
     if (I.pos <= 0 || static_cast<int>(tokens.size()) != I.pos) return false;
 
     // Service pending memory pressure & mark completed snapshots volatile BEFORE allocating/selecting slots.
-    I.service_snapshot_pressure_and_volatility();
+    const bool shedding = I.service_snapshot_pressure_and_volatility();
     auto invalidate_slot = [&I](Impl::RamSnapshot& s) {
         mi::state_bank::discard_and_release_buffer(s.state_buf);
         I.kv_pool.release_pages(s.page_slots);
@@ -513,23 +582,53 @@ bool Qwen4Model::save_ram_snapshot(const std::vector<int>& tokens, const std::ve
     const size_t max_slots_by_budget = mi::state_bank::max_snapshot_slots(
         I.ctx.recommended_max_working_set_size(), slot_bytes, Impl::MAX_RAM_SNAPSHOTS);
     if (max_slots_by_budget == 0u) return false;
+    if (spare_only) {
+        // Never turn a writable tail into a COW allocation for a speculative edit.
+        if (tokens.size() % RadixKvPool::PAGE_TOK || I.active_kv_pages.size() != tokens.size() / RadixKvPool::PAGE_TOK)
+            return false;
+        for (auto page : I.active_kv_pages)
+            if (page >= I.kv_pool.total_pages() || !I.kv_pool.page(page).sealed) return false;
+        const size_t budget = mi::state_bank::max_snapshot_slots(
+            I.ctx.recommended_max_working_set_size(), slot_bytes, Impl::MAX_RAM_SNAPSHOTS + 1);
+        if (!mi::edit_snapshot_room(I.ram_snapshots, Impl::MAX_RAM_SNAPSHOTS, budget,
+                shedding || I.pending_pressure_shed.load(std::memory_order_acquire) != 0 ||
+                MemoryGovernor::instance().pressure() != MemoryPressureLevel::NORMAL)) return false;
+    }
 
     for (auto& s : I.ram_snapshots) {
         if (!s.valid) continue;
         if (!mi::state_bank::poll_capture_cb(s.save_cb, [&]() { invalidate_slot(s); })) continue;
         if (s.position == I.pos && s.rope_delta == I.rope_delta &&
             s.tokens == tokens && s.image_hashes == image_hashes) {
-            s.pin_priority = std::max(s.pin_priority, pin_priority);
+            if (spare_only) return false;  // never change retention or priority of an existing prefix
+            mi::retain_snapshot(s, pin_priority);
             s.last_used_seq = ++I.ram_snap_seq;
+            I.prune_edit_snapshot();
             return true;
         }
     }
 
-    const size_t target_idx = mi::state_bank::select_capture_slot(
-        I.ram_snapshots, max_slots_by_budget, [](const Impl::RamSnapshot& s) { return s.valid; });
+    // Only an ordinary save may touch an ordinary slot or its priority.
+    size_t target_idx = I.ram_snapshots.size();
+    if (spare_only) {
+        if (I.edit_snapshot.valid && I.edit_snapshot.tokens == tokens &&
+            I.edit_snapshot.rope_delta == I.rope_delta) return false;
+        if (I.edit_snapshot.valid) I.discard_edit_snapshot();
+    } else {
+        const size_t candidate = mi::state_bank::select_capture_slot(
+            I.ram_snapshots, max_slots_by_budget, [](const Impl::RamSnapshot& s) { return s.valid; });
+        target_idx = mi::avoid_parked(I.ram_snapshots, candidate, pin_priority);
+        if (target_idx == I.ram_snapshots.size()) {
+            if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && std::strcmp(v,"1") == 0)
+                std::fprintf(stderr, "[night] skip ordinary save for parked guest pos=%d\n", I.pos);
+            return false;
+        }
+    }
 
-    Impl::RamSnapshot& slot = I.ram_snapshots[target_idx];
-    if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && std::strcmp(v,"1") == 0) {
+    Impl::RamSnapshot& slot = spare_only ? I.edit_snapshot : I.ram_snapshots[target_idx];
+    slot.hold = {};
+    slot.transient = 0;
+    if (const char* v = std::getenv("MM_NIGHT_TRACE"); !spare_only && v && std::strcmp(v,"1") == 0) {
         std::fprintf(stderr, "[night] slots=%zu bytes=%zu target=%zu old=%d old_priority=%d new=%d priority=%d\n",
                      max_slots_by_budget, slot_bytes, target_idx, slot.valid ? slot.position : -1,
                      slot.valid ? int(slot.pin_priority) : -1, I.pos, pin_priority);
@@ -544,11 +643,26 @@ bool Qwen4Model::save_ram_snapshot(const std::vector<int>& tokens, const std::ve
              !mi::state_bank::pin_buffer_nonvolatile(slot.state_buf))) {
             mi::state_bank::discard_and_release_buffer(slot.state_buf);
         }
-        if (slot.state_buf == nil)
-            slot.state_buf = I.ctx.alloc_private(slot_bytes);
         @autoreleasepool {
-            id<MTLCommandBuffer> cb = (id<MTLCommandBuffer>)I.ctx.new_command_buffer();
+            id<MTLCommandBuffer> cb = nil;
+            try {
+                if (slot.state_buf == nil)
+                    slot.state_buf = I.ctx.alloc_private(slot_bytes);
+                cb = (id<MTLCommandBuffer>)I.ctx.new_command_buffer();
+            } catch (const std::runtime_error&) {
+                if (!spare_only) throw;
+                I.discard_edit_snapshot();
+                return false;
+            }
             id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+            if (!blit) {
+                if (spare_only) I.discard_edit_snapshot();
+                else {
+                    invalidate_slot(slot);
+                    I.prune_edit_snapshot();
+                }
+                return false;
+            }
             size_t off = 0;
             for (const q4m::GdnState& g : I.gdn) {
                 [blit copyFromBuffer:(id<MTLBuffer>)g.conv sourceOffset:0 toBuffer:(id<MTLBuffer>)slot.state_buf destinationOffset:off size:cs_bytes];
@@ -616,8 +730,10 @@ bool Qwen4Model::save_ram_snapshot(const std::vector<int>& tokens, const std::ve
     slot.df_n_seen = I.df.n_seen;
     slot.df_n_high = I.df.n_high;
     slot.pin_priority = pin_priority;
-    slot.last_used_seq = ++I.ram_snap_seq;
+    slot.last_used_seq = spare_only ? 0 : ++I.ram_snap_seq;
     slot.valid = true;
+    if (tag) *tag = mi::tag_checkpoint(slot, I.yield_serial);
+    if (!spare_only) I.prune_edit_snapshot();
     return true;
 }
 
@@ -626,8 +742,12 @@ int Qwen4Model::restore_best_ram_snapshot(const std::vector<int>& target_tokens,
                                           std::vector<uint64_t>* out_image_hashes) {
     Impl& I = *impl_;
     if (out_image_hashes) out_image_hashes->clear();
-    if (target_tokens.size() <= 1u || I.ram_snapshots.empty()) return 0;
+    if (I.ram_snapshots.empty()) {
+        if (I.edit_snapshot.valid) I.discard_edit_snapshot();
+        return 0;
+    }
     I.service_snapshot_pressure_and_volatility();
+    if (target_tokens.size() <= 1u) return 0;
 
     auto invalidate_slot = [&I](Impl::RamSnapshot& s) {
         mi::state_bank::discard_and_release_buffer(s.state_buf);
@@ -636,9 +756,13 @@ int Qwen4Model::restore_best_ram_snapshot(const std::vector<int>& target_tokens,
         s.valid = false;
     };
 
+    const size_t edit_idx = I.ram_snapshots.size();
+    auto lookup = [&I, edit_idx](size_t index) -> Impl::RamSnapshot& {
+        return index == edit_idx ? I.edit_snapshot : I.ram_snapshots[index];
+    };
     std::vector<size_t> cands;
-    cands.reserve(I.ram_snapshots.size());
-    for (size_t i = 0; i < I.ram_snapshots.size(); ++i) {
+    cands.reserve(edit_idx + size_t(I.edit_snapshot.valid));
+    for (size_t i = 0; i < edit_idx; ++i) {
         auto& s = I.ram_snapshots[i];
         if (!s.valid) continue;
         if (!mi::state_bank::poll_capture_cb(s.save_cb, [&]() { invalidate_slot(s); })) continue;
@@ -655,13 +779,29 @@ int Qwen4Model::restore_best_ram_snapshot(const std::vector<int>& target_tokens,
         }
         cands.push_back(i);
     }
-    if (cands.empty()) return 0;
+    I.prune_edit_snapshot();
+    auto& edit = I.edit_snapshot;
+    if (edit.valid && !I.kv.empty() && edit.page_slots.size() <
+            ((edit.tokens.size() + RadixKvPool::PAGE_TOK - 1u) >> RadixKvPool::PAGE_SHIFT))
+        I.discard_edit_snapshot();
     mi::state_bank::sort_restore_candidates(I.ram_snapshots, cands);
+    if (mi::edit_matches(edit, target_tokens, !target_image_hashes.empty()))
+        mi::insert_edit_candidate(I.ram_snapshots, cands, edit.position);
+    if (cands.empty()) return 0;
 
     int best_idx = -1;
     for (size_t idx : cands) {
-        auto& cand = I.ram_snapshots[idx];
-        if (!mi::state_bank::wait_and_pin_candidate(cand.save_cb, cand.state_buf, [&]() { invalidate_slot(cand); })) {
+        // A longer candidate might just have lost its only backing
+        // state. Never promote the cleared side slot to an empty hit.
+        if (idx == edit_idx && !edit.valid) continue;
+        auto& cand = lookup(idx);
+        if (!mi::state_bank::wait_and_pin_candidate(cand.save_cb, cand.state_buf, [&]() {
+                if (idx == edit_idx) I.discard_edit_snapshot();
+                else {
+                    invalidate_slot(cand);
+                    I.prune_edit_snapshot();
+                }
+            })) {
             continue;
         }
         best_idx = static_cast<int>(idx);
@@ -669,7 +809,7 @@ int Qwen4Model::restore_best_ram_snapshot(const std::vector<int>& target_tokens,
     }
     if (best_idx < 0) return 0;
 
-    Impl::RamSnapshot& best = I.ram_snapshots[static_cast<size_t>(best_idx)];
+    Impl::RamSnapshot& best = lookup(static_cast<size_t>(best_idx));
     I.wait_mtp_step();
     I.mtp.commit = false;
 
@@ -681,6 +821,11 @@ int Qwen4Model::restore_best_ram_snapshot(const std::vector<int>& target_tokens,
         @autoreleasepool {
             id<MTLCommandBuffer> cb = (id<MTLCommandBuffer>)I.ctx.new_command_buffer();
             id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+            if (!blit) {
+                mi::state_bank::mark_buffer_volatile(best.state_buf);
+                reset();
+                return 0;
+            }
             size_t off = 0;
             for (const q4m::GdnState& g : I.gdn) {
                 [blit copyFromBuffer:(id<MTLBuffer>)best.state_buf sourceOffset:off toBuffer:(id<MTLBuffer>)g.conv destinationOffset:0 size:cs_bytes];
@@ -764,13 +909,26 @@ int Qwen4Model::restore_best_ram_snapshot(const std::vector<int>& target_tokens,
     }
     I.token_history = best.tokens;
     I.rebuild_suffix_from_history();
-    best.last_used_seq = ++I.ram_snap_seq;
+    if (static_cast<size_t>(best_idx) != edit_idx) best.last_used_seq = ++I.ram_snap_seq;
+    // A deeper chat hit also used the matching root (typically the system prompt).
+    // Touch it last so the previous turn can age out before its shared root.
+    if (const char* opt = std::getenv("LUNAMICA_CHAT_PREFIX");
+        opt && std::strcmp(opt, "1") == 0 && best.pin_priority >= 2 && best.image_hashes.empty()) {
+        for (auto it = cands.rbegin(); it != cands.rend(); ++it) {
+            auto& root = lookup(*it);
+            if (root.valid && root.pin_priority >= 2 && root.position < best.position) {
+                root.last_used_seq = ++I.ram_snap_seq;
+                break;
+            }
+        }
+    }
     out_tokens = best.tokens;
     return best.position;
 }
 
 void Qwen4Model::clear_ram_snapshots() {
     Impl& I = *impl_;
+    I.discard_edit_snapshot();
     for (auto& s : I.ram_snapshots) {
         if (s.save_cb != nil) {
             [(id<MTLCommandBuffer>)s.save_cb waitUntilCompleted];

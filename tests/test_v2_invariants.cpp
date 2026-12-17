@@ -6,6 +6,9 @@
 //  3. Mach VM telemetry sanity check (phys_footprint, available_ram, total_ram)
 
 #include "ane_policy.hpp"
+#include "api_schemas.hpp"
+#include "chat_budget.hpp"
+#include "http_codec.hpp"
 #include "attn_params.hpp"
 #include "memory_governor.hpp"
 #include "mometal_abi.h"
@@ -21,11 +24,13 @@
 #include <fstream>
 #include <sstream>
 #include "state_bank.hpp"
+#include "snapshot_hold.hpp"
 #include "state_io.hpp"
 #include "tokenizer.hpp"
 #include "vm_stats.hpp"
 
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -459,6 +464,97 @@ void test_streaming_micache_hasher_and_governor() {
 }
 
 void test_state_bank_and_ane_policy() {
+    {
+        struct Entry {
+            bool valid = true;
+            int pin_priority = 2;
+            uint64_t last_used_seq = 0;
+            mi::SnapshotHold hold{};
+            uint64_t transient = 0;
+        };
+        std::vector<Entry> ring(6);
+        uint64_t serial = 0;
+        for (size_t i = 0; i < ring.size(); ++i) ring[i].last_used_seq = i + 1;
+        const auto victim = [&] {
+            return mi::state_bank::select_capture_slot(ring, 6, [](const auto& s) { return s.valid; });
+        };
+        check(mi::edit_checkpoint(0, 8192, 14336, 14336, 14338, false), "edit_minimum_work_max_gap");
+        check(!mi::edit_checkpoint(1, 8192, 14336, 14336, 14338, false), "edit_no_replay_credit");
+        check(!mi::edit_checkpoint(0, 8192, 14337, 14337, 14339, false), "edit_only_natural_tail");
+        check(!mi::edit_checkpoint(0, 8192, 8192, 8192, 9000, false), "edit_not_same_checkpoint");
+        check(!mi::edit_checkpoint(0, 8192, 9000, 9000, 9002, true), "edit_skips_waiter");
+        check(!mi::edit_checkpoint(0, 8192, 9000, 8999, 9002, false), "edit_skip_peer_branch");
+        check(!mi::edit_checkpoint(0, 8192, 9000, 9000, 9001, false), "edit_keep_exact_repeat");
+        check(!mi::edit_checkpoint(-1, INT_MAX, 10000, 10000, 12000, false), "edit_invalid_position");
+        {
+            std::vector<Entry> bank(6);
+            check(!mi::edit_snapshot_room(bank, 6, 6, false), "edit_respects_six_slot_budget");
+            check(mi::edit_snapshot_room(bank, 6, 7, false), "edit_separate_from_full_bank");
+            check(!mi::edit_snapshot_room(bank, 6, 7, true), "edit_yields_to_pressure");
+            bank[0].hold.readers = 1;
+            check(!mi::edit_snapshot_room(bank, 6, 7, false), "edit_skips_held");
+            bank[0].hold.readers = 0;
+            bank[1].transient = 17;
+            check(!mi::edit_snapshot_room(bank, 6, 7, false), "edit_skips_yield");
+
+            struct Text {
+                int position;
+                std::vector<int> tokens;
+                int rope_delta = 0;
+                bool valid = true;
+                uint64_t transient = 0;
+                std::vector<uint64_t> image_hashes{};
+            };
+            const Text edit{3, {3, 7, 9}};
+            check(!mi::edit_matches(edit, std::vector<int>{3, 7}, false), "edit_reject_short_guest");
+            check(!mi::edit_matches(edit, edit.tokens, false), "edit_needs_suffix");
+            check(!mi::edit_matches(edit, std::vector<int>{3, 7, 8, 1}, false), "edit_before_boundary");
+            check(!mi::edit_matches(edit, std::vector<int>{3, 7, 9, 1}, true), "edit_not_with_images");
+            check(mi::edit_matches(edit, std::vector<int>{3, 7, 9, 2}, false), "edit_at_boundary");
+            std::vector<Text> items{{1, {3}}, {4, {3, 7, 9, 1}}, {3, {3, 7, 0}}};
+            check(mi::edit_has_parent(items, edit), "edit_identical_prefix");
+            items[1].tokens[2] = 2;
+            check(!mi::edit_has_parent(items, edit), "edit_last_token_differs");
+            items[1].tokens[2] = 9;
+            items[1].rope_delta = 2;
+            check(!mi::edit_has_parent(items, edit), "edit_rope_differs");
+            items[1].rope_delta = 0;
+            items[1].transient = 33;
+            check(!mi::edit_has_parent(items, edit), "edit_no_transient_parent");
+            items[1].transient = 0;
+            items[1].image_hashes = {22};
+            check(!mi::edit_has_parent(items, edit), "edit_no_image_parent");
+            items[1].image_hashes.clear();
+            items[1].valid = false;
+            check(!mi::edit_has_parent(items, edit), "edit_no_stale_parent");
+            items[1].valid = true;
+            items[2] = edit;
+            check(!mi::edit_has_parent(items, edit), "edit_replaced_by_normal_copy");
+            std::vector<size_t> ids{1, 2, 0};
+            mi::insert_edit_candidate(items, ids, 3);
+            check(ids == std::vector<size_t>{1, 2, 3, 0}, "edit_longest_prefers_ordinary_tie");
+            ids = {0};
+            mi::insert_edit_candidate(items, ids, 3);
+            check(ids == std::vector<size_t>{3, 0}, "edit_precedes_short_root");
+            ids.clear();
+            mi::insert_edit_candidate(items, ids, 3);
+            check(ids == std::vector<size_t>{3}, "edit_can_be_only_match");
+        }
+        const auto tag = mi::tag_checkpoint(ring[5], serial);
+        check(victim() == 0, "yield_live_keeps_priority");
+        ring[5].last_used_seq = 8; // restore is an LRU touch
+        check(mi::retire_checkpoint(ring, tag) && victim() == 5, "yield_retired_before_old_tool_root");
+        mi::retain_snapshot(ring[5], 1);
+        check(ring[5].pin_priority == 1 && victim() == 5, "yield_promote_ordinary");
+        mi::retain_snapshot(ring[5], 2);
+        check(ring[5].pin_priority == 2 && victim() == 0, "yield_promote_explicit");
+        const auto renewed = mi::tag_checkpoint(ring[5], serial);
+        mi::retain_snapshot(ring[5], 1);
+        check(!mi::retire_checkpoint(ring, renewed) && victim() == 0, "yield_other_save_revokes_tag");
+        const auto lost = mi::tag_checkpoint(ring[5], serial);
+        ring[5].valid = false;
+        check(!mi::retire_checkpoint(ring, lost) && victim() == 5, "yield_pressure_invalid_first");
+    }
     // 1. 32-slab 1M-token RadixKvPool schedule invariants
     mi::RadixKvPool pool;
     for (uint32_t s = 0; s < mi::RadixKvPool::MAX_SLABS; ++s) {
@@ -648,6 +744,100 @@ void test_wave5a_state_radix_and_io() {
               "radix_index_unindex_on_release");
     }
 
+    // HT33: reproduce a 192K document, a short interruption, and a tail replay
+    // with real 32-token COW and a hard cap. No new slab or larger context.
+    {
+        mi::RadixKvPool pool;
+        using Slots = std::vector<uint32_t>;
+        constexpr uint32_t cap = 196608 / mi::RadixKvPool::PAGE_TOK;
+        constexpr int edit_at = 190464, history_at = 196510;
+        auto allow = [&](uint32_t, uint32_t count) { return pool.total_pages() + count <= cap; };
+        Slots active, edit, history, repeat, guest;
+        std::vector<mi::RadixKvPool::CowCopyOp> cows;
+        std::vector<int> ids(196608);
+        for (size_t i = 0; i < ids.size(); ++i) ids[i] = int((i * 79) % 7919);
+        auto advance = [&](int start, int end, size_t expected) {
+            const size_t demand = mi::state_bank::writable_page_demand(
+                pool, active, size_t(start) / 32, (size_t(end) + 31) / 32);
+            if (demand != expected || !pool.ensure_writable_range(active, start, end-start, cows, allow))
+                return false;
+            pool.finish_cow_ops(cows);
+            pool.commit_tokens(active, start, ids.data()+start, end-start);
+            return true;
+        };
+        auto keep = [&](Slots& copy) { copy = active; pool.retain_pages(copy); };
+        check(advance(0, edit_at, 5952), "kv_edit_sealed");
+        keep(edit);
+        check(advance(edit_at, history_at, 189), "kv_history_after_edit");
+        keep(history);
+        check(advance(history_at, 196543, 2), "kv_one_cow_one_append");
+        keep(repeat);
+        check(!mi::state_bank::reclaimable_pages(pool, edit), "kv_side_has_no_exclusive_pages");
+        check(mi::state_bank::reclaimable_pages(pool, history, &edit), "kv_history_partial_cow");
+        check(advance(196543, 196544, 1) && pool.free_pages() == 0, "kv_final_cow_at_limit");
+        check(mi::state_bank::reclaimable_pages(pool, repeat, &edit), "kv_repeat_frees_one_page");
+        pool.release_pages(repeat);
+        check(advance(196544, 196545, 1) && pool.free_pages() == 0, "kv_append_final_page");
+        check(advance(196545, 196564, 0) && pool.free_pages() == 0, "kv_exclusive_tail_no_eviction");
+        pool.release_pages(active);
+        check(pool.free_pages() == 3 && advance(0, 40, 2), "kv_guest_fits_with_history");
+        keep(guest);
+        check(advance(40, 41, 1) && advance(41, 46, 0), "kv_guest_no_extra_page");
+        pool.release_pages(guest);
+        pool.release_pages(active);
+        pool.release_pages(history);
+        check(mi::state_bank::reclaimable_pages(pool, edit), "kv_last_owner_is_reclaimable");
+        active = edit;
+        pool.retain_pages(active);
+        check(!mi::state_bank::reclaimable_pages(pool, active) &&
+              mi::state_bank::reclaimable_pages(pool, active, &edit), "kv_discount_exact_borrowed_refs");
+        check(advance(edit_at, 196544, 190), "kv_reuse_sealed_edit_path");
+        check(mi::state_bank::writable_page_demand(pool, active, 0, 2) == 2, "kv_sealed_overlap_copies");
+        pool.release_pages(active);
+        pool.release_pages(edit);
+        check(pool.total_pages() == cap && pool.live_pages() == 0 && pool.radix_indexed_pages() == 0,
+              "kv_192k_reference_balance");
+    }
+
+    // HT21: real unaligned system split and resume, with a retained tail.
+    // The second allocation runs without publishing an intermediate prefix.
+    for (int start : {16384, 16637, 20733}) for (bool cancel : {false, true}) {
+        mi::RadixKvPool pool;
+        auto allow = [](uint32_t, uint32_t) { return true; };
+        std::vector<uint32_t> seq;
+        std::vector<mi::RadixKvPool::CowCopyOp> cows;
+        constexpr int end = 196287, window = 16384;
+        std::vector<int> ids(end);
+        for (int i = 0; i < end; ++i) ids[i] = i % 27001;
+        check(pool.ensure_writable_range(seq, 0, start, cows, allow), "window_seed");
+        pool.commit_tokens(seq, 0, ids.data(), start);
+        auto kept = seq;
+        pool.retain_pages(kept);
+        check(pool.ensure_writable_range(seq, start, window, cows, allow), "window_initial");
+        check(cows.size() == (start % 32 ? 1u : 0u), "window_shared_tail");
+        pool.finish_cow_ops(cows);
+        const auto initial = seq;
+        if (!cancel) {
+            auto deny = [](uint32_t, uint32_t) { return false; };
+            check(!pool.ensure_writable_range(seq, start + window, end - start - window, cows, deny),
+                  "window_failed_extension");
+            check(seq == initial && cows.empty(), "window_rollback_initial");
+            check(pool.ensure_writable_range(seq, start + window, end - start - window, cows, allow),
+                  "window_continue");
+            check(cows.empty() && std::equal(initial.begin(), initial.end(), seq.begin()),
+                  "window_same_tail");
+        }
+        const int stop = cancel ? start + 4096 : end;
+        pool.commit_tokens(seq, start, ids.data() + start, stop - start);
+        std::vector<uint32_t> hit;
+        check(pool.match_radix_prefix(ids.data(), ids.size(), hit) == size_t(stop / 32) &&
+              std::equal(hit.begin(), hit.end(), seq.begin()), "window_radix_after_commit");
+        check(pool.page(kept.back()).filled == (start % 32 ? start % 32 : 32), "window_kept_tail");
+        pool.release_pages(seq);
+        pool.release_pages(kept);
+        check(pool.free_pages() == pool.total_pages(), "window_release_all");
+    }
+
     // 2. RadixKvPool partial OOM rollback trims newly registered trailing empty slabs and calls trim_cb.
     {
         mi::RadixKvPool pool;
@@ -805,6 +995,184 @@ void test_wave5a_state_radix_and_io() {
     }
 }
 
+// Exercise the real stream writer/decoder without an inference backend. A forced
+// call with plain text must stay private while the client can still detect progress.
+void test_held_tool_stream(const mi::Tokenizer& tok) {
+    class PlainText final : public mi::Model {
+        mi::ModelInfo meta;
+        std::array<float, 272> scores{};
+        int pos = 0;
+    public:
+        int decoded = 0;
+        bool slow = true;
+        int open = -1, close_think = -1, starts = 0;
+        int greedy_steps = 0;
+        int draft_before = 0, draft_after = 0;
+        bool draft = false, loop = false;
+        bool reasoning = false;
+        std::vector<int> script;
+        size_t step = 0;
+        PlainText() {
+            meta.arch = "qwen4";
+            meta.vocab_size = static_cast<int>(scores.size());
+            meta.max_seq_len = 4096;
+            meta.eos_token_ids = {257};
+            scores['A'] = 50;
+        }
+        const mi::ModelInfo& info() const override { return meta; }
+        void reset() override {
+            pos = decoded = starts = greedy_steps = draft_before = draft_after = 0;
+            step = 0;
+        }
+        bool has_mtp() const override { return draft; }
+        void forward_mtp_greedy(int id, std::vector<int>& out, mi::StepStats* stats) override {
+            if (starts || id == open) ++draft_after;
+            else ++draft_before;
+            out.push_back(forward_greedy(id, stats));
+        }
+        int position() const override { return pos; }
+        const float* forward(const int* ids, int n, int* best, mi::StepStats*) override {
+            if (n == 1 && ids[0] == 'A') {
+                ++decoded;
+                if (slow) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            pos += n;
+            // Model chooses prose unless the decoder actually fed the opening token.
+            if (n == 1 && ids[0] == open) ++starts;
+            int next = 'A';
+            if (starts) next = step < script.size() ? script[step++] : 257;
+            else if (reasoning && !loop && decoded == 1) next = close_think;
+            scores.fill(0);
+            scores[next] = 50;
+            if (best) *best = next;
+            return scores.data();
+        }
+        int forward_greedy(int id, mi::StepStats* stats) override {
+            ++greedy_steps;
+            int best = 0;
+            forward(&id, 1, &best, stats);
+            return best;
+        }
+    } stub;
+
+    constexpr auto key = "LUNAMICA_QWEN4_TOOLS";
+    const auto* flag = std::getenv(key);
+    const std::string previous = flag ? flag : "";
+    const bool had_flag = flag != nullptr;
+    ::setenv(key, "1", 1);
+    mi::ServerConfig cfg{};
+    cfg.model_id = "stub-q4";
+    cfg.enable_keep_warm = false;
+    const std::string beat = ": keep-alive\n\n";
+    const std::string done = "data: [DONE]\n\n";
+    constexpr auto open_key = "LUNAMICA_TOOL_OPEN";
+    const auto* saved = std::getenv(open_key);
+    const std::string old_open = saved ? saved : "";
+    const bool had_open = saved != nullptr;
+    ::unsetenv(open_key);
+    auto run = [&](bool forced, bool cancel, const std::string& custom = "") {
+        stub.reset();
+        stub.slow = forced && custom.empty();
+        int fd[2];
+        if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fd) != 0) {
+            check(false, "tool_stream_socketpair");
+            return std::string{};
+        }
+        const std::string body = !custom.empty() ? custom : std::string(R"({"model":"stub-q4","messages":[{"role":"user","content":"Hello"}],)")
+            + R"("stream":true,"temperature":0,"reasoning_effort":"none","stream_options":{"include_usage":true},)"
+            + R"("tools":[{"type":"function","function":{"name":"read"}}],)"
+            + (forced ? R"("tool_choice":"required","max_tokens":17})" : R"("tool_choice":"none","max_tokens":3})");
+        const auto request = "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+            "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+        std::thread server([&] { mi::serve_single_http_connection(stub, tok, cfg, fd[0], false); });
+        check(mi::server_detail::send_str(fd[1], request), "tool_stream_request_sent");
+        if (!cancel) ::shutdown(fd[1], SHUT_WR);  // still entitled to the full reply
+        std::string wire;
+        char buf[2048];
+        bool timed_out = false;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+        for (;;) {
+            const auto n = mi::server_detail::recv_some_interruptible(fd[1], buf, sizeof(buf), deadline, timed_out);
+            if (n <= 0) break;
+            wire.append(buf, static_cast<size_t>(n));
+            if (cancel && wire.find(beat) != std::string::npos) break;
+        }
+        ::close(fd[1]);
+        server.join();
+        check(!timed_out, "tool_stream_reply_within_deadline");
+        return wire;
+    };
+    const auto held = run(true, false);
+    const auto first = held.find("data: ");
+    check(held.starts_with("HTTP/1.1 200") && held.find(beat) < first, "forced_stream_heartbeat_before_error_on_half_close");
+    check(first != std::string::npos && held.find("data: {\"error\":") == first &&
+          held.find("data: ", first + 1) == held.find(done) && held.ends_with(done) &&
+          held.find("\"choices\"") == std::string::npos, "forced_stream_error_only_no_provisional_output");
+    const auto cancelled = run(true, true);
+    check(cancelled.find(beat) != std::string::npos && cancelled.find("data: ") == std::string::npos &&
+          stub.decoded < 16, "forced_stream_close_aborts_early", stub.decoded);
+    const auto retry = run(false, false);
+    check(retry.find("\"content\":\"A\"") != std::string::npos && retry.ends_with(done) &&
+          retry.find("\"error\"") == std::string::npos && retry.find("\"tool_calls\"") == std::string::npos &&
+          retry.find("\"completion_tokens\":3") != std::string::npos,
+          "stream_retry_after_cancel_has_only_own_content_and_usage");
+    stub.open = tok.encode("<tool_call>", true).at(0);
+    stub.close_think = tok.encode("</think>", true).at(0);
+    stub.script = tok.encode("\n<function=read>\n</function>\n</tool_call>", true);
+    auto request = [&](int limit, const std::string& choice, bool stream, bool reasoning, double temp) {
+        stub.reasoning = reasoning;
+        return run(true, false, std::string(R"({"messages":[{"role":"user","content":"Just say A."}],)")
+            + R"("tools":[{"type":"function","function":{"name":"read"}}],"tool_choice":)" + choice
+            + ",\"presence_penalty\":0,\"max_tokens\":" + std::to_string(limit) + ",\"temperature\":" + std::to_string(temp)
+            + ",\"stream\":" + (stream ? "true" : "false")
+            + ",\"reasoning_effort\":\"" + (reasoning ? "medium" : "none") + "\"}");
+    };
+    const std::string required = R"("required")";
+    const std::string named = R"({"type":"function","function":{"name":"read"}})";
+    check(request(3, required, false, false, 0).starts_with("HTTP/1.1 502") && !stub.starts, "opener_disabled");
+    ::setenv(open_key, "1", 1);
+    for (bool reasoning : {false, true}) {
+        for (double temp : {0., .3}) {
+            const auto wire = request(100, required, false, reasoning, temp);
+            const auto count = stub.script.size() + (reasoning ? 3 : 1);
+            check(wire.starts_with("HTTP/1.1 200") && stub.starts == 1 &&
+                  wire.find("\"name\":\"read\"") != std::string::npos &&
+                  wire.find("\"completion_tokens\":" + std::to_string(count)) != std::string::npos,
+                  "forced_open_once_with_correct_usage");
+            check((stub.greedy_steps > 0) == (temp == 0.), "forced_open_decode_path");
+        }
+    }
+    stub.draft = true;
+    const auto spec = request(100, required, false, true, 0);
+    check(spec.starts_with("HTTP/1.1 200") && stub.starts == 1 && stub.draft_before == 0 && stub.draft_after > 0,
+          "forced_open_no_speculation_across_reasoning_boundary");
+    stub.draft = false;
+    stub.loop = true;
+    const auto loop = request(340, required, false, true, 0);
+    check(loop.starts_with("HTTP/1.1 200") && stub.starts == 1 && stub.decoded >= 250,
+          "forced_open_after_repetition_guard");
+    stub.loop = false;
+    for (int limit : {0, 1, 2, static_cast<int>(stub.script.size()) + 1}) {
+        const auto wire = request(limit, named, true, false, 0);
+        check(wire.ends_with(done) && wire.find("\"error\"") != std::string::npos &&
+              wire.find("\"choices\"") == std::string::npos, "forced_open_short_no_tool_leak");
+    }
+    const auto named_ok = request(100, named, true, false, 0);
+    check(named_ok.ends_with(done) && named_ok.find("\"name\":\"read\"") != std::string::npos &&
+          stub.starts == 1, "named_open_retry");
+    for (auto choice : {R"("none")", R"("auto")"}) {
+        const auto wire = request(3, choice, false, false, 0);
+        check(!stub.starts && wire.find("\"content\":\"AAA\"") != std::string::npos, "opener_preserves_nonforced");
+    }
+    stub.script = tok.encode("\n<function=other>\n</function>\n</tool_call>", true);
+    check(request(100, named, false, false, 0).starts_with("HTTP/1.1 502") && stub.starts == 1,
+          "opener_does_not_supply_or_rewrite_function_name");
+    if (had_open) ::setenv(open_key, old_open.c_str(), 1);
+    else ::unsetenv(open_key);
+    if (had_flag) ::setenv(key, previous.c_str(), 1);
+    else ::unsetenv(key);
+}
+
 void test_wave8a_pure_cpp_text_and_fsm() {
     // 1. OutputFsm: 1-byte UTF-8 holdback, stop sequences (ignored in reasoning), post-think \n strip, Inkling2 modes.
     {
@@ -957,6 +1325,39 @@ void test_wave8a_pure_cpp_text_and_fsm() {
         write_tok(R"raw((?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+)raw");
         mi::Tokenizer tok_q4;
         tok_q4.load(tmp_dir, "qwen4");
+        {
+            using namespace mi::server_detail;
+            auto body = mi::parse_json(R"({"messages":[{"role":"user","content":"甲乙，測試"}],"max_tokens":17})");
+            mi::ChatMessage m;
+            m.role = "user";
+            m.content = "甲乙，測試";
+            const size_t n = tok_q4.encode_chat_template({m}, true, "none").size();
+            auto count = qwen4_chat_budget(tok_q4, body, n + 17, "none");
+            check(count.prompt == n && count.reserve == 17 && count.fits(), "budget_exact_boundary");
+            check(!qwen4_chat_budget(tok_q4, body, n + 16, "none").fits(), "budget_preserves_output");
+            check(!qwen4_chat_budget(tok_q4, body, n - 1, "none").fits(), "budget_no_wrap");
+            auto req = mi::parse_json(R"({"messages":[{"role":"user","content":"甲乙，測試"}],"max_completion_tokens":13,"reasoning_effort":"high"})");
+            count = qwen4_chat_budget(tok_q4, req, n + 100, "none");
+            check(count.prompt == tok_q4.encode_chat_template({m}, true, "high").size() && count.reserve == 13, "budget_effort_and_alias");
+            auto tools = mi::parse_json(R"({"messages":[{"role":"user","content":"甲"}],"max_tokens":16,"tools":[{"type":"function","function":{"name":"f"}}],"tool_choice":"required"})");
+            check(qwen4_chat_budget(tok_q4, tools, 196608, "none", true).fits(), "budget_explicit_tools");
+            bool unsupported = false;
+            try { (void)qwen4_chat_budget(tok_q4, tools, 196608, "none", false); }
+            catch (const std::invalid_argument&) { unsupported = true; }
+            check(unsupported, "budget_required_tool_without_support");
+            for (const char* field : {R"("max_tokens":0)", R"("max_tokens":true)", R"("max_tokens":-3)",
+                                      R"("max_tokens":1.5)", R"("max_tokens":9,"max_completion_tokens":10)",
+                                      R"("max_tokens":1,"lunamica_digits":2)", R"("max_tokens":1,"stop":false)",
+                                      R"("stream":true)"}) {
+                bool rejected = false;
+                try {
+                    auto bad = mi::parse_json(std::string(R"({"messages":[{"role":"user","content":"A"}],)") + field + "}");
+                    (void)qwen4_chat_budget(tok_q4, bad, 196608, "none");
+                } catch (const std::invalid_argument&) { rejected = true; }
+                check(rejected, "budget_requires_one_explicit_positive_reserve");
+            }
+        }
+        test_held_tool_stream(tok_q4);
 
         const std::string bom_and_utf8 = "\xEF\xBB\xBFHello's 123 \xE4\xB8\xAD\xE6\x96\x87 \xF0\x9F\x8E\x89";
         check(tok_q4.decode(tok_q4.encode(bom_and_utf8, false), false) == bom_and_utf8,
@@ -1014,6 +1415,221 @@ void test_wave8a_pure_cpp_text_and_fsm() {
         check(tok_ecma.decode(tok_ecma.encode("abc123! \xEF\xBB\xBFok", false), false) == "abc123! \xEF\xBB\xBFok",
               "pure_cpp_tokenizer_custom_ecma_regex_fallback");
     }
+}
+
+void test_qwen4_chat_prefix() {
+    using namespace mi::server_detail;
+    std::vector<mi::ChatMessage> turns(6);
+    turns[0].role = "system";
+    turns[1].role = "assistant";
+    turns[2].role = "user";
+    turns[3].role = "assistant";
+    turns[4].role = turns[5].role = "user";
+    check(chat_history_boundary(turns) == 3, "chat_prefix_before_multiple_user_inputs");
+    turns[0].cache_breakpoint = true;
+    check(chat_history_boundary(turns) == turns.size(), "chat_prefix_preserves_explicit_cache_control");
+    turns[0].cache_breakpoint = false;
+    turns[2].parts.emplace_back();
+    check(chat_history_boundary(turns) == turns.size(), "chat_prefix_skips_structured_content");
+    turns[2].parts.clear();
+    turns[1].tool_calls.emplace_back();
+    check(chat_history_boundary(turns) == turns.size(), "chat_prefix_skips_past_tool_calls");
+    turns[1].tool_calls.clear();
+    turns.resize(4);
+    check(chat_history_boundary(turns) == turns.size(), "chat_prefix_skips_assistant_continuations");
+    turns.erase(turns.begin()+1, turns.end());
+    turns.emplace_back().role = "user";
+    check(chat_history_boundary(turns) == turns.size(), "chat_prefix_requires_completed_history");
+}
+
+void test_qwen4_chat_tools() {
+    using namespace mi::server_detail;
+    std::vector<mi::ChatMessage> msgs;
+    std::vector<PendingImageRef> images;
+    std::vector<std::string> tools;
+    std::vector<size_t> bp;
+    std::string effort, error;
+    bool system_first = false, suppress = false;
+    const auto request = mi::parse_json(R"({"messages":[{"role":"user","content":"read A"}],
+        "tool_choice":"auto","tools":[{"type":"function","function":{"name":"read"}}]})");
+    Qwen4ToolPolicy policy;
+    check(parse_openai_chat_payload(request, msgs, images, tools, bp, effort, system_first, suppress, error,
+                                    false, "none", &policy)
+          && msgs.size() == 2 && msgs.front().role == "system" &&
+          msgs.front().content.find("XML") != std::string::npos &&
+          msgs.front().content.find("<tool_call>") == std::string::npos && msgs.back().content == "read A",
+          "qwen4_auto_instructs_tool_call_preserving_user_input");
+    const auto specific = mi::parse_json(R"({"messages":[{"role":"user","content":"read A"}],
+        "tool_choice":{"type":"function","function":{"name":"read"}},
+        "tools":[{"type":"function","function":{"name":"other"}},
+                 {"type":"function","function":{"name":"read","parameters":{
+                    "type":"object","required":["id"],"properties":{"id":{"type":"string"}},
+                    "additionalProperties":false}}}]})");
+    check(parse_openai_chat_payload(specific, msgs, images, tools, bp, effort, system_first, suppress, error,
+                                    false, "none", &policy) && tools.size() == 1 && policy.required &&
+          policy.accepts("read", R"({"id":"A"})") && !policy.accepts("other", "{}") &&
+          !policy.accepts("read", "{}") && !policy.accepts("read", R"({"id":1})") &&
+          !policy.accepts("read", R"({"id":"A","other":2})"),
+          "named_tool_matches_selected_schema_only");
+    const auto types = extract_tool_schemas(specific);
+    auto allowed = [&](const std::string& block) {
+        std::string name, args;
+        return parse_qwen_tool_call(block, types, name, args, true) && policy.accepts(name, args);
+    };
+    check(allowed(" \n<function=read><parameter=id>A</parameter></function>\n") &&
+          allowed(R"({"name":"read","arguments":{"id":"A"}})"), "complete_selected_call_xml_and_json");
+    check(!allowed("<function=read><parameter=id>A</parameter></function>"
+                   "<function=other><parameter=id>B</parameter></function>") &&
+          !allowed("<function=read><parameter=id>A</parameter><parameter=id>B</parameter></function>") &&
+          !allowed("<function=read><parameter=id>A</parameter>oops</function>") &&
+          !allowed("example <function=read><parameter=id>A</parameter></function>"),
+          "a_single_call_block_cannot_merge_multiple_xml_functions_or_parameters");
+    check(!allowed(R"({"name":"other","arguments":{"note":"<function=read><parameter=id>B</parameter></function>"}})") &&
+          !allowed(R"({"name":"other","name":"read","arguments":{"id":"A"}})") &&
+          !allowed(R"({"name":"read","arguments":{"id":"B","id":"A"}})"),
+          "json_content_must_not_become_an_unrelated_call");
+    const ToolSchemaMap flags{{"query", {{"enabled", "boolean"}, {"label", "string"}}}};
+    auto flags_match = [&](std::string_view input, const std::string& expected) {
+        std::string name, args;
+        std::string xml = "<function=query><parameter=enabled>" + std::string(input) +
+                          "</parameter><parameter=label>False</parameter></function>";
+        return parse_qwen_tool_call(xml, flags, name, args, true) && name == "query" && args == expected;
+    };
+    check(flags_match("True", R"({"enabled":true,"label":"False"})") &&
+          flags_match("False", R"({"enabled":false,"label":"False"})") &&
+          flags_match("true", R"({"enabled":true,"label":"False"})") &&
+          flags_match("yes", R"({"enabled":"yes","label":"False"})"),
+          "only_an_explicit_boolean_xml_parameter_normalizes_True_and_False");
+    const auto booleans = mi::parse_json(R"({"messages":[{"role":"user","content":"list"}],
+        "tools":[{"type":"function","function":{"name":"query","parameters":{
+        "type":"object","properties":{"enabled":{"type":"boolean"}}}}}]})");
+    check(parse_openai_chat_payload(booleans, msgs, images, tools, bp, effort, system_first, suppress, error,
+                                    false, "none", &policy) && msgs.front().content.find("true or false") != std::string::npos,
+          "boolean_schema_provides_xml_value_guidance");
+    const auto forced = mi::parse_json(R"({"messages":[{"role":"user","content":"read A"}],
+        "tool_choice":"required","tools":[{"type":"function","function":{"name":"read"}},
+                                          {"type":"function","function":{"name":"list"}}]})");
+    check(parse_openai_chat_payload(forced, msgs, images, tools, bp, effort, system_first, suppress, error,
+                                    false, "none", &policy) && policy.required && tools.size() == 2 &&
+          policy.accepts("read","{}") && policy.accepts("list","{}") && !policy.accepts("third","{}"),
+          "required_keeps_all_declared_choices_including_no_arguments");
+    const auto single = mi::parse_json(R"({"messages":[{"role":"user","content":"read A"}],
+        "parallel_tool_calls":false,"tool_choice":"required",
+        "tools":[{"type":"function","function":{"name":"read"}}]})");
+    check(parse_openai_chat_payload(single, msgs, images, tools, bp, effort, system_first, suppress, error,
+                                    false, "none", &policy) &&
+          policy.valid_finish(1, "tool_calls", "", false) && !policy.valid_finish(2, "tool_calls", "", false) &&
+          !policy.valid_finish(1, "tool_calls", "", true) && !policy.valid_finish(1, "length", "", false) &&
+          !policy.valid_finish(0, "stop", "already executed", false),
+          "single_required_turn_rejects_empty_extra_or_truncated_blocks");
+    check(!parse_openai_chat_payload(forced, msgs, images, tools, bp, effort, system_first, suppress, error),
+          "legacy_required_remains_unsupported");
+    check(!parse_openai_chat_payload(mi::parse_json(R"({"tool_choice":"required","tools":[]})"),
+          msgs, images, tools, bp, effort, system_first, suppress, error, true, "none", &policy),
+          "required_refuses_empty_tool_list");
+    const auto disabled = mi::parse_json(R"({"messages":[{"role":"user","content":"hello"}],
+        "tool_choice":"none","tools":[{"type":"function","function":{"name":"read"}}]})");
+    check(parse_openai_chat_payload(disabled, msgs, images, tools, bp, effort, system_first, suppress, error,
+                                    false, "none", &policy) && !policy.required && tools.empty() &&
+          msgs.size() == 1 && suppress && !policy.accepts("read","{}"),
+          "none_does_not_inject_instructions_or_leave_previous_selection");
+}
+
+void test_yielded_prefill_stream() {
+    using namespace mi::server_detail;
+    int fd[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fd)) {
+        check(false, "yield_stream_socketpair");
+        return;
+    }
+    int cap = 4096;
+    check(::setsockopt(fd[0], SOL_SOCKET, SO_SNDBUF, &cap, sizeof(cap)) == 0, "yield_stream_buffer");
+    check(::shutdown(fd[1], SHUT_WR) == 0, "yield_stream_peer_still_reads");
+    AsyncSseWriter writer;
+    writer.start(fd[0]);
+    pollfd end{fd[1], POLLIN, 0};
+    {
+        ScopedPrefillHeartbeat inactive(writer, false);
+        check(::poll(&end, 1, 280) == 0, "yield_stream_off_quiet");
+    }
+    const std::string ping = ": keep-alive\n\n";
+    {
+        ScopedPrefillHeartbeat active(writer, true);
+        for (int i = 0; i < 2; ++i) {
+            char msg[32] = {};
+            const auto deadline = SteadyClock::now() + std::chrono::milliseconds(850);
+            size_t used = 0;
+            bool expired = false;
+            while (used < ping.size()) {
+                const auto n = recv_some_interruptible(fd[1], msg + used, ping.size() - used, deadline, expired);
+                if (n <= 0) break;
+                used += size_t(n);
+            }
+            check(!expired && std::string(msg, used) == ping, "yield_stream_owner_heartbeat");
+        }
+        check(writer.ok(), "yield_stream_fin_not_cancel");
+    }
+    {
+        std::lock_guard<std::mutex> lk(writer.mtx);
+        check(writer.idle_ping.count() == 0, "yield_stream_restore_off");
+    }
+    writer.set_parked(true);
+    {
+        ScopedPrefillHeartbeat active(writer, true);
+        std::lock_guard<std::mutex> lk(writer.mtx);
+        check(writer.idle_ping.count() == 200, "yield_stream_active_interval");
+    }
+    {
+        std::lock_guard<std::mutex> lk(writer.mtx);
+        check(writer.idle_ping.count() == 1000, "yield_stream_restore_parked_interval");
+    }
+    writer.set_parked(false);
+    const std::string payload = "data: " + std::string(256 * 1024, 's') + "\n\n";
+    check(writer.enqueue(payload), "yield_stream_payload_queued");
+    {
+        ScopedPrefillHeartbeat blocked(writer, true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(260));
+        check(writer.ok(), "yield_stream_backpressure_survives");
+    }
+    const std::string done = "data: [DONE]\n\n";
+    check(writer.enqueue(done), "yield_stream_completion_queued");
+    std::string wire;
+    std::thread reader([&] {
+        char chunk[8192];
+        for (ssize_t n; (n = ::read(fd[1], chunk, sizeof(chunk))) > 0;) wire.append(chunk, size_t(n));
+    });
+    writer.finish();
+    ::close(fd[0]);
+    reader.join();
+    ::close(fd[1]);
+    while (wire.starts_with(ping)) wire.erase(0, ping.size());
+    check(writer.ok() && wire == payload + done, "yield_stream_resume_exactly_once");
+}
+
+void test_paused_decode_stream() {
+    int fd[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fd)) {
+        check(false, "paused_stream_socketpair");
+        return;
+    }
+    mi::server_detail::AsyncSseWriter writer;
+    writer.start(fd[0]);
+    writer.set_parked(true);
+    pollfd read_end{fd[1], POLLIN, 0};
+    check(::poll(&read_end, 1, 3000) == 1, "paused_stream_heartbeat_arrives");
+    writer.set_parked(false);
+    check(writer.enqueue("data: [DONE]\n\n"), "paused_stream_resume");
+    writer.finish();
+    ::close(fd[0]);
+    std::string wire;
+    char chunk[128];
+    for (ssize_t count; (count = ::read(fd[1], chunk, sizeof(chunk))) > 0;)
+        wire.append(chunk, size_t(count));
+    ::close(fd[1]);
+    const std::string ping = ": keep-alive\n\n";
+    check(wire.starts_with(ping), "paused_stream_comment_only");
+    while (wire.starts_with(ping)) wire.erase(0, ping.size());
+    check(wire == "data: [DONE]\n\n", "paused_stream_single_done");
 }
 
 void test_wave8b_pure_cpp_http_keepalive_and_tool_choice() {
@@ -1106,6 +1722,11 @@ void test_wave8b_pure_cpp_http_keepalive_and_tool_choice() {
     const std::string r3 = read_resp();
     check(r2.find("HTTP/1.1 200 OK") == 0 && r2.find("stub-ci") != std::string::npos,
           "http_keepalive_req2_pipelined_models");
+    const auto model_list = mi::parse_json(r2.substr(r2.find("\r\n\r\n") + 4));
+    const auto& model = model_list["data"][0];
+    check(model["id"].as_string() == "stub-ci" && model["context_length"].as_int() == 128 &&
+          model["max_model_len"].as_int() == 128,
+          "models_reports_effective_runtime_limit_including_generation");
     check(r3.find("HTTP/1.1 400 Bad Request") == 0 && r3.find("Connection: keep-alive\r\n") != std::string::npos,
           "http_keepalive_req3_tool_choice_400_keeps_alive");
 
@@ -1297,6 +1918,8 @@ void test_lfm3_chat_template_and_fsm() {
 } // namespace
 
 int main() {
+    test_qwen4_chat_prefix();
+    test_qwen4_chat_tools();
     test_fc_registry_unique();
     test_philox53_bounds_and_determinism();
     test_canot2_analytical_exactness();
@@ -1309,6 +1932,8 @@ int main() {
     test_32slab_mask_invariant();
     test_wave5a_state_radix_and_io();
     test_wave8a_pure_cpp_text_and_fsm();
+    test_paused_decode_stream();
+    test_yielded_prefill_stream();
     test_wave8b_pure_cpp_http_keepalive_and_tool_choice();
     test_lfm3_chat_template_and_fsm();
     std::printf("test_v2_invariants: %d passed, %d failed\n", g_pass, g_fail);

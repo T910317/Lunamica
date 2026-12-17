@@ -1,0 +1,112 @@
+{
+  "library": {
+    "id": "tool02",
+    "kind": "tool",
+    "prompt": "請在「竹影分館」用完整書名「沿著溪流散步」查館藏，最多顯示 5 筆，不要列出已外借的書。請只呼叫一次提供的查詢工具，不要附加文字。",
+    "terms": [],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "lookup_library_titles",
+          "description": "按分館與完整書名查詢館藏。",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "branch": {
+                "type": "string",
+                "description": "分館全名。"
+              },
+              "title": {
+                "type": "string",
+                "description": "完整書名，不含引號。"
+              },
+              "limit": {
+                "type": "integer",
+                "description": "最多顯示的筆數。"
+              },
+              "include_loaned": {
+                "type": "boolean",
+                "description": "是否列出已外借的書。"
+              }
+            },
+            "required": [
+              "branch",
+              "title",
+              "limit",
+              "include_loaned"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "expected": {
+      "name": "lookup_library_titles",
+      "arguments": {
+        "branch": "竹影分館",
+        "title": "沿著溪流散步",
+        "limit": 5,
+        "include_loaned": false
+      }
+    }
+  },
+  "gallery": {
+    "id": "tool05",
+    "kind": "tool",
+    "prompt": "請查「青瓦藝廊」的公開展品目錄，媒材指定「陶土」，每頁 12 件，讀取第 3 頁，並附上縮圖。請只呼叫一次提供的查詢工具，不要附加文字。",
+    "terms": [],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "browse_gallery",
+          "description": "分頁讀取指定藝廊的公開展品目錄。",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "gallery": {
+                "type": "string",
+                "description": "藝廊全名。"
+              },
+              "medium": {
+                "type": "string",
+                "description": "指定的媒材。"
+              },
+              "page_size": {
+                "type": "integer",
+                "description": "每頁展品件數。"
+              },
+              "page": {
+                "type": "integer",
+                "description": "頁碼，從 1 開始計算。"
+              },
+              "include_thumbnails": {
+                "type": "boolean",
+                "description": "是否附上縮圖。"
+              }
+            },
+            "required": [
+              "gallery",
+              "medium",
+              "page_size",
+              "page",
+              "include_thumbnails"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "expected": {
+      "name": "browse_gallery",
+      "arguments": {
+        "gallery": "青瓦藝廊",
+        "medium": "陶土",
+        "page_size": 12,
+        "page": 3,
+        "include_thumbnails": true
+      }
+    }
+  }
+}

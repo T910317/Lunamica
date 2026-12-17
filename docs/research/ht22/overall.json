@@ -1,0 +1,1741 @@
+[
+ {
+  "id": 0,
+  "base": {
+   "issues": [],
+   "seconds": 1.765,
+   "count": 104,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 101
+  },
+  "one": {
+   "issues": [],
+   "seconds": 1.8186,
+   "count": 96,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 89
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 1.8186,
+   "count": 96,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 89
+  },
+  "retry": false,
+  "guide": {
+   "issues": [],
+   "seconds": 1.5367,
+   "count": 105,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 85
+  },
+  "review": {
+   "issues": [],
+   "seconds": 4.3636,
+   "count": 96,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 89,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 1.8186,
+   "count": 96,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 89
+  }
+ },
+ {
+  "id": 1,
+  "base": {
+   "issues": [],
+   "seconds": 1.4665,
+   "count": 116,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 81
+  },
+  "one": {
+   "issues": [],
+   "seconds": 1.7681,
+   "count": 142,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 100
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 1.7681,
+   "count": 142,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 100
+  },
+  "retry": false,
+  "guide": {
+   "issues": [
+    "script"
+   ],
+   "seconds": 1.1033,
+   "count": 84,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 57
+  },
+  "review": {
+   "issues": [],
+   "seconds": 4.0211,
+   "count": 141,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 100,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 1.7681,
+   "count": 142,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 100
+  }
+ },
+ {
+  "id": 2,
+  "base": {
+   "issues": [],
+   "seconds": 1.4603,
+   "count": 118,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 81
+  },
+  "one": {
+   "issues": [],
+   "seconds": 1.5314,
+   "count": 125,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 84
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 1.5314,
+   "count": 125,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 84
+  },
+  "retry": false,
+  "guide": {
+   "issues": [],
+   "seconds": 1.4982,
+   "count": 122,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 83
+  },
+  "review": {
+   "issues": [],
+   "seconds": 1.8338,
+   "count": 125,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 84,
+   "review_status": "clear",
+   "rewrite": false
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 1.5314,
+   "count": 125,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 84
+  }
+ },
+ {
+  "id": 3,
+  "base": {
+   "issues": [],
+   "seconds": 1.3727,
+   "count": 109,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 76
+  },
+  "one": {
+   "issues": [],
+   "seconds": 1.4085,
+   "count": 111,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 77
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 1.4085,
+   "count": 111,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 77
+  },
+  "retry": false,
+  "guide": {
+   "issues": [],
+   "seconds": 1.3648,
+   "count": 107,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 75
+  },
+  "review": {
+   "issues": [],
+   "seconds": 3.218,
+   "count": 101,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 68,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 1.4085,
+   "count": 111,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 77
+  }
+ },
+ {
+  "id": 4,
+  "base": {
+   "issues": [],
+   "seconds": 1.7949,
+   "count": 127,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 101
+  },
+  "one": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.3111,
+   "count": 74,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 67
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 3.0374,
+   "count": 117,
+   "finish": "stop",
+   "hit": 398,
+   "gen": 105
+  },
+  "retry": true,
+  "guide": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.3205,
+   "count": 77,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 69
+  },
+  "review": {
+   "issues": [],
+   "seconds": 3.3536,
+   "count": 106,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 91,
+   "review_status": "clear",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 3.1576,
+   "count": 100,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 86
+  }
+ },
+ {
+  "id": 5,
+  "base": {
+   "issues": [],
+   "seconds": 1.4913,
+   "count": 82,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 80
+  },
+  "one": {
+   "issues": [],
+   "seconds": 1.7535,
+   "count": 98,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 96
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 1.7535,
+   "count": 98,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 96
+  },
+  "retry": false,
+  "guide": {
+   "issues": [],
+   "seconds": 1.6811,
+   "count": 93,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 92
+  },
+  "review": {
+   "issues": [],
+   "seconds": 2.0835,
+   "count": 98,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 96,
+   "review_status": "clear",
+   "rewrite": false
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 1.7535,
+   "count": 98,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 96
+  }
+ },
+ {
+  "id": 6,
+  "base": {
+   "issues": [],
+   "seconds": 1.4735,
+   "count": 111,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 81
+  },
+  "one": {
+   "issues": [],
+   "seconds": 1.489,
+   "count": 102,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 81
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 1.489,
+   "count": 102,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 81
+  },
+  "retry": false,
+  "guide": {
+   "issues": [],
+   "seconds": 1.4195,
+   "count": 92,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 77
+  },
+  "review": {
+   "issues": [],
+   "seconds": 1.7932,
+   "count": 102,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 81,
+   "review_status": "clear",
+   "rewrite": false
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 1.489,
+   "count": 102,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 81
+  }
+ },
+ {
+  "id": 7,
+  "base": {
+   "issues": [],
+   "seconds": 1.9119,
+   "count": 126,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 109
+  },
+  "one": {
+   "issues": [],
+   "seconds": 1.6067,
+   "count": 105,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 87
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 1.6067,
+   "count": 105,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 87
+  },
+  "retry": false,
+  "guide": {
+   "issues": [],
+   "seconds": 1.437,
+   "count": 90,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 77
+  },
+  "review": {
+   "issues": [],
+   "seconds": 3.7146,
+   "count": 105,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 86,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 1.6067,
+   "count": 105,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 87
+  }
+ },
+ {
+  "id": 8,
+  "base": {
+   "issues": [
+    "length",
+    "required",
+    "script"
+   ],
+   "seconds": 2.1334,
+   "count": 135,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 129
+  },
+  "one": {
+   "issues": [
+    "script"
+   ],
+   "seconds": 1.7114,
+   "count": 86,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 83
+  },
+  "revised": {
+   "issues": [
+    "script"
+   ],
+   "seconds": 3.0629,
+   "count": 86,
+   "finish": "stop",
+   "hit": 386,
+   "gen": 83
+  },
+  "retry": true,
+  "guide": {
+   "issues": [
+    "required",
+    "script",
+    "lines"
+   ],
+   "seconds": 1.1354,
+   "count": 77,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 63
+  },
+  "review": {
+   "issues": [
+    "script"
+   ],
+   "seconds": 3.9838,
+   "count": 86,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 83,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [
+    "length",
+    "lines"
+   ],
+   "seconds": 3.1626,
+   "count": 65,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 63
+  }
+ },
+ {
+  "id": 9,
+  "base": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 2.6246,
+   "count": 197,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 162
+  },
+  "one": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.899,
+   "count": 108,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 99
+  },
+  "revised": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 3.5899,
+   "count": 114,
+   "finish": "stop",
+   "hit": 344,
+   "gen": 102
+  },
+  "retry": true,
+  "guide": {
+   "issues": [],
+   "seconds": 2.0643,
+   "count": 139,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 126
+  },
+  "review": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 4.4625,
+   "count": 105,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 96,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 4.0142,
+   "count": 116,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 110
+  }
+ },
+ {
+  "id": 10,
+  "base": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.3519,
+   "count": 99,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 75
+  },
+  "one": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.3477,
+   "count": 80,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 60
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 2.7134,
+   "count": 109,
+   "finish": "stop",
+   "hit": 333,
+   "gen": 81
+  },
+  "retry": true,
+  "guide": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.1407,
+   "count": 81,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 62
+  },
+  "review": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 3.2653,
+   "count": 80,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 60,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 2.8645,
+   "count": 90,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 68
+  }
+ },
+ {
+  "id": 11,
+  "base": {
+   "issues": [],
+   "seconds": 2.3323,
+   "count": 196,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 139
+  },
+  "one": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 2.0494,
+   "count": 159,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 106
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 4.3591,
+   "count": 199,
+   "finish": "stop",
+   "hit": 390,
+   "gen": 143
+  },
+  "retry": true,
+  "guide": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.734,
+   "count": 144,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 101
+  },
+  "review": {
+   "issues": [],
+   "seconds": 6.628,
+   "count": 163,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 108,
+   "review_status": "invalid",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 4.4884,
+   "count": 189,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 128
+  }
+ },
+ {
+  "id": 12,
+  "base": {
+   "issues": [],
+   "seconds": 1.2531,
+   "count": 90,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 70
+  },
+  "one": {
+   "issues": [],
+   "seconds": 1.3872,
+   "count": 98,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 65
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 1.3872,
+   "count": 98,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 65
+  },
+  "retry": false,
+  "guide": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 0.9737,
+   "count": 71,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 53
+  },
+  "review": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 4.1729,
+   "count": 157,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 122,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 1.3872,
+   "count": 98,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 65
+  }
+ },
+ {
+  "id": 13,
+  "base": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 4.8513,
+   "count": 372,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 305
+  },
+  "one": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 4.1187,
+   "count": 310,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 243
+  },
+  "revised": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 7.283,
+   "count": 217,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 180
+  },
+  "retry": true,
+  "guide": {
+   "issues": [],
+   "seconds": 3.6235,
+   "count": 278,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 227
+  },
+  "review": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 7.8164,
+   "count": 205,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 168,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 7.9816,
+   "count": 281,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 222
+  }
+ },
+ {
+  "id": 14,
+  "base": {
+   "issues": [],
+   "seconds": 1.6273,
+   "count": 106,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 96
+  },
+  "one": {
+   "issues": [],
+   "seconds": 1.7571,
+   "count": 112,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 89
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 1.7571,
+   "count": 112,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 89
+  },
+  "retry": false,
+  "guide": {
+   "issues": [],
+   "seconds": 1.6521,
+   "count": 107,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 98
+  },
+  "review": {
+   "issues": [],
+   "seconds": 2.7218,
+   "count": 112,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 89,
+   "review_status": "invalid",
+   "rewrite": false
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 1.7571,
+   "count": 112,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 89
+  }
+ },
+ {
+  "id": 15,
+  "base": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.4183,
+   "count": 88,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 82
+  },
+  "one": {
+   "issues": [
+    "required"
+   ],
+   "seconds": 1.8715,
+   "count": 113,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 97
+  },
+  "revised": {
+   "issues": [
+    "required"
+   ],
+   "seconds": 3.4733,
+   "count": 113,
+   "finish": "stop",
+   "hit": 341,
+   "gen": 97
+  },
+  "retry": true,
+  "guide": {
+   "issues": [],
+   "seconds": 1.6317,
+   "count": 109,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 97
+  },
+  "review": {
+   "issues": [],
+   "seconds": 4.8808,
+   "count": 112,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 97,
+   "review_status": "invalid",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 3.9495,
+   "count": 124,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 109
+  }
+ },
+ {
+  "id": 16,
+  "base": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 2.3655,
+   "count": 164,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 144
+  },
+  "one": {
+   "issues": [],
+   "seconds": 2.2965,
+   "count": 135,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 125
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 2.2965,
+   "count": 135,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 125
+  },
+  "retry": false,
+  "guide": {
+   "issues": [],
+   "seconds": 1.9508,
+   "count": 135,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 118
+  },
+  "review": {
+   "issues": [],
+   "seconds": 2.5991,
+   "count": 135,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 125,
+   "review_status": "clear",
+   "rewrite": false
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 2.2965,
+   "count": 135,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 125
+  }
+ },
+ {
+  "id": 17,
+  "base": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.7522,
+   "count": 103,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 105
+  },
+  "one": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.9321,
+   "count": 103,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 102
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 3.7068,
+   "count": 111,
+   "finish": "stop",
+   "hit": 338,
+   "gen": 108
+  },
+  "retry": true,
+  "guide": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.5489,
+   "count": 95,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 91
+  },
+  "review": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 4.477,
+   "count": 108,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 107,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 3.8042,
+   "count": 108,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 94
+  }
+ },
+ {
+  "id": 18,
+  "base": {
+   "issues": [
+    "length",
+    "script"
+   ],
+   "seconds": 2.1613,
+   "count": 163,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 132
+  },
+  "one": {
+   "issues": [],
+   "seconds": 2.214,
+   "count": 140,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 120
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 2.214,
+   "count": 140,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 120
+  },
+  "retry": false,
+  "guide": {
+   "issues": [],
+   "seconds": 1.828,
+   "count": 122,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 110
+  },
+  "review": {
+   "issues": [],
+   "seconds": 2.5509,
+   "count": 140,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 120,
+   "review_status": "clear",
+   "rewrite": false
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 2.214,
+   "count": 140,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 120
+  }
+ },
+ {
+  "id": 19,
+  "base": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.2214,
+   "count": 84,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 67
+  },
+  "one": {
+   "issues": [],
+   "seconds": 1.5502,
+   "count": 90,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 74
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 1.5502,
+   "count": 90,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 74
+  },
+  "retry": false,
+  "guide": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.1286,
+   "count": 76,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 61
+  },
+  "review": {
+   "issues": [],
+   "seconds": 3.6596,
+   "count": 90,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 74,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 1.5502,
+   "count": 90,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 74
+  }
+ },
+ {
+  "id": 20,
+  "base": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.1536,
+   "count": 83,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 63
+  },
+  "one": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.2869,
+   "count": 72,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 57
+  },
+  "revised": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 2.3718,
+   "count": 80,
+   "finish": "stop",
+   "hit": 320,
+   "gen": 63
+  },
+  "retry": true,
+  "guide": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.0614,
+   "count": 72,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 57
+  },
+  "review": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 3.1585,
+   "count": 78,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 65,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 2.6832,
+   "count": 89,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 74
+  }
+ },
+ {
+  "id": 21,
+  "base": {
+   "issues": [],
+   "seconds": 1.8658,
+   "count": 148,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 111
+  },
+  "one": {
+   "issues": [],
+   "seconds": 1.6168,
+   "count": 107,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 79
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 1.6168,
+   "count": 107,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 79
+  },
+  "retry": false,
+  "guide": {
+   "issues": [
+    "required"
+   ],
+   "seconds": 1.5479,
+   "count": 117,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 90
+  },
+  "review": {
+   "issues": [],
+   "seconds": 1.9235,
+   "count": 107,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 79,
+   "review_status": "clear",
+   "rewrite": false
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 1.6168,
+   "count": 107,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 79
+  }
+ },
+ {
+  "id": 22,
+  "base": {
+   "issues": [],
+   "seconds": 2.0985,
+   "count": 143,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 128
+  },
+  "one": {
+   "issues": [],
+   "seconds": 2.3913,
+   "count": 144,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 128
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 2.3913,
+   "count": 144,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 128
+  },
+  "retry": false,
+  "guide": {
+   "issues": [],
+   "seconds": 1.9758,
+   "count": 129,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 120
+  },
+  "review": {
+   "issues": [],
+   "seconds": 5.3957,
+   "count": 144,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 128,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 2.3913,
+   "count": 144,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 128
+  }
+ },
+ {
+  "id": 23,
+  "base": {
+   "issues": [],
+   "seconds": 2.0799,
+   "count": 130,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 126
+  },
+  "one": {
+   "issues": [],
+   "seconds": 2.302,
+   "count": 129,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 122
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 2.302,
+   "count": 129,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 122
+  },
+  "retry": false,
+  "guide": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 2.5075,
+   "count": 170,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 155
+  },
+  "review": {
+   "issues": [],
+   "seconds": 5.1558,
+   "count": 129,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 122,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 2.302,
+   "count": 129,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 122
+  }
+ },
+ {
+  "id": 24,
+  "base": {
+   "issues": [],
+   "seconds": 1.7822,
+   "count": 121,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 107
+  },
+  "one": {
+   "issues": [],
+   "seconds": 2.0434,
+   "count": 122,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 105
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 2.0434,
+   "count": 122,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 105
+  },
+  "retry": false,
+  "guide": {
+   "issues": [],
+   "seconds": 1.5859,
+   "count": 112,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 94
+  },
+  "review": {
+   "issues": [],
+   "seconds": 2.3552,
+   "count": 122,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 105,
+   "review_status": "clear",
+   "rewrite": false
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 2.0434,
+   "count": 122,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 105
+  }
+ },
+ {
+  "id": 25,
+  "base": {
+   "issues": [
+    "length",
+    "script"
+   ],
+   "seconds": 6.659,
+   "count": 495,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 431
+  },
+  "one": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.3058,
+   "count": 73,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 60
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 2.4335,
+   "count": 83,
+   "finish": "stop",
+   "hit": 295,
+   "gen": 65
+  },
+  "retry": true,
+  "guide": {
+   "issues": [],
+   "seconds": 1.223,
+   "count": 80,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 70
+  },
+  "review": {
+   "issues": [],
+   "seconds": 3.2969,
+   "count": 83,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 67,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 2.7217,
+   "count": 81,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 64
+  }
+ },
+ {
+  "id": 26,
+  "base": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 0.9767,
+   "count": 71,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 54
+  },
+  "one": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.3684,
+   "count": 84,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 65
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 2.7181,
+   "count": 93,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 70
+  },
+  "retry": true,
+  "guide": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 1.0176,
+   "count": 68,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 57
+  },
+  "review": {
+   "issues": [],
+   "seconds": 3.5348,
+   "count": 93,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 72,
+   "review_status": "invalid",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 2.7769,
+   "count": 85,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 64
+  }
+ },
+ {
+  "id": 27,
+  "base": {
+   "issues": [],
+   "seconds": 1.3741,
+   "count": 96,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 80
+  },
+  "one": {
+   "issues": [],
+   "seconds": 1.4511,
+   "count": 93,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 70
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 1.4511,
+   "count": 93,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 70
+  },
+  "retry": false,
+  "guide": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 0.9382,
+   "count": 59,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 51
+  },
+  "review": {
+   "issues": [],
+   "seconds": 3.2454,
+   "count": 82,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 63,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 1.4511,
+   "count": 93,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 70
+  }
+ },
+ {
+  "id": 28,
+  "base": {
+   "issues": [],
+   "seconds": 1.1892,
+   "count": 87,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 67
+  },
+  "one": {
+   "issues": [],
+   "seconds": 1.5546,
+   "count": 118,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 90
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 1.5546,
+   "count": 118,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 90
+  },
+  "retry": false,
+  "guide": {
+   "issues": [],
+   "seconds": 1.2613,
+   "count": 96,
+   "finish": "stop",
+   "hit": 147,
+   "gen": 72
+  },
+  "review": {
+   "issues": [],
+   "seconds": 2.3829,
+   "count": 118,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 90,
+   "review_status": "invalid",
+   "rewrite": false
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 1.5546,
+   "count": 118,
+   "finish": "stop",
+   "hit": 134,
+   "gen": 90
+  }
+ },
+ {
+  "id": 29,
+  "base": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 2.0342,
+   "count": 171,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 124
+  },
+  "one": {
+   "issues": [],
+   "seconds": 1.3839,
+   "count": 93,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 65
+  },
+  "revised": {
+   "issues": [],
+   "seconds": 1.3839,
+   "count": 93,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 65
+  },
+  "retry": false,
+  "guide": {
+   "issues": [],
+   "seconds": 1.7826,
+   "count": 126,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 93
+  },
+  "review": {
+   "issues": [
+    "length"
+   ],
+   "seconds": 3.2032,
+   "count": 85,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 62,
+   "review_status": "quotes",
+   "rewrite": true
+  },
+  "fresh": {
+   "issues": [],
+   "seconds": 1.3839,
+   "count": 93,
+   "finish": "stop",
+   "hit": 0,
+   "gen": 65
+  }
+ }
+]

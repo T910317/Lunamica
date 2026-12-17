@@ -1,0 +1,8 @@
+a0 correct=17 early=14 timed=0 parked=0 main=53.2148 pause=8.633137 hits=1748 mean=15.743969 median=9.8252 worst=54.4916 over30=2 retired=0 reused=0 evictions=4 hits_n=9 short_loans=0
+b0 correct=17 early=15 timed=0 parked=0 main=52.9108 pause=8.319898 hits=2493 mean=12.92145 median=9.7107 worst=53.5005 over30=1 retired=7 reused=7 evictions=0 hits_n=13 short_loans=0
+b00 correct=17 early=15 timed=0 parked=0 main=52.9579 pause=8.320912 hits=2493 mean=12.930019 median=9.71685 worst=53.5464 over30=1 retired=7 reused=7 evictions=0 hits_n=13 short_loans=0
+a00 correct=17 early=14 timed=0 parked=0 main=53.3435 pause=8.699032 hits=1748 mean=15.7871 median=9.83925 worst=54.6187 over30=2 retired=0 reused=0 evictions=4 hits_n=9 short_loans=0
+final correct=17 early=16 timed=1 parked=0 main=50.61 pause=6.016865 hits=737 mean=7.47365 median=5.5912 worst=18.7323 over30=0 retired=6 reused=6 evictions=0 hits_n=4 short_loans=0
+a000 correct=17 early=15 timed=0 parked=0 main=52.8916 pause=8.316336 hits=2493 mean=12.905669 median=9.6952 worst=53.4783 over30=1 retired=7 reused=7 evictions=0 hits_n=13 short_loans=0
+b000 correct=17 early=16 timed=0 parked=0 main=53.8165 pause=9.171303 hits=2493 mean=11.106525 median=9.71845 worst=21.8034 over30=0 retired=7 reused=7 evictions=0 hits_n=13 short_loans=1
+live correct=17 early=16 timed=1 parked=0 main=50.6022 pause=5.988134 hits=737 mean=7.698869 median=5.5888 worst=18.6439 over30=0 retired=6 reused=6 evictions=0 hits_n=4 short_loans=0

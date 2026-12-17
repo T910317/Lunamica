@@ -1,0 +1,212 @@
+[
+  {
+    "phase": "HT28",
+    "host_s": 133.2005,
+    "host_tokens": 196288,
+    "host_hit": 0,
+    "turns": [
+      {
+        "case": 7,
+        "seconds": 3.61494,
+        "steps": [
+          {
+            "prompt": 113,
+            "hit": 0,
+            "seconds": 1.5027
+          },
+          {
+            "prompt": 559,
+            "hit": 428,
+            "seconds": 2.1103
+          }
+        ]
+      },
+      {
+        "case": 6,
+        "seconds": 45.98976,
+        "steps": [
+          {
+            "prompt": 118,
+            "hit": 0,
+            "seconds": 1.7368
+          },
+          {
+            "prompt": 568,
+            "hit": 428,
+            "seconds": 2.8782
+          },
+          {
+            "prompt": 655,
+            "hit": 428,
+            "seconds": 2.6909
+          },
+          {
+            "prompt": 310,
+            "hit": 0,
+            "seconds": 38.679
+          }
+        ]
+      },
+      {
+        "case": 8,
+        "seconds": 67.50343,
+        "steps": [
+          {
+            "prompt": 118,
+            "hit": 0,
+            "seconds": 1.9693
+          },
+          {
+            "prompt": 568,
+            "hit": 428,
+            "seconds": 3.6496
+          },
+          {
+            "prompt": 655,
+            "hit": 428,
+            "seconds": 1.9749
+          },
+          {
+            "prompt": 310,
+            "hit": 0,
+            "seconds": 59.9048
+          }
+        ]
+      }
+    ],
+    "checkpoints": [
+      {
+        "tokens": 2048,
+        "round": 1,
+        "attempts": 3,
+        "pause_us": 776910
+      },
+      {
+        "tokens": 4096,
+        "round": 2,
+        "attempts": 6,
+        "pause_us": 3160750
+      },
+      {
+        "tokens": 6144,
+        "round": 3,
+        "attempts": 8,
+        "pause_us": 3838699
+      },
+      {
+        "tokens": 65789,
+        "round": 4,
+        "attempts": 9,
+        "pause_us": 4338518
+      },
+      {
+        "tokens": 98557,
+        "round": 5,
+        "attempts": 10,
+        "pause_us": 4839884
+      }
+    ]
+  },
+  {
+    "phase": "HT29",
+    "host_s": 132.8442,
+    "host_tokens": 196288,
+    "host_hit": 0,
+    "turns": [
+      {
+        "case": 7,
+        "seconds": 3.59996,
+        "steps": [
+          {
+            "prompt": 113,
+            "hit": 0,
+            "seconds": 1.4951
+          },
+          {
+            "prompt": 559,
+            "hit": 428,
+            "seconds": 2.1024
+          }
+        ]
+      },
+      {
+        "case": 6,
+        "seconds": 9.35397,
+        "steps": [
+          {
+            "prompt": 118,
+            "hit": 0,
+            "seconds": 1.7183
+          },
+          {
+            "prompt": 568,
+            "hit": 428,
+            "seconds": 2.8705
+          },
+          {
+            "prompt": 655,
+            "hit": 428,
+            "seconds": 2.6516
+          },
+          {
+            "prompt": 310,
+            "hit": 0,
+            "seconds": 2.1085
+          }
+        ]
+      },
+      {
+        "case": 8,
+        "seconds": 9.79738,
+        "steps": [
+          {
+            "prompt": 118,
+            "hit": 0,
+            "seconds": 1.9469
+          },
+          {
+            "prompt": 568,
+            "hit": 428,
+            "seconds": 3.6386
+          },
+          {
+            "prompt": 655,
+            "hit": 428,
+            "seconds": 1.9438
+          },
+          {
+            "prompt": 310,
+            "hit": 0,
+            "seconds": 2.2637
+          }
+        ]
+      }
+    ],
+    "checkpoints": [
+      {
+        "tokens": 2048,
+        "round": 1,
+        "attempts": 3,
+        "pause_us": 771513
+      },
+      {
+        "tokens": 4096,
+        "round": 2,
+        "attempts": 6,
+        "pause_us": 3145277
+      },
+      {
+        "tokens": 6144,
+        "round": 3,
+        "attempts": 8,
+        "pause_us": 3822204
+      },
+      {
+        "tokens": 8192,
+        "round": 4,
+        "attempts": 10,
+        "pause_us": 4811486
+      }
+    ]
+  }
+]

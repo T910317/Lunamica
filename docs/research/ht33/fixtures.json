@@ -1,0 +1,441 @@
+{
+  "model": "max/qwen4-lab",
+  "args": [
+    "--profile",
+    "v5b",
+    "serve",
+    "<model-directory>",
+    "--model-name",
+    "max/qwen4-lab",
+    "--no-ane-share",
+    "--ane-models",
+    "off",
+    "--no-loop",
+    "--no-dflash",
+    "--mtp",
+    "off",
+    "--no-pld",
+    "--kv-bits",
+    "16",
+    "--effort",
+    "none",
+    "--no-keep-warm",
+    "--max-seq",
+    "196608",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "52942"
+  ],
+  "common_flags": [
+    "HF_HUB_OFFLINE",
+    "LUNAMICA_BURST",
+    "LUNAMICA_CHAT_PREFIX",
+    "LUNAMICA_COLD_GUEST",
+    "LUNAMICA_EARLY_CREDIT",
+    "LUNAMICA_EXTRA_SHORT",
+    "LUNAMICA_HC_TILE",
+    "LUNAMICA_HOLD_PARKED",
+    "LUNAMICA_INTERACTIVE",
+    "LUNAMICA_KV_WINDOW",
+    "LUNAMICA_LAST_LOAN",
+    "LUNAMICA_LATE_SHORT8",
+    "LUNAMICA_LONG_QUEUE",
+    "LUNAMICA_MIXED_DRAIN",
+    "LUNAMICA_MIXED_SPARE",
+    "LUNAMICA_MIXED_TILE",
+    "LUNAMICA_PROGRESS_YIELD",
+    "LUNAMICA_PRUNE_CANCELLED",
+    "LUNAMICA_Q8_PREFILL",
+    "LUNAMICA_QWEN4_TOOLS",
+    "LUNAMICA_REPEAT_YIELD",
+    "LUNAMICA_SHORT3",
+    "LUNAMICA_TIMED_TEXT",
+    "LUNAMICA_TOOL_OPEN",
+    "LUNAMICA_TOOL_PREFIX",
+    "LUNAMICA_TOOL_SPAN",
+    "LUNAMICA_TOOL_YIELD",
+    "LUNAMICA_TRANSIENT_YIELD",
+    "LUNAMICA_YIELD_PING",
+    "MM_NIGHT_TRACE",
+    "MOMETAL_NO_BINARCHIVE",
+    "MOMETAL_NO_TILE_CACHE",
+    "TRANSFORMERS_OFFLINE"
+  ],
+  "peft_variable": "LUNAMICA_OUTPUT_PEFT",
+  "generation": [
+    "你是社區菜園的輪值志工。請寫一封給新手的交接信，先說明為什麼要先摸土再決定是否澆水，接著帶他走一遍從取用器具到離開菜園的流程。工具間在入口左側，雨水桶在棚子後面，離開前要把當天做的事記在桌上的簿子裡。口氣親切，讓第一次來的人可以照著做。全文請用臺灣常用的繁體中文，寫二百二十至三百八十字（不含標點），避免英文及其他外語。必須逐字包含「工具間」、「雨水桶」、「輪值簿」，只交付正文。\n請用臺灣繁體中文寫成八段，每段至少一百字。",
+    "寫一段發生在傳統市場的對話。阿哲打算買菜回家煮四人份的晚餐，原先想買的絲瓜已經賣完。菜販提議用冬瓜煮湯，阿哲擔心份量太大，兩人最後談妥切一小塊，再搭配一把青菜。把阿哲從猶豫到做決定的過程寫出來。每次換人說話就另起一行，標出阿哲或菜販，不加旁白。全文請用臺灣常用的繁體中文，寫二百二十至三百八十字（不含標點），避免英文及其他外語。必須逐字包含「絲瓜」、「冬瓜」、「四人份」、「一把青菜」，只交付正文。\n請用臺灣繁體中文寫成八段，每段至少一百字。"
+  ],
+  "tools": [
+    {
+      "prompt": "請查「晴灣站」在 2026-06-08 當天從整點開始的逐時天氣觀測，起始小時用二十四小時制的 14，連續查 3 小時，包含風速。請只呼叫一次提供的查詢工具，不要附加文字。",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "read_weather_history",
+            "description": "查詢指定測站從指定整點起的逐時天氣紀錄。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "station": {
+                  "type": "string",
+                  "description": "測站名稱，保留站字。"
+                },
+                "date": {
+                  "type": "string",
+                  "description": "觀測日期，格式為 YYYY-MM-DD。"
+                },
+                "start_hour": {
+                  "type": "integer",
+                  "description": "起始整點的小時數，採二十四小時制。"
+                },
+                "hours": {
+                  "type": "integer",
+                  "description": "連續查詢的小時數。"
+                },
+                "include_wind": {
+                  "type": "boolean",
+                  "description": "是否包含風速。"
+                }
+              },
+              "required": [
+                "station",
+                "date",
+                "start_hour",
+                "hours",
+                "include_wind"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "expected": {
+        "name": "read_weather_history",
+        "arguments": {
+          "station": "晴灣站",
+          "date": "2026-06-08",
+          "start_hour": 14,
+          "hours": 3,
+          "include_wind": true
+        }
+      }
+    },
+    {
+      "prompt": "請在「竹影分館」用完整書名「沿著溪流散步」查館藏，最多顯示 5 筆，不要列出已外借的書。請只呼叫一次提供的查詢工具，不要附加文字。",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "lookup_library_titles",
+            "description": "按分館與完整書名查詢館藏。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "branch": {
+                  "type": "string",
+                  "description": "分館全名。"
+                },
+                "title": {
+                  "type": "string",
+                  "description": "完整書名，不含引號。"
+                },
+                "limit": {
+                  "type": "integer",
+                  "description": "最多顯示的筆數。"
+                },
+                "include_loaned": {
+                  "type": "boolean",
+                  "description": "是否列出已外借的書。"
+                }
+              },
+              "required": [
+                "branch",
+                "title",
+                "limit",
+                "include_loaned"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "expected": {
+        "name": "lookup_library_titles",
+        "arguments": {
+          "branch": "竹影分館",
+          "title": "沿著溪流散步",
+          "limit": 5,
+          "include_loaned": false
+        }
+      }
+    },
+    {
+      "prompt": "請查「石階廣場」在 2027-04-17 的活動，類別指定「手作」，至少要有 2 個剩餘名額，只看免費活動。請只呼叫一次提供的查詢工具，不要附加文字。",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "find_public_events",
+            "description": "依地點、日期、類別、名額及費用篩選公開活動。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "venue": {
+                  "type": "string",
+                  "description": "場地全名。"
+                },
+                "date": {
+                  "type": "string",
+                  "description": "活動日期，格式為 YYYY-MM-DD。"
+                },
+                "category": {
+                  "type": "string",
+                  "description": "指定的活動類別。"
+                },
+                "minimum_openings": {
+                  "type": "integer",
+                  "description": "剩餘名額下限。"
+                },
+                "free_only": {
+                  "type": "boolean",
+                  "description": "是否只列出免費活動。"
+                }
+              },
+              "required": [
+                "venue",
+                "date",
+                "category",
+                "minimum_openings",
+                "free_only"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "expected": {
+        "name": "find_public_events",
+        "arguments": {
+          "venue": "石階廣場",
+          "date": "2027-04-17",
+          "category": "手作",
+          "minimum_openings": 2,
+          "free_only": true
+        }
+      }
+    },
+    {
+      "prompt": "請找從「南風碼頭」開往「月沙島」的船班，搭乘日是 2027-05-03，最多回傳 4 班。不要限制為直達船班，轉乘也可以。請只呼叫一次提供的查詢工具，不要附加文字。",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "list_ferry_routes",
+            "description": "查詢兩地之間指定日期的船班。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "origin": {
+                  "type": "string",
+                  "description": "出發地全名。"
+                },
+                "destination": {
+                  "type": "string",
+                  "description": "目的地全名。"
+                },
+                "travel_date": {
+                  "type": "string",
+                  "description": "搭乘日期，格式為 YYYY-MM-DD。"
+                },
+                "max_trips": {
+                  "type": "integer",
+                  "description": "最多回傳的班次數。"
+                },
+                "direct_only": {
+                  "type": "boolean",
+                  "description": "是否只列出直達船班。"
+                }
+              },
+              "required": [
+                "origin",
+                "destination",
+                "travel_date",
+                "max_trips",
+                "direct_only"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "expected": {
+        "name": "list_ferry_routes",
+        "arguments": {
+          "origin": "南風碼頭",
+          "destination": "月沙島",
+          "travel_date": "2027-05-03",
+          "max_trips": 4,
+          "direct_only": false
+        }
+      }
+    },
+    {
+      "prompt": "請查「青瓦藝廊」的公開展品目錄，媒材指定「陶土」，每頁 12 件，讀取第 3 頁，並附上縮圖。請只呼叫一次提供的查詢工具，不要附加文字。",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "browse_gallery",
+            "description": "分頁讀取指定藝廊的公開展品目錄。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "gallery": {
+                  "type": "string",
+                  "description": "藝廊全名。"
+                },
+                "medium": {
+                  "type": "string",
+                  "description": "指定的媒材。"
+                },
+                "page_size": {
+                  "type": "integer",
+                  "description": "每頁展品件數。"
+                },
+                "page": {
+                  "type": "integer",
+                  "description": "頁碼，從 1 開始計算。"
+                },
+                "include_thumbnails": {
+                  "type": "boolean",
+                  "description": "是否附上縮圖。"
+                }
+              },
+              "required": [
+                "gallery",
+                "medium",
+                "page_size",
+                "page",
+                "include_thumbnails"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "expected": {
+        "name": "browse_gallery",
+        "arguments": {
+          "gallery": "青瓦藝廊",
+          "medium": "陶土",
+          "page_size": 12,
+          "page": 3,
+          "include_thumbnails": true
+        }
+      }
+    },
+    {
+      "prompt": "請在「家常食譜選集」裡找以「蓮藕」為主食材的食譜，指定 6 人份，烹調時間最多 45 分鐘。葷素都可以，不限素食。請只呼叫一次提供的查詢工具，不要附加文字。",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "search_recipe_collection",
+            "description": "依主食材、份量、時間和飲食偏好查詢食譜選集。",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "collection": {
+                  "type": "string",
+                  "description": "選集名稱。"
+                },
+                "ingredient": {
+                  "type": "string",
+                  "description": "指定的主食材。"
+                },
+                "servings": {
+                  "type": "integer",
+                  "description": "用餐人數。"
+                },
+                "max_minutes": {
+                  "type": "integer",
+                  "description": "烹調時間上限，單位為分鐘。"
+                },
+                "vegetarian_only": {
+                  "type": "boolean",
+                  "description": "是否限定為素食食譜。"
+                }
+              },
+              "required": [
+                "collection",
+                "ingredient",
+                "servings",
+                "max_minutes",
+                "vegetarian_only"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "expected": {
+        "name": "search_recipe_collection",
+        "arguments": {
+          "collection": "家常食譜選集",
+          "ingredient": "蓮藕",
+          "servings": 6,
+          "max_minutes": 45,
+          "vegetarian_only": false
+        }
+      }
+    }
+  ],
+  "system": "依通知更新作答，使用臺灣繁體中文。只按已生效的雙方決定更新分工。尚未同意、已撤回或尚未到生效日的改動不影響今天的安排。依照使用者的視角判斷「我」和「你」，先列使用者，再列助理。",
+  "assignments": [
+    {
+      "prompt": "我是映彤，你叫柏翰。原本我負責整理問卷，你負責核對名單。後來我們決定交換工作，你也答應了。剛才我又提議換回來，但你說等明天再討論。現在我們各自負責什麼？請沿用工作原文，只回使用者名字|使用者工作|助理名字|助理工作。",
+      "answer": "映彤|核對名單|柏翰|整理問卷"
+    },
+    {
+      "prompt": "你是小安，我是志遠。昨天說好由你預訂場地，我聯絡講師。今天早上我提議由我預訂場地，你聯絡講師。你還沒答覆，我就撤回了這個提議。現在我們怎麼分工？請沿用工作原文，只回使用者名字|使用者工作|助理名字|助理工作。",
+      "answer": "志遠|聯絡講師|小安|預訂場地"
+    },
+    {
+      "prompt": "我叫佳蓉，你叫子維。開會時你說你想設計海報，讓我撰寫文案。我當時沒有答應。散會前我們正式敲定由我設計海報，你撰寫文案。會後你又問能不能照你最早的想法安排，我說還要考慮。現在確定的分工是什麼？請沿用工作原文，只回使用者名字|使用者工作|助理名字|助理工作。",
+      "answer": "佳蓉|設計海報|子維|撰寫文案"
+    },
+    {
+      "prompt": "我是林以晴，你是陳柏宇。起初我負責清點器材，你負責安排座位。上午我們同意交換，下午又一起決定撤銷上午的交換，恢復最初的安排。你剛才提醒我要記得自己的工作，現在我們各做什麼？請沿用工作原文，只回使用者名字|使用者工作|助理名字|助理工作。",
+      "answer": "林以晴|清點器材|陳柏宇|安排座位"
+    },
+    {
+      "prompt": "你叫若涵，我叫文傑。原本由你編排節目單，我確認出席人數。你說想改成你確認出席人數，我編排節目單，我答應了。後來我提議再換一次，你說可以，但得等下週一才生效。今天才星期五，今天我們各自負責什麼？請沿用工作原文，只回使用者名字|使用者工作|助理名字|助理工作。",
+      "answer": "文傑|編排節目單|若涵|確認出席人數"
+    },
+    {
+      "prompt": "我是郭明哲，你是許心怡。昨天我們約好我整理照片，你製作相簿。今天你提議交換，我一開始說好，後來又問能不能取消交換。你說相簿已經交給我做了，還是維持交換後的分工，我也同意了。最後我們分別要做什麼？請沿用工作原文，只回使用者名字|使用者工作|助理名字|助理工作。",
+      "answer": "郭明哲|製作相簿|許心怡|整理照片"
+    }
+  ],
+  "coding": [
+    {
+      "prompt": "依 Python 3 語意，下面程式印出什麼？只輸出印出的文字。\na=[2,5,7,9]; a[1:3]=a[2:0:-1];print(sum(i*x for i,x in enumerate(a)))",
+      "answer": "44"
+    },
+    {
+      "prompt": "依 Python 3 語意，下面程式印出什麼？只輸出印出的文字。\nprint(\"\".join(str(i) for i in range(9) if i%3==1))",
+      "answer": "147"
+    },
+    {
+      "prompt": "請完全照抄下一行，繁體字、英文識別字和符號都保留。\n稽核資料夾｜連線失敗時請執行 retry_job()，別重新整理。",
+      "answer": "稽核資料夾｜連線失敗時請執行 retry_job()，別重新整理。"
+    },
+    {
+      "prompt": "只回覆有效的精簡 JSON，不含空白，不用程式碼框。鍵依序為 count、ok、city，值為數字三、布林假、字串臺南。",
+      "answer": "{\"count\":3,\"ok\":false,\"city\":\"臺南\"}"
+    }
+  ]
+}

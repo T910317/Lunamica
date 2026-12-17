@@ -1,0 +1,167 @@
+#pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+
+namespace mi {
+
+// All operations run under infer_mtx. A parked request owns only a number,
+// never a slot pointer. Expiry or a higher-priority replacement is allowed.
+struct SnapshotHold {
+    uint64_t generation = 0;
+    uint32_t readers = 0;
+};
+
+// Reuse a completed, naturally occurring checkpoint preceding a chat
+// history cut. No extra prefill split and no change to the scheduler.
+inline bool edit_checkpoint(int from, int at, int branch, size_t history, size_t prompt,
+                            bool waiting) noexcept {
+    return !waiting && from >= 0 && at > from && at - from >= 8192 &&
+           branch > at && branch - at <= 6144 && size_t(branch) == history &&
+           history < prompt && prompt - history >= 2;
+}
+
+// The edit slot is independent of the ordinary ring. Only reserve it if
+// the budget covers the complete ring plus one more state buffer.
+template<class Ring>
+bool edit_snapshot_room(const Ring& ring, size_t ordinary_limit, size_t budget, bool pressure) noexcept {
+    if (pressure || ordinary_limit == 0 || ring.size() > ordinary_limit || budget <= ordinary_limit) return false;
+    for (const auto& entry : ring) {
+        if (entry.hold.readers || entry.transient) return false;
+    }
+    return true;
+}
+
+// Only valid while a normal text snapshot still owns this exact path.
+// A normal duplicate supersedes the optional copy, even if it is older.
+template<class Ring, class Slot>
+bool edit_has_parent(const Ring& ring, const Slot& edit) noexcept {
+    if (!edit.valid || edit.position <= 0 || size_t(edit.position) != edit.tokens.size() ||
+        !edit.image_hashes.empty()) return false;
+    bool parent = false;
+    for (const auto& s : ring) {
+        if (!s.valid || s.transient || s.rope_delta != edit.rope_delta || s.position < edit.position ||
+            size_t(s.position) != s.tokens.size() || !s.image_hashes.empty()) continue;
+        if (parent && s.position > edit.position) continue;
+        if (!std::equal(edit.tokens.begin(), edit.tokens.end(), s.tokens.begin())) continue;
+        if (s.position == edit.position) return false;
+        parent = true;
+    }
+    return parent;
+}
+
+template<class Slot, class Tokens>
+bool edit_matches(const Slot& edit, const Tokens& target, bool images) noexcept {
+    return edit.valid && !images && edit.position > 0 && size_t(edit.position) == edit.tokens.size() &&
+           edit.tokens.size() < target.size() && std::equal(edit.tokens.begin(), edit.tokens.end(), target.begin());
+}
+
+// Ordinary candidates are already sorted. Keep longer and equally long
+// ordinary candidates first, with a shorter root available on blit failure.
+template<class Ring, class Candidates>
+void insert_edit_candidate(const Ring& ring, Candidates& ranked, int position) {
+    const auto at = std::find_if(ranked.begin(), ranked.end(), [&](size_t i) {
+        return ring[i].position < position;
+    });
+    ranked.insert(at, ring.size()); // one-past-end denotes the independent slot
+}
+
+// A host checkpoint is pinned only while the host lends out the model.
+// This tag is independent of LRU touches and parked-reader generations.
+// Nothing here owns a slot, a command buffer, or a KV page.
+template<class Slot>
+uint64_t tag_checkpoint(Slot& slot, uint64_t& serial) noexcept {
+    slot.transient = serial == UINT64_MAX ? 0 : ++serial;
+    return slot.transient;
+}
+
+template<class Slot>
+void retain_snapshot(Slot& slot, int priority) noexcept {
+    slot.transient = 0; // another save now relies on this exact prefix
+    if (slot.pin_priority < priority) slot.pin_priority = priority;
+}
+
+template<class Ring>
+bool retire_checkpoint(Ring& ring, uint64_t token) noexcept {
+    if (!token) return false;
+    for (auto& slot : ring) {
+        if (slot.transient != token) continue;
+        slot.transient = 0;
+        if (!slot.valid || slot.pin_priority != 2 || slot.hold.readers) return false;
+        slot.pin_priority = 0;
+        return true;
+    }
+    return false;
+}
+
+template<class Model>
+class ScopedYieldSnapshot {
+    Model& owner;
+    const uint64_t token;
+public:
+    ScopedYieldSnapshot(Model& model, uint64_t id) noexcept : owner(model), token(id) {}
+    ScopedYieldSnapshot(const ScopedYieldSnapshot&) = delete;
+    ScopedYieldSnapshot& operator=(const ScopedYieldSnapshot&) = delete;
+    ~ScopedYieldSnapshot() {
+        if (token) owner.finish_yield_snapshot(token);
+    }
+};
+
+template<class Ring>
+uint64_t hold_latest(Ring& ring, uint64_t seq) noexcept {
+    if (!seq) return 0;
+    for (auto& slot : ring) {
+        if (!slot.valid || slot.last_used_seq != seq) continue;
+        auto& hold = slot.hold;
+        if (hold.readers == UINT32_MAX) return 0;
+        if (!hold.readers) hold.generation = seq;
+        ++hold.readers;
+        return hold.generation;
+    }
+    return 0;
+}
+
+template<class Ring>
+void release_hold(Ring& ring, uint64_t generation) noexcept {
+    for (auto& slot : ring) {
+        auto& hold = slot.hold;
+        if (hold.readers && hold.generation == generation) {
+            if (!--hold.readers) hold.generation = 0;
+            return;
+        }
+    }
+}
+
+// Do not sacrifice a branch checkpoint to save a regular chat prefix.
+// If all replaceable slots are in use, decline this optional save.
+template<class Ring>
+size_t avoid_parked(const Ring& ring, size_t selected, int priority) noexcept {
+    if (priority >= 2 || !ring[selected].valid || !ring[selected].hold.readers) return selected;
+    size_t best = ring.size();
+    for (size_t i = 0; i < ring.size(); ++i) {
+        const auto& slot = ring[i];
+        if (!slot.valid) return i;
+        if (slot.hold.readers || slot.pin_priority >= 2) continue;
+        if (best == ring.size() || slot.pin_priority < ring[best].pin_priority ||
+            (slot.pin_priority == ring[best].pin_priority && slot.last_used_seq < ring[best].last_used_seq))
+            best = i;
+    }
+    return best;
+}
+
+template<class Model>
+class ScopedSnapshotHold {
+    Model& owner;
+    uint64_t generation;
+public:
+    ScopedSnapshotHold(Model& model, bool enabled)
+        : owner(model), generation(enabled ? owner.hold_latest_snapshot() : 0) {}
+    ScopedSnapshotHold(const ScopedSnapshotHold&) = delete;
+    ScopedSnapshotHold& operator=(const ScopedSnapshotHold&) = delete;
+    ~ScopedSnapshotHold() {
+        if (generation) owner.release_snapshot_hold(generation);
+    }
+};
+
+} // namespace mi

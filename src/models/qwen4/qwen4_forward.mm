@@ -1,4 +1,5 @@
 #include "qwen4_impl.hpp"
+#include "../../core/kv_window.hpp"
 
 namespace mi {
 
@@ -40,6 +41,27 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
     const auto tc0 = std::chrono::steady_clock::now();
     const uint32_t D = dims.D, HC = dims.HC;
     const bool dumping = !dump.dir.empty() && !verify;
+    if (verify && output_adapter.ready())
+        throw std::runtime_error("qwen4: verification batches cannot use the single-row output adapter");
+    // Both sampling and the greedy fast path must consume the corrected scores.
+    // With PEFT the adapter reduces the adjusted logits. For a single native
+    // mixed row ht_vec can omit the unused base candidates and their reduction.
+    static const bool fast_head = [] {
+        const char* v = std::getenv("LUNAMICA_FAST_HEAD");
+        return v && std::strcmp(v, "1") == 0;
+    }();
+    auto head_row = [&](id<MTLComputeCommandEncoder> encoder, size_t x_off, id row_logits, id row_argmax,
+                        size_t logits_off, size_t argmax_off, bool skip) {
+        if (fast_head && lm_head.bits != 4u && output_adapter.ready()) {
+            br.encode_linear(encoder, lm_head, x, x_off, row_logits, logits_off, 1u);
+            q4m::barrier(encoder);
+        } else {
+            br.encode_head_argmax(encoder, lm_head, x, x_off, row_logits, row_argmax, logits_off,
+                                  argmax_off, skip && !output_adapter.ready());
+        }
+        if (output_adapter.ready())
+            output_adapter.encode(encoder, x, x_off, row_logits, row_argmax, logits_off, argmax_off);
+    };
     const size_t V = static_cast<size_t>(info.vocab_size), row_bytes = size_t(HC) * D * 4u;
     if (dumping) dump_alloc(M);
     embed.gather_f32(tokens, static_cast<int>(M), static_cast<float*>([(id<MTLBuffer>)e contents]));
@@ -229,7 +251,9 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
         }
         if (static_cast<int>(li) == throw_at) throw std::runtime_error("qwen4: test failure at layer " + std::to_string(li));
         const bool br_edit = edit.has_branch(li);
-        const bool br_inj = (M <= q4m::Branches::kDecodeRows) && !br_edit;
+        // Only the Q4 output projection can add y into h in the same dispatch.
+        // Other layouts produce y separately, then use the HC inject/mix below.
+        const bool br_inj = small && !br_edit && (L.attn ? L.at.o.bits : L.gdn.out.bits) == 4u;
         if (L.attn) {
             const q4m::KvCache& kc = kv[static_cast<size_t>(st.state)];
             if (!ctx.supports_residency_set()) use_kv_slab_resources(enc, kc, kv_pool.num_slabs(), true);
@@ -247,7 +271,7 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
         }
         cut(L.attn ? kProfAttn : kProfGdn);
         if (st.is_final_pass) dump_act(li, 2, y);
-        if (!br_inj) {   // M >= 4 (or runtime branch edit): inject y and run mlp_hc mix
+        if (!br_inj) {   // The branch wrote y but did not update h.
             hc.encode_inject_mix(enc, L.mlp_hc, h, y, x, inject, M);
         } else {
             hc.encode_mix(enc, L.mlp_hc, h, x, inject, M);
@@ -309,7 +333,7 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
             q4m::barrier(enc);
             hc.encode_final(enc, final_hc, h_last, x, 1u);
             q4m::barrier(enc);
-            br.encode_head_argmax(enc, lm_head, x, 0, dump.logits, dump.argmax, lrow * V * 4u, size_t(r) * 4u);
+            head_row(enc, 0, dump.logits, dump.argmax, lrow * V * 4u, size_t(r) * 4u, false);
             q4m::barrier(enc);
         }
     }
@@ -335,7 +359,7 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
             hc.encode_final(enc, final_hc, h, x, M);
             q4m::barrier(enc);
             encode_df_capture(enc, x, df_cap_src0, 0u, df_cap_n, static_cast<uint32_t>(df_last_slot));
-            if (last) br.encode_head_argmax(enc, lm_head, x, size_t(M - 1u) * D * 2u, logits, argmax, 0, 0, skip_logits_next);
+            if (last) head_row(enc, size_t(M - 1u) * D * 2u, logits, argmax, 0, 0, skip_logits_next);
         } else if (last) {   // the final mixer on the last row, then the LM head (no final norm)
             id hl = h;
             if (M > 1u) {
@@ -345,7 +369,7 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
             }
             hc.encode_final(enc, final_hc, hl, x, 1u);
             q4m::barrier(enc);
-            br.encode_head_argmax(enc, lm_head, x, 0, logits, argmax, 0, 0, skip_logits_next);
+            head_row(enc, 0, logits, argmax, 0, 0, skip_logits_next);
         }
     }
     if (mtp.on) {
@@ -1319,7 +1343,17 @@ const float* Qwen4Model::forward(const int* tokens, int n_tokens, int* out_argma
     const bool mtp_pend_row = I.mtp.on && (I.mtp.pend == 1 || (I.mtp.pend == 2 && tokens[0] != I.mtp.guess));
     const int mtp_start = mtp_pend_row ? (old_pos - 1) : old_pos;
     OnUnwind on_fail([&]() { I.fail_reset(); });
-    I.prepare_kv_write(old_pos, n_tokens, /*is_mtp=*/false);
+    // Only defer allocation on the cancellable, single-stream GPU text path.
+    const char* window_flag = n_tokens >= 32768 ? std::getenv("LUNAMICA_KV_WINDOW") : nullptr;
+    const int first = first_kv_reservation(old_pos, n_tokens, I.ctx_limit, chunk,
+        window_flag && std::strcmp(window_flag, "1") == 0 && I.prefill_cancel_fn &&
+        I.ane == nullptr && !I.mtp.on && !I.df.on && I.dump.dir.empty());
+    const char* trace_window = first < n_tokens ? std::getenv("MM_NIGHT_TRACE") : nullptr;
+    const bool trace_reservation = trace_window && std::strcmp(trace_window, "1") == 0;
+    I.prepare_kv_write(old_pos, first, /*is_mtp=*/false);
+    if (trace_reservation)
+        std::fprintf(stderr, "[kv-window] start=%d count=%d first=%d free=%u\n", old_pos, n_tokens,
+                     first, static_cast<unsigned>(I.kv_pool.free_pages()));
     if (I.mtp.on) I.prepare_kv_write(mtp_start, old_pos + n_tokens - mtp_start, /*is_mtp=*/true);
     static const char* const prof_env = std::getenv("MOMETAL_QWEN4_PROFILE");
     I.prof_on = prof_env != nullptr;
@@ -1336,6 +1370,14 @@ const float* Qwen4Model::forward(const int* tokens, int n_tokens, int* out_argma
             break;
         }
         const int rem = n_tokens - done;
+        // A yield at the boundary must not allocate the unused tail. The
+        // preceding GPU chunk has completed and the next rebinds the pages.
+        if (done == first) {
+            I.prepare_kv_write(old_pos + done, rem, /*is_mtp=*/false);
+            if (trace_reservation)
+                std::fprintf(stderr, "[kv-window] extend=%d count=%d free=%u\n", old_pos + done, rem,
+                             static_cast<unsigned>(I.kv_pool.free_pages()));
+        }
         if (use_ane && I.ane->has_out() && rem > 2 * chunk) {
             const int R = I.ane->rows();
             const int max_sub = std::max(1, chunk / R);

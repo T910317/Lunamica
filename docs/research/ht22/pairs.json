@@ -1,0 +1,417 @@
+[
+ {
+  "id": 0,
+  "source": "draft/b08",
+  "stream": false,
+  "off": {
+   "issues": [
+    "script"
+   ],
+   "wrong": 4,
+   "right": 0,
+   "board": 0,
+   "station": 0,
+   "length": 86,
+   "lines": 8,
+   "seconds": 1.7073,
+   "hit": 0,
+   "generated": 83
+  },
+  "on": {
+   "issues": [
+    "length"
+   ],
+   "wrong": 0,
+   "right": 4,
+   "board": 0,
+   "station": 0,
+   "length": 113,
+   "lines": 8,
+   "seconds": 2.0328,
+   "hit": 187,
+   "generated": 121
+  },
+  "same": false
+ },
+ {
+  "id": 1,
+  "source": "draft/r08",
+  "stream": false,
+  "off": {
+   "issues": [
+    "script"
+   ],
+   "wrong": 4,
+   "right": 0,
+   "board": 0,
+   "station": 0,
+   "length": 86,
+   "lines": 8,
+   "seconds": 1.3422,
+   "hit": 386,
+   "generated": 83
+  },
+  "on": {
+   "issues": [],
+   "wrong": 0,
+   "right": 4,
+   "board": 0,
+   "station": 0,
+   "length": 86,
+   "lines": 8,
+   "seconds": 1.412,
+   "hit": 386,
+   "generated": 87
+  },
+  "same": false
+ },
+ {
+  "id": 2,
+  "source": "actors/a0",
+  "stream": false,
+  "off": {
+   "issues": [],
+   "wrong": 0,
+   "right": 5,
+   "board": 0,
+   "station": 0,
+   "length": 94,
+   "lines": 8,
+   "seconds": 1.7334,
+   "hit": 0,
+   "generated": 85
+  },
+  "on": {
+   "issues": [],
+   "wrong": 0,
+   "right": 5,
+   "board": 0,
+   "station": 0,
+   "length": 94,
+   "lines": 8,
+   "seconds": 1.5082,
+   "hit": 188,
+   "generated": 85
+  },
+  "same": true
+ },
+ {
+  "id": 3,
+  "source": "actors/a1",
+  "stream": false,
+  "off": {
+   "issues": [],
+   "wrong": 0,
+   "right": 4,
+   "board": 2,
+   "station": 0,
+   "length": 115,
+   "lines": 8,
+   "seconds": 1.7144,
+   "hit": 188,
+   "generated": 100
+  },
+  "on": {
+   "issues": [],
+   "wrong": 0,
+   "right": 4,
+   "board": 2,
+   "station": 0,
+   "length": 115,
+   "lines": 8,
+   "seconds": 1.7142,
+   "hit": 188,
+   "generated": 100
+  },
+  "same": true
+ },
+ {
+  "id": 4,
+  "source": "actors/a2",
+  "stream": false,
+  "off": {
+   "issues": [],
+   "wrong": 0,
+   "right": 5,
+   "board": 0,
+   "station": 0,
+   "length": 101,
+   "lines": 8,
+   "seconds": 1.602,
+   "hit": 188,
+   "generated": 93
+  },
+  "on": {
+   "issues": [],
+   "wrong": 0,
+   "right": 5,
+   "board": 0,
+   "station": 0,
+   "length": 101,
+   "lines": 8,
+   "seconds": 1.6097,
+   "hit": 188,
+   "generated": 93
+  },
+  "same": true
+ },
+ {
+  "id": 5,
+  "source": "actors/a3",
+  "stream": false,
+  "off": {
+   "issues": [],
+   "wrong": 0,
+   "right": 4,
+   "board": 0,
+   "station": 0,
+   "length": 128,
+   "lines": 8,
+   "seconds": 1.9214,
+   "hit": 188,
+   "generated": 113
+  },
+  "on": {
+   "issues": [],
+   "wrong": 0,
+   "right": 4,
+   "board": 0,
+   "station": 0,
+   "length": 128,
+   "lines": 8,
+   "seconds": 1.9319,
+   "hit": 188,
+   "generated": 113
+  },
+  "same": true
+ },
+ {
+  "id": 6,
+  "source": "actors/a4",
+  "stream": false,
+  "off": {
+   "issues": [],
+   "wrong": 0,
+   "right": 0,
+   "board": 0,
+   "station": 2,
+   "length": 98,
+   "lines": 8,
+   "seconds": 1.6446,
+   "hit": 188,
+   "generated": 95
+  },
+  "on": {
+   "issues": [],
+   "wrong": 0,
+   "right": 0,
+   "board": 0,
+   "station": 2,
+   "length": 98,
+   "lines": 8,
+   "seconds": 1.6578,
+   "hit": 188,
+   "generated": 95
+  },
+  "same": true
+ },
+ {
+  "id": 7,
+  "source": "actors/a5",
+  "stream": false,
+  "off": {
+   "issues": [],
+   "wrong": 0,
+   "right": 0,
+   "board": 0,
+   "station": 0,
+   "length": 115,
+   "lines": 8,
+   "seconds": 1.7173,
+   "hit": 188,
+   "generated": 100
+  },
+  "on": {
+   "issues": [],
+   "wrong": 0,
+   "right": 0,
+   "board": 0,
+   "station": 0,
+   "length": 115,
+   "lines": 8,
+   "seconds": 1.7088,
+   "hit": 188,
+   "generated": 100
+  },
+  "same": true
+ },
+ {
+  "id": 8,
+  "source": "actors/a6",
+  "stream": false,
+  "off": {
+   "issues": [
+    "length",
+    "script"
+   ],
+   "wrong": 1,
+   "right": 4,
+   "board": 0,
+   "station": 0,
+   "length": 133,
+   "lines": 8,
+   "seconds": 2.1579,
+   "hit": 187,
+   "generated": 126
+  },
+  "on": {
+   "issues": [
+    "length"
+   ],
+   "wrong": 0,
+   "right": 5,
+   "board": 0,
+   "station": 0,
+   "length": 135,
+   "lines": 8,
+   "seconds": 2.0464,
+   "hit": 187,
+   "generated": 120
+  },
+  "same": false
+ },
+ {
+  "id": 9,
+  "source": "actors/b6",
+  "stream": false,
+  "off": {
+   "issues": [
+    "length",
+    "script"
+   ],
+   "wrong": 1,
+   "right": 4,
+   "board": 0,
+   "station": 0,
+   "length": 132,
+   "lines": 8,
+   "seconds": 2.1568,
+   "hit": 187,
+   "generated": 122
+  },
+  "on": {
+   "issues": [
+    "length"
+   ],
+   "wrong": 0,
+   "right": 5,
+   "board": 0,
+   "station": 0,
+   "length": 135,
+   "lines": 8,
+   "seconds": 2.1978,
+   "hit": 187,
+   "generated": 125
+  },
+  "same": false
+ },
+ {
+  "id": 10,
+  "source": "draft/b08",
+  "stream": true,
+  "off": {
+   "issues": [
+    "script"
+   ],
+   "wrong": 4,
+   "right": 0,
+   "board": 0,
+   "station": 0,
+   "length": 86,
+   "lines": 8,
+   "seconds": 1.4638,
+   "hit": 187,
+   "generated": 83
+  },
+  "on": {
+   "issues": [
+    "length"
+   ],
+   "wrong": 0,
+   "right": 4,
+   "board": 0,
+   "station": 0,
+   "length": 113,
+   "lines": 8,
+   "seconds": 2.0498,
+   "hit": 187,
+   "generated": 121
+  },
+  "same": false
+ },
+ {
+  "id": 11,
+  "source": "actors/a1",
+  "stream": true,
+  "off": {
+   "issues": [],
+   "wrong": 0,
+   "right": 4,
+   "board": 2,
+   "station": 0,
+   "length": 115,
+   "lines": 8,
+   "seconds": 1.709,
+   "hit": 188,
+   "generated": 100
+  },
+  "on": {
+   "issues": [],
+   "wrong": 0,
+   "right": 4,
+   "board": 2,
+   "station": 0,
+   "length": 115,
+   "lines": 8,
+   "seconds": 1.7177,
+   "hit": 188,
+   "generated": 100
+  },
+  "same": true
+ },
+ {
+  "id": 12,
+  "source": "actors/a6",
+  "stream": true,
+  "off": {
+   "issues": [
+    "length",
+    "script"
+   ],
+   "wrong": 1,
+   "right": 4,
+   "board": 0,
+   "station": 0,
+   "length": 133,
+   "lines": 8,
+   "seconds": 2.1237,
+   "hit": 187,
+   "generated": 126
+  },
+  "on": {
+   "issues": [
+    "length"
+   ],
+   "wrong": 0,
+   "right": 5,
+   "board": 0,
+   "station": 0,
+   "length": 135,
+   "lines": 8,
+   "seconds": 2.0705,
+   "hit": 187,
+   "generated": 120
+  },
+  "same": false
+ }
+]

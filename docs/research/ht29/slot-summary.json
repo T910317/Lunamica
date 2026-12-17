@@ -1,0 +1,50 @@
+{
+  "sameA": {
+    "starts": 0,
+    "retired": 0,
+    "saved428": 1,
+    "replaced428": [],
+    "slots": 6,
+    "bytes_per_slot": 66158592,
+    "released_candidates": 0
+  },
+  "sameB": {
+    "starts": 0,
+    "retired": 0,
+    "saved428": 2,
+    "replaced428": [
+      113,
+      118
+    ],
+    "slots": 6,
+    "bytes_per_slot": 66158592,
+    "released_candidates": 0
+  },
+  "smallA": {
+    "starts": 4,
+    "retired": 4,
+    "saved428": 1,
+    "replaced428": [],
+    "slots": 6,
+    "bytes_per_slot": 66158592,
+    "released_candidates": 4
+  },
+  "smallB": {
+    "starts": 8,
+    "retired": 8,
+    "saved428": 0,
+    "replaced428": [],
+    "slots": 6,
+    "bytes_per_slot": 66158592,
+    "released_candidates": 8
+  },
+  "expire": {
+    "starts": 4,
+    "retired": 4,
+    "saved428": 0,
+    "replaced428": [],
+    "slots": 6,
+    "bytes_per_slot": 66158592,
+    "released_candidates": 4
+  }
+}
