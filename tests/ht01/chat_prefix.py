@@ -120,7 +120,8 @@ def exercise(port, enabled):
 
 
 def server(exe, model, home, enabled, probe=exercise, *, require_reply_room=False, edit_window=None, document_tail=False,
-           mixed_ane=None, document_pair=False, test_max=None, document_slots=None, document_parents=False):
+           mixed_ane=None, document_pair=False, test_max=None, document_slots=None, document_parents=False,
+           continuation=None, document_wave=False):
     home.mkdir()
     with socket.socket() as s:
         s.bind((HOST,0))
@@ -148,6 +149,10 @@ def server(exe, model, home, enabled, probe=exercise, *, require_reply_room=Fals
         args[args.index("--max-seq")+1] = str(test_max)
     if document_pair:
         env["LUNAMICA_DOCUMENT_PAIR"] = "1"
+    if continuation is not None:
+        env.update(LUNAMICA_MIXED_ANE_LONG="1",LUNAMICA_ANE_CONTINUATION=str(continuation))
+    if document_wave:
+        env["LUNAMICA_DOCUMENT_WAVE"] = "1"
     if document_parents:
         env["LUNAMICA_DOCUMENT_PARENTS"] = "1"
     if document_slots is not None:

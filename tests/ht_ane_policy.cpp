@@ -68,6 +68,43 @@ void check_parents() {
 } // namespace
 
 int main() {
+    {
+        std::vector<int> current(8320,1), a(8320,2), b(8320,3), c(8320,4), d(8320,5);
+        std::vector<const std::vector<int>*> q{&a,&b,&c};
+        const auto pass=[&](int urgent=3,size_t docs=3,bool short_wait=false,int window=34304){
+            return mi::distinct_document_wave(current,q,urgent,docs,short_wait,window);
+        };
+        assert(pass());
+        assert(!pass(1) && !pass(4) && !pass(0) && !pass(-1));
+        assert(!pass(3,2) && !pass(3,4) && !pass(3,3,true));
+        assert(!pass(3,3,false,34303) && !pass(3,3,false,0));
+        q.push_back(&d); assert(!pass(4,4)); q.pop_back();
+        q.back()=nullptr; assert(!pass()); q.back()=&c;
+        std::fill_n(c.begin(),256,3);
+        assert(!pass()); c[255]=4; assert(pass());
+        std::fill_n(c.begin(),256,1); assert(!pass()); c[0]=4; assert(pass());
+        q.back()=&a; assert(!pass()); q.back()=&c;
+        current.resize(8319); assert(!pass()); current.resize(8320);
+        a.resize(8319); assert(!pass()); a.resize(8320);
+        q.pop_back(); assert(pass(2,2)); q.pop_back(); assert(pass(1,1)); q.clear(); assert(!pass(0,0));
+        // Opting into group admission must not change the ordinary waiting rule.
+        assert(!mi::document_checkpoint(0,6144,16448,true,6144));
+    }
+    // Finish only a known long prefill, never start a short call here.
+    for (auto setting : {static_cast<const char*>(nullptr), "", "0", "1", "2", "3", "03", " 2", "3 "}) {
+        const int mode = setting && std::string(setting)=="2" ? 2 :
+            setting && std::string(setting)=="3" ? 3 : 0;
+        for (int delta : {0, 256, 3071, 3072, 3333, 4095, 4096, 4097, 5792}) {
+            for (int cap : {-1, 0, 1, 24, 64, 65}) {
+                for (int flags2=0; flags2<16; ++flags2) {
+                    const int p=(flags2&1)?6144:0, lower=(flags2&2)?p:512, upper=lower+delta;
+                    const int actual=mi::ane_continuation(setting,lower,upper,p,
+                        (flags2&4)?upper:upper+1,cap,flags2&8);
+                    assert(actual==(delta>=3072 && delta<=4096 && cap>=1 && cap<=64 && flags2==15 ? mode : 0));
+                }
+            }
+        }
+    }
     check_parents();
     using namespace q4m;
     const char* flags[] = {nullptr, "", "0", "on", "01", "10", " 1", "1"};

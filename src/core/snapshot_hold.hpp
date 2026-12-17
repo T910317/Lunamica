@@ -19,6 +19,16 @@ inline bool allow_document_tail(int output_limit) noexcept {
     return output_limit > 0 && output_limit <= 24;
 }
 
+// Scope the hint to a server-confirmed commit. A single new short
+// request or the final suffix *after* the snapshot must remain unaffected.
+inline int ane_continuation(const char* flag, int from, int to, int committed,
+                            int branch, int limit, bool eligible) noexcept {
+    if (!eligible || !flag || (flag[0]!='2' && flag[0]!='3') || flag[1]!='\0' ||
+        committed<6144 || from!=committed || to!=branch || limit<=0 || limit>64 ||
+        to<=from || to-from<3072 || to-from>4096) return 0;
+    return flag[0]-'0';
+}
+
 // Single-message document followed by a variable question. A hint only:
 // the model must still verify every token and the complete state on restore.
 // Reserve at least 128 tail tokens, align to 32-token pages, and never
@@ -28,6 +38,33 @@ inline int document_checkpoint(int from, int committed, int prompt, bool waiting
         committed >= prompt || chunk <= 0) return 0;
     const int cut = (prompt - 128) / 32 * 32;
     return cut > committed && cut - committed <= chunk ? cut : 0;
+}
+
+// An explicit group trial can take a document checkpoint while at most
+// three *known* independent long lookups wait. The caller owns prefix_mtx
+// for this entire check. No pointer or data from a peer ever leaves it.
+template<class Tokens, class Queue>
+bool distinct_document_wave(const Tokens& current, const Queue& queued, int urgent,
+                            size_t lookups, bool has_short, int context) noexcept {
+    if (has_short || urgent<=0 || urgent>3 || size_t(urgent)!=queued.size() ||
+        lookups!=queued.size() || context<=0) return false;
+    size_t left=static_cast<size_t>(context);
+    const auto fits=[&](const auto& ids) {
+        if (ids.size()<8320 || ids.size()>left || left-ids.size()<256) return false;
+        left-=ids.size()+256;
+        return true;
+    };
+    if (!fits(current)) return false;
+    for (size_t i=0; i<queued.size(); ++i) {
+        const auto* next=queued[i];
+        if (!next || !fits(*next)) return false;
+        const auto common=[&](const auto& other) {
+            return std::equal(other.begin(),other.begin()+256,next->begin());
+        };
+        if (common(current)) return false;
+        for (size_t j=0; j<i; ++j) if (common(*queued[j])) return false;
+    }
+    return true;
 }
 
 // Reuse a completed, naturally occurring checkpoint preceding a chat

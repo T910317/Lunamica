@@ -57,6 +57,7 @@ struct StepStats {
     // resumed prefill, a nested short request, or a subsequent decode.
     int night_first_rows = 0;
     int night_used_rows = 0;
+    int ane_tail_parts = 0; // explicitly admitted continuation only
     int night_second_rows = 0; // armed only from the first native ANE boundary
 };
 

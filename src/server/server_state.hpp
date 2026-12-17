@@ -100,6 +100,7 @@ struct ServerState {
     std::mutex prefix_mtx;
     std::condition_variable prefix_ready;
     std::vector<const std::vector<int>*> prefix_pending;
+    size_t document_waiters = 0; // eligible subset of prefix_pending, same lock and lifetime
     std::mutex tok_cache_mtx;
     std::vector<Tokenizer::PrefixCacheEntry> tok_cache;
     uint64_t tok_cache_tick = 0;
