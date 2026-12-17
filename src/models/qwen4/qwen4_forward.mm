@@ -682,7 +682,7 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
             }
             hc.encode_inject_mix(enc, L.mlp_hc, hs[c], ys[c], xs[c], injs[c], Mc[c]);   // h += inject y, then the mixer
             q4m::barrier(enc);
-            if (has_sh && Mc[c] >= q4m::Moe::kRoutedMinRows) {
+            if (has_sh && (dims.mixed_moe ? moe.can_route_only(Mc[c]) : Mc[c] >= q4m::Moe::kRoutedMinRows)) {
                 to_ane(cb, enc, c, xs[c], D, q4m::AneProj::IN_X, static_cast<int>(li), q4m::AneProj::PACK_SH);
                 enc = new_enc(cb);
                 moe.encode_routed(enc, L.moe, xs[c], Mc[c]);
@@ -1054,7 +1054,7 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
         }
         hc.encode_inject_mix(enc, L.mlp_hc, hs[c], ys[c], xs[c], injs[c], Mc[c]);
         q4m::barrier(enc);
-        if (has_sh && Mc[c] >= q4m::Moe::kRoutedMinRows) {
+        if (has_sh && (dims.mixed_moe ? moe.can_route_only(Mc[c]) : Mc[c] >= q4m::Moe::kRoutedMinRows)) {
             to_ane(cb, enc, c, xs[c], D, q4m::AneProj::IN_X, static_cast<int>(li), q4m::AneProj::PACK_SH);
             enc = new_enc(cb);
             moe.encode_routed(enc, L.moe, xs[c], Mc[c]);
@@ -1379,7 +1379,8 @@ const float* Qwen4Model::forward(const int* tokens, int n_tokens, int* out_argma
     // With the ANE loaded, prefill runs two chunks at a time (run_pair) while at least ane_min tokens remain; the layer
     // activation dump and the stage profile run on the GPU only.
     if (I.ane && !I.ane->usable()) throw std::runtime_error("qwen4: ANE unavailable after failed drain");
-    const bool use_ane = I.ane != nullptr && !I.loop_ple_in_core && I.dump.n_slots == 0 && !I.prof_on &&
+    const bool use_ane = I.ane != nullptr && (!I.ane_long_only || n_tokens > 2 * chunk) &&
+                         !I.loop_ple_in_core && I.dump.n_slots == 0 && !I.prof_on &&
                          std::getenv("MOMETAL_QWEN4_CHUNK") == nullptr;
     int done = 0;
     for (; done < n_tokens;) {
@@ -1668,7 +1669,8 @@ const float* Qwen4Model::forward_multimodal(const int* tokens, int n_tokens, con
     std::fill(std::begin(I.prof_ms), std::end(I.prof_ms), 0.0);
 
     if (I.ane && !I.ane->usable()) throw std::runtime_error("qwen4: ANE unavailable after failed drain");
-    const bool use_ane = I.ane != nullptr && !I.loop_ple_in_core && I.dump.n_slots == 0 && !I.prof_on &&
+    const bool use_ane = I.ane != nullptr && (!I.ane_long_only || n_tokens > 2 * chunk) &&
+                         !I.loop_ple_in_core && I.dump.n_slots == 0 && !I.prof_on &&
                          std::getenv("MOMETAL_QWEN4_CHUNK") == nullptr;
 
     auto ensure_mrope_buf = [&](int batch_n) {

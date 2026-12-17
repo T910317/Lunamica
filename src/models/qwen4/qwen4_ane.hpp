@@ -33,7 +33,7 @@ public:
     // attention in-proj (2 Hq Dh + 2 Hkv Dh [+ (IH + 1) ID]), D (output of L_sh / L_out), and core_out dim (input of L_out).
     AneProj(id<MTLDevice> dev, const std::string& dir, const std::string& fmt, const std::vector<bool>& is_attn,
             const uint32_t channels[PLANES], int max_chunk, bool skip_bundle_check = false,
-            int dense_rows = 0, uint32_t index_channels = 0);
+            int dense_rows = 0, uint32_t index_channels = 0, bool shared = false);
     ~AneProj();
     AneProj(const AneProj&) = delete;
     AneProj& operator=(const AneProj&) = delete;

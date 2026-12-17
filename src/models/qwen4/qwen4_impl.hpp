@@ -448,6 +448,7 @@ struct Qwen4Model::Impl {
     // uses e, h, x, y, inject above).
     std::unique_ptr<q4m::AneProj> ane;
     int ane_min = 640;
+    bool ane_long_only = false;
     id e1 = nil, h1 = nil, x1 = nil, y1 = nil, inject1 = nil;
     id e2 = nil, h2 = nil, x2 = nil, y2 = nil, inject2 = nil;
 

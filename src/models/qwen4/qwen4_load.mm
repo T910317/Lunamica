@@ -229,7 +229,7 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
                   q4m::ht_requested(edit_opt.path)))
         throw std::runtime_error("qwen4: mixed weights cannot use drafts, loop or edit adapters");
     if (mixed_ane)
-        std::fprintf(stderr, "[qwen4] native 6/8-bit affine g64 + BF16, requesting f16 ANE projections; GPU MoE and PEFT\n");
+        std::fprintf(stderr, "[qwen4] native 6/8-bit affine g64 + BF16, requesting f16 ANE projections, GPU routed experts and PEFT\n");
     else if (mixed)
         std::fprintf(stderr, "[qwen4] native 6/8-bit affine g64 + BF16, disabling speculation, ANE and Tile288\n");
     I.pld_enabled = enable_pld && !mixed;
@@ -369,7 +369,7 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
                     if (fmt.empty()) throw std::runtime_error("no L0_in_<format>.mlmodelc in " + ane_cfg.dir);
                     ane_fmt_bg = fmt;
                     ane_bg = std::make_unique<q4m::AneProj>(dev, ane_cfg.dir, fmt, is_attn, ch_bg, max_chunk_bg,
-                                                             ane_cfg.verified, required_rows, qsa_ch);
+                                                             ane_cfg.verified, required_rows, qsa_ch, ane_cfg.verified_shared);
                 } catch (const std::exception& e) {
                     ane_err_bg = e.what();
                     ane_bg.reset();
@@ -748,6 +748,9 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
         if (ane_bg) {
             I.ane = std::move(ane_bg);
             I.ane_min = std::max(2, ane_cfg.min_tokens);
+            I.ane_long_only = mixed_ane && ane_cfg.long_only;
+            if (mixed_ane && ane_cfg.verified_shared && !I.moe.can_route_only(dm.max_rows))
+                throw std::runtime_error("qwen4: mixed ANE shared expert needs the enabled BM64 Metal kernels");
             I.e1 = buf(R * dm.D * 4, true);
             I.h1 = buf(R * dm.HC * dm.D * 4, false);
             I.x1 = buf(R * dm.D * 2, false);
@@ -880,6 +883,8 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
         if (!I.ane || !I.output_adapter.ready())
             throw std::runtime_error("qwen4: mixed ANE or output PEFT unavailable");
         info.quant_desc += ", ANE-f16-io-v1-r" + std::to_string(I.ane->rows());
+        if (I.ane->has_sh()) info.quant_desc += "-sh";
+        if (I.ane_long_only) info.quant_desc += "-long";
     }
     if (I.loop.active()) {
         const q4m::LoopConfig& lc = I.loop.config();

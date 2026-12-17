@@ -68,7 +68,7 @@ struct AneProj::Impl {
 
 AneProj::AneProj(id<MTLDevice> dev, const std::string& dir, const std::string& fmt, const std::vector<bool>& is_attn,
                  const uint32_t channels[PLANES], int max_chunk, bool skip_bundle_check,
-                 int dense_rows, uint32_t index_channels)
+                 int dense_rows, uint32_t index_channels, bool shared)
     : impl_(std::make_shared<Impl>()) {
     const auto t0 = std::chrono::steady_clock::now();
     Impl& I = *impl_;
@@ -85,9 +85,10 @@ AneProj::AneProj(id<MTLDevice> dev, const std::string& dir, const std::string& f
         }
         return n_layers > 0;
     };
-    // Mixed weights run the full 6/8-bit MoE on Metal. Do not mix in
-    // an accidental _sh_ pack or call the 4-bit routed-only encoder.
-    has_sh_ = !dense_rows && channels_[OUT_D] > 0 && all_exist("_sh_");
+    // Do not discover an unverified _sh_ family in a mixed model directory.
+    has_sh_ = (!dense_rows || shared) && channels_[OUT_D] > 0 && all_exist("_sh_");
+    if (dense_rows && shared && !has_sh_)
+        throw std::runtime_error("mixed ANE: missing verified f16 shared expert family");
     has_out_ = channels_[OUT_D] > 0 && channels_[IN_OUT] > 0 && all_exist("_out_");
     if (dense_rows && (!has_out_ || !skip_bundle_check || fmt != "f16"))
         throw std::runtime_error("mixed ANE: missing verified f16 output projection family");

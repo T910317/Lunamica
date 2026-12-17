@@ -117,13 +117,14 @@ def check_scores(result, peft, reference=None):
     return scores
 
 
-def check_dispatch(log, expected, peft=True):
+def check_dispatch(log, expected, peft=True, shared=False):
     # None means the packs must not load. [] means loaded but below threshold.
     loaded = [line for line in log.splitlines() if "[qwen4] ANE prefill:" in line]
     if expected is None:
         if loaded:
             raise AssertionError(f"unexpected pack load: {loaded}")
-    elif len(loaded) != 1 or not loaded[0].startswith(LOADED):
+    elif len(loaded) != 1 or not loaded[0].startswith(
+            "[qwen4] ANE prefill: 6 packs (f16, 256 rows, sh, out)" if shared else LOADED):
         raise AssertionError(f"missing or wrong pack family: {loaded}")
     actual = PROFILE.findall(log)
     if actual != (expected or []) or log.count("[qwen4 ane profile]") != len(actual):
@@ -140,7 +141,7 @@ def check_rejection(process, reason):
                              f"{process.stdout}\n{process.stderr}")
 
 
-def run(executable, root, extended=False, dump=False):
+def run(executable, root, extended=False, dump=False, routing=False):
     model, adapter, packs = root / "model", root / "adapter", root / "packs"
     mini.create_model(model, customize=nonzero_branches)
     mini.create_adapter(adapter)
@@ -151,6 +152,9 @@ def run(executable, root, extended=False, dump=False):
 
     def invoke(args, opt=True, peft=True, rejection=None, dump_dir=None):
         env = clean.copy()
+        if routing:
+            env.update(LUNAMICA_FAST_MOE="1", LUNAMICA_MIXED_TILE="1", LUNAMICA_MIXED_ANE_SHARED="1",
+                       LUNAMICA_MIXED_ANE_LONG="1", LUNAMICA_FAST_HEAD="1")
         if opt:
             env["LUNAMICA_MIXED_ANE"] = "1"
         if peft:
@@ -194,7 +198,16 @@ def run(executable, root, extended=False, dump=False):
             return
         expected = {**CASES, **EXTRA}[n] if directory == packs else None
         try:
-            check_dispatch(proc.stderr, expected, peft)
+            if expected is not None and routing and n <= 4096:
+                expected = []
+            check_dispatch(proc.stderr, expected, peft, routing)
+            actual = [int(v) for v in re.findall(r"\[qwen4 mixed ane\] (\d+) CoreML",proc.stderr)]
+            wanted = []
+            for group in expected or []:
+                chunks = [int(part) for part in group.split("+")]
+                wanted.append(2 * sum(((x+255)//256) * (len(chunks)-1+int(routing and x>=1536)) for x in chunks))
+            if actual != wanted:
+                raise AssertionError(f"expected {wanted} pack completions, got {actual}")
             result = json.loads(proc.stdout)
             scores = check_scores(result, peft, reference)
             if capture:
@@ -244,9 +257,10 @@ def main():
     parser.add_argument("executable", type=Path, help="integrated mometal CLI")
     parser.add_argument("--extended", action="store_true", help="QSA, exact boundaries and triple followed by pair")
     parser.add_argument("--dump", action="store_true", help="also check every argmax on 641 and 4097 rows (slower)")
+    parser.add_argument("--routing", action="store_true", help="long dispatch only, include eligible shared experts")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="ht01-ane-") as tmp:
-        run(args.executable.resolve(strict=True), Path(tmp).resolve(), args.extended, args.dump)
+        run(args.executable.resolve(strict=True), Path(tmp).resolve(), args.extended, args.dump, args.routing)
     print("PASS synthetic HT01 mixed Core ML dispatch and PEFT. Full checkpoint and ANE placement untested.")
 
 

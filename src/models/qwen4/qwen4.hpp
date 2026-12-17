@@ -244,6 +244,8 @@ struct Qwen4AneConfig {
     int min_tokens = 640;         // forward calls run on the ANE while at least this many of their tokens remain
     bool verified = false;        // true when caller already verified bundles via verify_ane_linear_packs
     int verified_rows = 0;        // mixed mode requires explicit, verified FP16 projection packs
+    bool verified_shared = false; // optional: all requested shared packs were in the verified plan
+    bool long_only = false;       // opt in only for calls large enough to start a triple
 };
 
 class Qwen4Model : public Model {

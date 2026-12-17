@@ -139,6 +139,22 @@ std::unique_ptr<Model> RuntimeContext::load_model(const ModelLoadConfig& cfg) {
                     acfg.format = lo.format;
                     acfg.verified = true;
                     acfg.verified_rows = lo.rows;
+                    if (mixed_ane) {
+                        const bool shared = q4m::ht_ane_opted(std::getenv("LUNAMICA_MIXED_ANE_SHARED"));
+                        const auto& tc = jcfg.contains("text_config") ? jcfg["text_config"] : jcfg;
+                        const auto layers = tc["num_hidden_layers"].as_int(0);
+                        size_t inputs = 0, outputs = 0, shared_layers = 0;
+                        for (const auto& p : lo.packs) {
+                            if (p.kind == AnePackKind::SwigluMlp) ++shared_layers;
+                            else if (p.name.ends_with("_in")) ++inputs;
+                            else if (p.name.ends_with("_out")) ++outputs;
+                        }
+                        if (layers <= 0 || inputs != static_cast<size_t>(layers) || inputs != outputs ||
+                            (shared && shared_layers != inputs))
+                            throw std::runtime_error("qwen4: mixed ANE needs a complete projection plan");
+                        acfg.verified_shared = shared;
+                        acfg.long_only = q4m::ht_ane_opted(std::getenv("LUNAMICA_MIXED_ANE_LONG"));
+                    }
                 } else if (mixed_ane) {
                     throw std::runtime_error("qwen4: mixed ANE pack verification failed: " + why);
                 } else {
