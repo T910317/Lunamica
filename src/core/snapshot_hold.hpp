@@ -50,6 +50,21 @@ bool edit_snapshot_room(const Ring& ring, size_t ordinary_limit, size_t budget, 
     return true;
 }
 
+// Even if some pages are shared, budget both prefixes in full and
+// reserve 256 tokens per tail (up to 159 prompt + 24 output + page slack).
+// Other live contexts still take precedence via ordinary KV eviction.
+inline bool document_pair_fits(int old, int next, int context) noexcept {
+    return old > 0 && next > 0 && int64_t(old) + int64_t(next) + 512 <= context;
+}
+
+// A second document may borrow another state buffer, never an ordinary
+// slot or another context's edit. Subtract only after testing the bound.
+inline bool keep_document_pair(const char* flag, bool next_document, bool previous_document,
+                               bool parent, bool pressure, size_t ordinary, size_t budget) noexcept {
+    return flag && flag[0] == '1' && flag[1] == '\0' && next_document && previous_document &&
+           parent && !pressure && ordinary && budget > ordinary && budget - ordinary >= 2;
+}
+
 // Only valid while a normal text snapshot still owns this exact path.
 // A normal duplicate supersedes the optional copy, even if it is older.
 template<class Ring, class Slot>

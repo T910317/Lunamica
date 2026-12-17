@@ -151,6 +151,7 @@ struct Qwen4Model::Impl {
             mtp.chain_cb = nil;
         }
         wait_pending_save();
+        discard_side(previous_document);
         discard_edit_snapshot();
         for (auto& s : ram_snapshots) {
             if (s.save_cb != nil) {
@@ -331,10 +332,12 @@ struct Qwen4Model::Impl {
     // This optional text checkpoint never participates in the ordinary
     // six-slot replacement, parked-reader generation or yield protocols.
     RamSnapshot edit_snapshot;
+    // Bounded alternative document. Its owner, pages and pending blit move
+    // together under infer_mtx. Ordinary chat entries cannot enter this slot.
+    RamSnapshot previous_document;
     bool edit_is_document = false;
     bool restored_document = false;
-    void discard_edit_snapshot() {
-        auto& s = edit_snapshot;
+    void discard_side(RamSnapshot& s) {
         if (s.save_cb != nil) {
             [(id<MTLCommandBuffer>)s.save_cb waitUntilCompleted];
             s.save_cb = nil;
@@ -343,27 +346,41 @@ struct Qwen4Model::Impl {
         kv_pool.release_pages(s.page_slots);
         mtp_pool.release_pages(s.mtp_page_slots);
         s = RamSnapshot{};
+    }
+
+    void discard_edit_snapshot() {
+        discard_side(edit_snapshot);
         edit_is_document = false;
     }
 
     void prune_edit_snapshot() {
+        if (previous_document.valid && !mi::edit_has_parent(ram_snapshots, previous_document))
+            discard_side(previous_document);
         if (edit_snapshot.valid && !mi::edit_has_parent(ram_snapshots, edit_snapshot))
             discard_edit_snapshot();
     }
 
     // reset_state() also has to drain reads before overwriting the source.
     // Check the completion status before releasing the command buffer.
-    void service_edit_snapshot(bool wait, bool shed) {
-        auto& s = edit_snapshot;
+    void service_side(RamSnapshot& s, bool wait, bool shed) {
         if (!s.valid) return;
+        auto release = [&]() {
+            if (&s == &edit_snapshot) discard_edit_snapshot();
+            else discard_side(s);
+        };
         if (shed || MemoryGovernor::instance().pressure() != MemoryPressureLevel::NORMAL) {
-            discard_edit_snapshot();
+            release();
             return;
         }
         if (wait && s.save_cb != nil)
             [(id<MTLCommandBuffer>)s.save_cb waitUntilCompleted];
-        if (!mi::state_bank::poll_capture_cb(s.save_cb, [&]() { discard_edit_snapshot(); })) return;
+        if (!mi::state_bank::poll_capture_cb(s.save_cb, release)) return;
         if (s.save_cb == nil) mi::state_bank::mark_buffer_volatile(s.state_buf);
+    }
+
+    void service_edit_snapshot(bool wait, bool shed) {
+        service_side(previous_document, wait, shed);
+        service_side(edit_snapshot, wait, shed);
     }
 
     bool service_snapshot_pressure_and_volatility() {

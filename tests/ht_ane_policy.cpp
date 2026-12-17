@@ -15,6 +15,22 @@ int main() {
     assert(mi::document_checkpoint(0, 6144, 12310, true, 6144) == 0);
     assert(mi::document_checkpoint(0, 6144, 12310, false, 2048) == 0);
     assert(mi::document_checkpoint(1, 6144, 12310, false, 6144) == 0);
+    assert(mi::document_pair_fits(12160, 12160, 65536));
+    assert(!mi::document_pair_fits(12160, 12160, 16384));
+    assert(mi::document_pair_fits(8192, 8192, 16896));
+    assert(!mi::document_pair_fits(8192, 8192, 16895));
+    assert(!mi::document_pair_fits(0, 8192, 16896));
+    assert(!mi::document_pair_fits(INT32_MAX, INT32_MAX, INT32_MAX));
+    // The optional second copy cannot take an ordinary slot, and remains
+    // ineligible if it would compete with the edit path or pressure guard.
+    for (auto flag : flags) {
+        for (int bits = 0; bits < 16; ++bits) {
+            for (size_t budget : {0u, 6u, 7u, 8u, 9u}) {
+                const bool ok = mi::keep_document_pair(flag,bits&1,bits&2,bits&4,bits&8,6,budget);
+                assert(ok == (flag && std::string(flag) == "1" && bits==7 && budget>=8));
+            }
+        }
+    }
     for (auto flag : flags) {
         bool enabled = flag && std::string(flag) == "1";
         for (const auto& path : {"", "off", "none", "auto", "./packs"}) {
