@@ -60,6 +60,10 @@ std::unique_ptr<Model> RuntimeContext::load_model(const ModelLoadConfig& cfg) {
     Json jcfg = parse_json(read_file_to_string(dir + "/config.json"));
     const std::string mtype = jcfg["model_type"].as_string();
 
+    const bool local = q4m::ht_ane_opted(std::getenv("LUNAMICA_LOCAL"));
+    if (local && mtype != "qwen4_moe" && mtype != "qwen4_moe_text")
+        throw std::runtime_error("此版 App 僅支援 Qwen4 MoE，請選擇相容的 MLX 資料夾。");
+
     if (mtype == "qwen3_5" || mtype == "qwen3_5_text") {
         const int q_depth = (cfg.mtp_depth > 0) ? cfg.mtp_depth : 5;
         return std::make_unique<Qwen38Model>(
@@ -82,6 +86,8 @@ std::unique_ptr<Model> RuntimeContext::load_model(const ModelLoadConfig& cfg) {
         const bool mixed = q4m::ht_mixed(jcfg);
         const std::string fmt = (cfg.ane_tag == "auto" || cfg.ane_tag.empty()) ? "f16" : cfg.ane_tag;
         const char* adapter = std::getenv("LUNAMICA_OUTPUT_PEFT");
+        if (local && !mixed && (q4m::ht_requested(cfg.ane_dir) || (adapter && *adapter)))
+            throw std::runtime_error("NPU 與輸出層補丁限混合 6/8-bit 模型。4-bit 請使用 GPU 並清除補丁。");
         const bool mixed_ane = mixed && q4m::ht_ane_request(std::getenv("LUNAMICA_MIXED_ANE"),
             cfg.ane_dir, fmt, q4_kv_bits, cfg.enable_pld, adapter && *adapter);
         const bool models_off = (mixed && !mixed_ane) || cfg.ane_dir == "off" || cfg.ane_dir == "none";
@@ -128,11 +134,16 @@ std::unique_ptr<Model> RuntimeContext::load_model(const ModelLoadConfig& cfg) {
                 const std::string pdir = auto_dir ? default_ane_linear_dir(dir, lo.format, q4_ane_rows) : cfg.ane_dir;
                 std::string why;
                 bool ok = verify_ane_linear_packs(lo, pdir, &why);
-                if (!ok && auto_dir) {
+                // Only the explicit local launcher owns its per-user cache. Keep
+                // ordinary user-supplied pack directories strictly verification-only.
+                const bool prepare = local && mixed_ane;
+                if (!ok && (auto_dir || prepare)) {
                     lo.out_dir = pdir;
+                    if (prepare) std::fprintf(stderr, "[lunamica] 正在本機建立 Core ML 投影，首次啟動需要一些時間。\n");
                     const AneBuildResult br = build_ane_linear_packs(lo);
                     ok = br.ok;
                     if (!ok) why = br.error;
+                    else if (prepare) ok = verify_ane_linear_packs(lo, pdir, &why);
                 }
                 if (ok) {
                     acfg.dir = pdir;
