@@ -8,6 +8,7 @@
 #include "metal_ctx.hpp"
 #include "qwen38.hpp"
 #include "qwen4.hpp"
+#include "ht_config.hpp"
 #include "safetensors.hpp"
 
 #include <cstdio>
@@ -77,7 +78,10 @@ std::unique_ptr<Model> RuntimeContext::load_model(const ModelLoadConfig& cfg) {
         }
         const int q4_kv_bits = cfg.kv_bits_explicit ? cfg.kv_bits : 8;
         Qwen4AneConfig acfg;
-        const bool models_off = (cfg.ane_dir == "off" || cfg.ane_dir == "none");
+        const bool mixed = q4m::ht_mixed(jcfg);
+        if (mixed && q4m::ht_requested(cfg.ane_dir))
+            throw std::runtime_error("qwen4: native mixed weights require --ane-models off");
+        const bool models_off = mixed || cfg.ane_dir == "off" || cfg.ane_dir == "none";
         if (cfg.ane_share_explicit && cfg.ane_share_layers > 0) {
             std::fprintf(stderr,
                          "[mometal] Note: Qwen4 has no single-copy --ane-share; it uses the separate-copy CoreML path "
@@ -202,6 +206,8 @@ std::string read_text_file(const std::string& path) {
 }
 
 std::vector<AneLinearPack> discover_qwen4_ane_linear_packs(const std::string& model_dir) {
+    if (q4m::ht_mixed(parse_json(read_file_to_string(model_dir + "/config.json"))))
+        throw std::runtime_error("qwen4: ANE packing unavailable for mixed weights");
     return qwen4_ane_linear_packs(model_dir);
 }
 

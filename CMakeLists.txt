@@ -374,6 +374,11 @@ if(MOMETAL_HAS_METAL_RC EQUAL 0 AND MOMETAL_HAS_METALLIB_RC EQUAL 0)
     install(FILES ${MOMETAL_METALLIBS} DESTINATION share/mometal/shaders)
 endif()
 
+add_executable(lunamica_chat_budget EXCLUDE_FROM_ALL src/cli/chat_budget.cpp)
+target_link_libraries(lunamica_chat_budget PRIVATE mometal_host)
+mometal_target_defaults(lunamica_chat_budget)
+target_compile_options(lunamica_chat_budget PRIVATE -Werror)
+
 include(CTest)
 if(BUILD_TESTING)
     # Host tests: headers plus the sampler. No model weights, no GPU.

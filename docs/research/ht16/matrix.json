@@ -1,0 +1,226 @@
+{
+  "aic1": {
+    "turns": [4, 3, 1], "invites": 0, "parked": 0,
+    "rows": {
+      "g00": {"answer": ["get_room", {}], "arrival": 0.0971156, "hash": "17df9639331e5ae1c76221c76a627a4940c02d813f79ec20c2ee85aa8fdc3905", "headers": 4.1106, "hit": 168, "valid": true, "wall": 4.3712},
+      "g01": {"answer": ["get_weather", {"city": "高雄"}], "arrival": 0.1371473, "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20", "headers": 5.4643, "hit": 176, "valid": true, "wall": 5.8967},
+      "g02": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 10}], "arrival": 0.1771575, "hash": "c703cddeb04419083047d5d869ab7f2cc64655cad97dbb2c5a75d10e69f50c49", "headers": 7.1807, "hit": 225, "valid": true, "wall": 8.0098},
+      "g03": {"answer": "341861", "arrival": 0.008108, "hash": "c11b2f6cf1da5364474153c719477523f2d7f15eedebeb229f6586279c67e68c", "headers": 1.2814, "hit": 0, "valid": true, "wall": 1.4852},
+      "g04": {"answer": ["get_room", {}], "arrival": 0.217104, "hash": "c38a649a6556bad2c7162e026689ee6cc949a8e158cf80c5c030721142face13", "headers": 1.4836, "hit": 0, "valid": true, "wall": 1.9831},
+      "g05": {"answer": ["get_weather", {"city": "台中"}], "arrival": 0.2571214, "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf", "headers": 1.9442, "hit": 0, "valid": true, "wall": 2.6292},
+      "g06": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 14}], "arrival": 0.2971017, "hash": "141c1b788368c709b38a09d4c3d134bf9bf0fb2d9c49b06da83858cf6439ad58", "headers": 4.1727, "hit": 0, "valid": true, "wall": 5.3033},
+      "g07": {"answer": "341909", "arrival": 0.0543898, "hash": "5438ca8cb8f2e3ec76ee5f4ea10fe432eaa43818c43eb22a1596c316663e8000", "headers": 1.4408, "hit": 0, "valid": true, "wall": 1.6449},
+      "host": {"answer": "849696,888537,621719", "arrival": 0.0, "hash": "365187cb27d242eadeb4cfdf2668b5d672c65f4477e01445cddd22148a21f4ab", "headers": 0.0013, "hit": 0, "valid": true, "wall": 12.045}
+    }
+  },
+  "aic2": {
+    "turns": [4, 3, 1], "invites": 0, "parked": 0,
+    "rows": {
+      "g00": {"answer": ["get_room", {}], "arrival": 0.0977567, "hash": "cd87d3771bb5638e1ff7d0f88864250fcbf0a59a3f9d1377a13e6ad213bd5642", "headers": 1.6038, "hit": 0, "valid": true, "wall": 2.1074},
+      "g01": {"answer": ["get_weather", {"city": "高雄"}], "arrival": 0.1378131, "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20", "headers": 7.633, "hit": 176, "valid": true, "wall": 8.0684},
+      "g02": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 13}], "arrival": 0.1777715, "hash": "fd31a7f477c556f2fd1926bee249f2784c358ead7bd7cabff5f064325bc741e3", "headers": 4.0368, "hit": 0, "valid": true, "wall": 5.1742},
+      "g03": {"answer": "341951", "arrival": 0.007825, "hash": "75d55965a600a26cafdb8b4184d1bcb85c82cc00d836f1f2dc488e82c529b2f8", "headers": 1.279, "hit": 0, "valid": true, "wall": 1.4846},
+      "g04": {"answer": ["get_room", {}], "arrival": 0.2177632, "hash": "ecbb8322233d4ff21027bd12f85ab443bc5c0ff5744d253de6c94a202b67091d", "headers": 5.1358, "hit": 168, "valid": true, "wall": 5.3965},
+      "g05": {"answer": ["get_weather", {"city": "台中"}], "arrival": 0.2577527, "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf", "headers": 1.9487, "hit": 0, "valid": true, "wall": 2.6371},
+      "g06": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 17}], "arrival": 0.297757, "hash": "3faac3d42ffc3a532a6cf6f3788dcf56e4743f24b42f80105cc25a931abc9f8f", "headers": 5.3176, "hit": 225, "valid": true, "wall": 6.1488},
+      "g07": {"answer": "341999", "arrival": 0.0478459, "hash": "c8d3845ec1325c6d201103bcee16c47608370a6e623233b9b33e12c20adfdf00", "headers": 1.4462, "hit": 0, "valid": true, "wall": 1.6522},
+      "host": {"answer": "480896,880497,297587", "arrival": 0.0, "hash": "3ff285c358cd3bed917b1f230b3929e7094de6c8e25c2cfbed86463c2e1c22fe", "headers": 0.0013, "hit": 0, "valid": true, "wall": 12.0671}
+    }
+  },
+  "aiw1": {
+    "turns": [4, 3, 1], "invites": 0, "parked": 0,
+    "rows": {
+      "g00": {"answer": ["get_room", {}], "arrival": 0.0978055, "hash": "17df9639331e5ae1c76221c76a627a4940c02d813f79ec20c2ee85aa8fdc3905", "headers": 5.9999, "hit": 168, "valid": true, "wall": 6.2593},
+      "g01": {"answer": ["get_weather", {"city": "高雄"}], "arrival": 0.1377317, "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20", "headers": 5.5237, "hit": 176, "valid": true, "wall": 5.9589},
+      "g02": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 10}], "arrival": 0.177728, "hash": "c703cddeb04419083047d5d869ab7f2cc64655cad97dbb2c5a75d10e69f50c49", "headers": 4.655, "hit": 225, "valid": true, "wall": 5.4826},
+      "g03": {"answer": "341861", "arrival": 0.007832, "hash": "c11b2f6cf1da5364474153c719477523f2d7f15eedebeb229f6586279c67e68c", "headers": 1.28, "hit": 0, "valid": true, "wall": 1.4838},
+      "g04": {"answer": ["get_room", {}], "arrival": 0.2177525, "hash": "c38a649a6556bad2c7162e026689ee6cc949a8e158cf80c5c030721142face13", "headers": 7.4612, "hit": 168, "valid": true, "wall": 7.7198},
+      "g05": {"answer": ["get_weather", {"city": "台中"}], "arrival": 0.2577236, "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf", "headers": 1.4405, "hit": 0, "valid": true, "wall": 2.1223},
+      "g06": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 14}], "arrival": 0.2977302, "hash": "141c1b788368c709b38a09d4c3d134bf9bf0fb2d9c49b06da83858cf6439ad58", "headers": 2.0836, "hit": 0, "valid": true, "wall": 3.2146},
+      "g07": {"answer": "341909", "arrival": 0.05779, "hash": "5438ca8cb8f2e3ec76ee5f4ea10fe432eaa43818c43eb22a1596c316663e8000", "headers": 1.435, "hit": 0, "valid": true, "wall": 1.6391},
+      "host": {"answer": "849696,888537,621719", "arrival": 0.0, "hash": "365187cb27d242eadeb4cfdf2668b5d672c65f4477e01445cddd22148a21f4ab", "headers": 0.0014, "hit": 0, "valid": true, "wall": 11.7925}
+    }
+  },
+  "aiw2": {
+    "turns": [4, 3, 1], "invites": 0, "parked": 0,
+    "rows": {
+      "g00": {"answer": ["get_room", {}], "arrival": 0.0978357, "hash": "cd87d3771bb5638e1ff7d0f88864250fcbf0a59a3f9d1377a13e6ad213bd5642", "headers": 1.6091, "hit": 168, "valid": true, "wall": 1.8686},
+      "g01": {"answer": ["get_weather", {"city": "高雄"}], "arrival": 0.1341578, "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20", "headers": 5.1346, "hit": 0, "valid": true, "wall": 5.8219},
+      "g02": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 13}], "arrival": 0.1778235, "hash": "fd31a7f477c556f2fd1926bee249f2784c358ead7bd7cabff5f064325bc741e3", "headers": 1.7901, "hit": 0, "valid": true, "wall": 2.927},
+      "g03": {"answer": "341951", "arrival": 0.0078772, "hash": "75d55965a600a26cafdb8b4184d1bcb85c82cc00d836f1f2dc488e82c529b2f8", "headers": 1.2847, "hit": 0, "valid": true, "wall": 1.4896},
+      "g04": {"answer": ["get_room", {}], "arrival": 0.2178044, "hash": "ecbb8322233d4ff21027bd12f85ab443bc5c0ff5744d253de6c94a202b67091d", "headers": 7.5065, "hit": 168, "valid": true, "wall": 7.7686},
+      "g05": {"answer": ["get_weather", {"city": "台中"}], "arrival": 0.2578057, "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf", "headers": 5.6997, "hit": 176, "valid": true, "wall": 6.139},
+      "g06": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 17}], "arrival": 0.2978033, "hash": "3faac3d42ffc3a532a6cf6f3788dcf56e4743f24b42f80105cc25a931abc9f8f", "headers": 4.134, "hit": 225, "valid": true, "wall": 4.9694},
+      "g07": {"answer": "341999", "arrival": 0.0505529, "hash": "c8d3845ec1325c6d201103bcee16c47608370a6e623233b9b33e12c20adfdf00", "headers": 1.4482, "hit": 0, "valid": true, "wall": 1.6546},
+      "host": {"answer": "480896,880497,297587", "arrival": 0.0, "hash": "3ff285c358cd3bed917b1f230b3929e7094de6c8e25c2cfbed86463c2e1c22fe", "headers": 0.0013, "hit": 0, "valid": true, "wall": 11.8561}
+    }
+  },
+  "asc1": {
+    "turns": [3, 3, 2], "invites": 0, "parked": 1,
+    "rows": {
+      "g00": {"answer": ["get_room", {}], "arrival": 0.097788, "hash": "17df9639331e5ae1c76221c76a627a4940c02d813f79ec20c2ee85aa8fdc3905", "headers": 4.7483, "hit": 0, "valid": true, "wall": 5.2518},
+      "g01": {"answer": ["get_weather", {"city": "高雄"}], "arrival": 0.1777674, "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20", "headers": 3.9832, "hit": 0, "valid": true, "wall": 4.6667},
+      "g02": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 10}], "arrival": 0.2577641, "hash": "c703cddeb04419083047d5d869ab7f2cc64655cad97dbb2c5a75d10e69f50c49", "headers": 1.4473, "hit": 0, "valid": true, "wall": 2.5806},
+      "g03": {"answer": "341861", "arrival": 0.007815, "hash": "c11b2f6cf1da5364474153c719477523f2d7f15eedebeb229f6586279c67e68c", "headers": 1.2822, "hit": 0, "valid": true, "wall": 1.4877},
+      "g04": {"answer": ["get_room", {}], "arrival": 0.1378184, "hash": "c38a649a6556bad2c7162e026689ee6cc949a8e158cf80c5c030721142face13", "headers": 7.3701, "hit": 168, "valid": true, "wall": 7.6296},
+      "g05": {"answer": ["get_weather", {"city": "台中"}], "arrival": 0.2177609, "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf", "headers": 7.5507, "hit": 0, "valid": true, "wall": 12.1003},
+      "g06": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 14}], "arrival": 0.2977635, "hash": "141c1b788368c709b38a09d4c3d134bf9bf0fb2d9c49b06da83858cf6439ad58", "headers": 5.0531, "hit": 225, "valid": true, "wall": 5.8822},
+      "g07": {"answer": "341909", "arrival": 0.0578332, "hash": "5438ca8cb8f2e3ec76ee5f4ea10fe432eaa43818c43eb22a1596c316663e8000", "headers": 1.4393, "hit": 0, "valid": true, "wall": 1.6458},
+      "host": {"answer": "849696,888537,621719", "arrival": 0.0, "hash": "365187cb27d242eadeb4cfdf2668b5d672c65f4477e01445cddd22148a21f4ab", "headers": 0.0013, "hit": 0, "valid": true, "wall": 12.3014}
+    }
+  },
+  "asc2": {
+    "turns": [4, 3, 1], "invites": 0, "parked": 0,
+    "rows": {
+      "g00": {"answer": ["get_room", {}], "arrival": 0.0977926, "hash": "cd87d3771bb5638e1ff7d0f88864250fcbf0a59a3f9d1377a13e6ad213bd5642", "headers": 7.8772, "hit": 168, "valid": true, "wall": 8.1387},
+      "g01": {"answer": ["get_weather", {"city": "高雄"}], "arrival": 0.1777875, "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20", "headers": 1.5291, "hit": 0, "valid": true, "wall": 2.2205},
+      "g02": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 13}], "arrival": 0.2577818, "hash": "fd31a7f477c556f2fd1926bee249f2784c358ead7bd7cabff5f064325bc741e3", "headers": 2.1417, "hit": 0, "valid": true, "wall": 3.2839},
+      "g03": {"answer": "341951", "arrival": 0.0078418, "hash": "75d55965a600a26cafdb8b4184d1bcb85c82cc00d836f1f2dc488e82c529b2f8", "headers": 1.2837, "hit": 0, "valid": true, "wall": 1.4899},
+      "g04": {"answer": ["get_room", {}], "arrival": 0.1378298, "hash": "ecbb8322233d4ff21027bd12f85ab443bc5c0ff5744d253de6c94a202b67091d", "headers": 6.0049, "hit": 0, "valid": true, "wall": 6.5101},
+      "g05": {"answer": ["get_weather", {"city": "台中"}], "arrival": 0.2177863, "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf", "headers": 5.4858, "hit": 176, "valid": true, "wall": 5.923},
+      "g06": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 17}], "arrival": 0.2977858, "hash": "3faac3d42ffc3a532a6cf6f3788dcf56e4743f24b42f80105cc25a931abc9f8f", "headers": 4.5678, "hit": 225, "valid": true, "wall": 5.4038},
+      "g07": {"answer": "341999", "arrival": 0.0542128, "hash": "c8d3845ec1325c6d201103bcee16c47608370a6e623233b9b33e12c20adfdf00", "headers": 1.4452, "hit": 0, "valid": true, "wall": 1.6514},
+      "host": {"answer": "480896,880497,297587", "arrival": 0.0, "hash": "3ff285c358cd3bed917b1f230b3929e7094de6c8e25c2cfbed86463c2e1c22fe", "headers": 0.0013, "hit": 0, "valid": true, "wall": 12.1072}
+    }
+  },
+  "asw1": {
+    "turns": [5, 3], "invites": 0, "parked": 0,
+    "rows": {
+      "g00": {"answer": ["get_room", {}], "arrival": 0.0978395, "hash": "17df9639331e5ae1c76221c76a627a4940c02d813f79ec20c2ee85aa8fdc3905", "headers": 1.6029, "hit": 168, "valid": true, "wall": 1.8622},
+      "g01": {"answer": ["get_weather", {"city": "高雄"}], "arrival": 0.1777855, "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20", "headers": 1.783, "hit": 0, "valid": true, "wall": 2.4699},
+      "g02": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 10}], "arrival": 0.2577778, "hash": "c703cddeb04419083047d5d869ab7f2cc64655cad97dbb2c5a75d10e69f50c49", "headers": 2.3907, "hit": 0, "valid": true, "wall": 3.5286},
+      "g03": {"answer": "341861", "arrival": 0.0078676, "hash": "c11b2f6cf1da5364474153c719477523f2d7f15eedebeb229f6586279c67e68c", "headers": 1.2811, "hit": 0, "valid": true, "wall": 1.4847},
+      "g04": {"answer": ["get_room", {}], "arrival": 0.1377765, "hash": "c38a649a6556bad2c7162e026689ee6cc949a8e158cf80c5c030721142face13", "headers": 4.9723, "hit": 168, "valid": true, "wall": 5.2316},
+      "g05": {"answer": ["get_weather", {"city": "台中"}], "arrival": 0.2177834, "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf", "headers": 5.9922, "hit": 176, "valid": true, "wall": 6.4299},
+      "g06": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 14}], "arrival": 0.2977753, "hash": "141c1b788368c709b38a09d4c3d134bf9bf0fb2d9c49b06da83858cf6439ad58", "headers": 5.0728, "hit": 225, "valid": true, "wall": 5.9104},
+      "g07": {"answer": "341909", "arrival": 0.0520754, "hash": "5438ca8cb8f2e3ec76ee5f4ea10fe432eaa43818c43eb22a1596c316663e8000", "headers": 1.4417, "hit": 0, "valid": true, "wall": 1.647},
+      "host": {"answer": "849696,888537,621719", "arrival": 0.0, "hash": "365187cb27d242eadeb4cfdf2668b5d672c65f4477e01445cddd22148a21f4ab", "headers": 0.0012, "hit": 0, "valid": true, "wall": 11.8229}
+    }
+  },
+  "asw2": {
+    "turns": [3, 4, 1], "invites": 0, "parked": 0,
+    "rows": {
+      "g00": {"answer": ["get_room", {}], "arrival": 0.0914804, "hash": "cd87d3771bb5638e1ff7d0f88864250fcbf0a59a3f9d1377a13e6ad213bd5642", "headers": 4.0665, "hit": 168, "valid": true, "wall": 4.3254},
+      "g01": {"answer": ["get_weather", {"city": "高雄"}], "arrival": 0.1777716, "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20", "headers": 4.2407, "hit": 0, "valid": true, "wall": 4.9245},
+      "g02": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 13}], "arrival": 0.2577591, "hash": "fd31a7f477c556f2fd1926bee249f2784c358ead7bd7cabff5f064325bc741e3", "headers": 1.4479, "hit": 0, "valid": true, "wall": 2.5799},
+      "g03": {"answer": "341951", "arrival": 0.0079346, "hash": "75d55965a600a26cafdb8b4184d1bcb85c82cc00d836f1f2dc488e82c529b2f8", "headers": 1.2856, "hit": 0, "valid": true, "wall": 1.4901},
+      "g04": {"answer": ["get_room", {}], "arrival": 0.1378323, "hash": "ecbb8322233d4ff21027bd12f85ab443bc5c0ff5744d253de6c94a202b67091d", "headers": 4.9651, "hit": 168, "valid": true, "wall": 5.2236},
+      "g05": {"answer": ["get_weather", {"city": "台中"}], "arrival": 0.2177878, "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf", "headers": 5.1443, "hit": 176, "valid": true, "wall": 5.5812},
+      "g06": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 17}], "arrival": 0.2977428, "hash": "3faac3d42ffc3a532a6cf6f3788dcf56e4743f24b42f80105cc25a931abc9f8f", "headers": 6.8238, "hit": 225, "valid": true, "wall": 7.6514},
+      "g07": {"answer": "341999", "arrival": 0.0578274, "hash": "c8d3845ec1325c6d201103bcee16c47608370a6e623233b9b33e12c20adfdf00", "headers": 1.4417, "hit": 0, "valid": true, "wall": 1.6465},
+      "host": {"answer": "480896,880497,297587", "arrival": 0.0, "hash": "3ff285c358cd3bed917b1f230b3929e7094de6c8e25c2cfbed86463c2e1c22fe", "headers": 0.0014, "hit": 0, "valid": true, "wall": 11.8045}
+    }
+  },
+  "bic1": {
+    "turns": [4, 4], "invites": 1, "parked": 0,
+    "rows": {
+      "g00": {"answer": ["get_room", {}], "arrival": 0.097789, "hash": "17df9639331e5ae1c76221c76a627a4940c02d813f79ec20c2ee85aa8fdc3905", "headers": 6.0159, "hit": 0, "valid": true, "wall": 6.5188},
+      "g01": {"answer": ["get_weather", {"city": "高雄"}], "arrival": 0.1378353, "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20", "headers": 5.5399, "hit": 176, "valid": true, "wall": 5.9737},
+      "g02": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 10}], "arrival": 0.1777867, "hash": "c703cddeb04419083047d5d869ab7f2cc64655cad97dbb2c5a75d10e69f50c49", "headers": 2.2083, "hit": 0, "valid": true, "wall": 3.3438},
+      "g03": {"answer": "341861", "arrival": 0.0078634, "hash": "c11b2f6cf1da5364474153c719477523f2d7f15eedebeb229f6586279c67e68c", "headers": 1.2799, "hit": 0, "valid": true, "wall": 1.4864},
+      "g04": {"answer": ["get_room", {}], "arrival": 0.2177786, "hash": "c38a649a6556bad2c7162e026689ee6cc949a8e158cf80c5c030721142face13", "headers": 6.4, "hit": 168, "valid": true, "wall": 6.6596},
+      "g05": {"answer": ["get_weather", {"city": "台中"}], "arrival": 0.2577712, "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf", "headers": 1.4441, "hit": 0, "valid": true, "wall": 2.1263},
+      "g06": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 14}], "arrival": 0.2977895, "hash": "141c1b788368c709b38a09d4c3d134bf9bf0fb2d9c49b06da83858cf6439ad58", "headers": 4.5457, "hit": 225, "valid": true, "wall": 5.378},
+      "g07": {"answer": "341909", "arrival": 0.0578403, "hash": "5438ca8cb8f2e3ec76ee5f4ea10fe432eaa43818c43eb22a1596c316663e8000", "headers": 1.4381, "hit": 0, "valid": true, "wall": 1.6427},
+      "host": {"answer": "849696,888537,621719", "arrival": 0.0, "hash": "365187cb27d242eadeb4cfdf2668b5d672c65f4477e01445cddd22148a21f4ab", "headers": 0.0014, "hit": 0, "valid": true, "wall": 12.0594}
+    }
+  },
+  "bic2": {
+    "turns": [4, 4], "invites": 1, "parked": 0,
+    "rows": {
+      "g00": {"answer": ["get_room", {}], "arrival": 0.0913762, "hash": "cd87d3771bb5638e1ff7d0f88864250fcbf0a59a3f9d1377a13e6ad213bd5642", "headers": 1.6125, "hit": 0, "valid": true, "wall": 2.1165},
+      "g01": {"answer": ["get_weather", {"city": "高雄"}], "arrival": 0.1378325, "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20", "headers": 4.7967, "hit": 0, "valid": true, "wall": 5.4848},
+      "g02": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 13}], "arrival": 0.1777819, "hash": "fd31a7f477c556f2fd1926bee249f2784c358ead7bd7cabff5f064325bc741e3", "headers": 2.0309, "hit": 0, "valid": true, "wall": 3.1731},
+      "g03": {"answer": "341951", "arrival": 0.0078383, "hash": "75d55965a600a26cafdb8b4184d1bcb85c82cc00d836f1f2dc488e82c529b2f8", "headers": 1.2802, "hit": 0, "valid": true, "wall": 1.4859},
+      "g04": {"answer": ["get_room", {}], "arrival": 0.2177828, "hash": "ecbb8322233d4ff21027bd12f85ab443bc5c0ff5744d253de6c94a202b67091d", "headers": 4.4543, "hit": 168, "valid": true, "wall": 4.7152},
+      "g05": {"answer": ["get_weather", {"city": "台中"}], "arrival": 0.257771, "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf", "headers": 6.2023, "hit": 176, "valid": true, "wall": 6.6363},
+      "g06": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 17}], "arrival": 0.289441, "hash": "3faac3d42ffc3a532a6cf6f3788dcf56e4743f24b42f80105cc25a931abc9f8f", "headers": 5.3343, "hit": 225, "valid": true, "wall": 6.1695},
+      "g07": {"answer": "341999", "arrival": 0.0519179, "hash": "c8d3845ec1325c6d201103bcee16c47608370a6e623233b9b33e12c20adfdf00", "headers": 1.4436, "hit": 0, "valid": true, "wall": 1.6506},
+      "host": {"answer": "480896,880497,297587", "arrival": 0.0, "hash": "3ff285c358cd3bed917b1f230b3929e7094de6c8e25c2cfbed86463c2e1c22fe", "headers": 0.0011, "hit": 0, "valid": true, "wall": 12.0689}
+    }
+  },
+  "biw1": {
+    "turns": [3, 5], "invites": 2, "parked": 0,
+    "rows": {
+      "g00": {"answer": ["get_room", {}], "arrival": 0.099682, "hash": "17df9639331e5ae1c76221c76a627a4940c02d813f79ec20c2ee85aa8fdc3905", "headers": 6.2674, "hit": 168, "valid": true, "wall": 6.5262},
+      "g01": {"answer": ["get_weather", {"city": "高雄"}], "arrival": 0.1396365, "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20", "headers": 5.7937, "hit": 176, "valid": true, "wall": 6.2267},
+      "g02": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 10}], "arrival": 0.1796215, "hash": "c703cddeb04419083047d5d869ab7f2cc64655cad97dbb2c5a75d10e69f50c49", "headers": 1.526, "hit": 0, "valid": true, "wall": 2.6575},
+      "g03": {"answer": "341861", "arrival": 0.0112019, "hash": "c11b2f6cf1da5364474153c719477523f2d7f15eedebeb229f6586279c67e68c", "headers": 1.2837, "hit": 0, "valid": true, "wall": 1.4872},
+      "g04": {"answer": ["get_room", {}], "arrival": 0.2196275, "hash": "c38a649a6556bad2c7162e026689ee6cc949a8e158cf80c5c030721142face13", "headers": 5.454, "hit": 168, "valid": true, "wall": 5.7125},
+      "g05": {"answer": ["get_weather", {"city": "台中"}], "arrival": 0.2596441, "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf", "headers": 4.7312, "hit": 0, "valid": true, "wall": 5.4129},
+      "g06": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 14}], "arrival": 0.2996309, "hash": "141c1b788368c709b38a09d4c3d134bf9bf0fb2d9c49b06da83858cf6439ad58", "headers": 3.8605, "hit": 225, "valid": true, "wall": 4.6896},
+      "g07": {"answer": "341909", "arrival": 0.0596687, "hash": "5438ca8cb8f2e3ec76ee5f4ea10fe432eaa43818c43eb22a1596c316663e8000", "headers": 1.4401, "hit": 0, "valid": true, "wall": 1.6446},
+      "host": {"answer": "849696,888537,621719", "arrival": 0.0, "hash": "365187cb27d242eadeb4cfdf2668b5d672c65f4477e01445cddd22148a21f4ab", "headers": 0.0013, "hit": 0, "valid": true, "wall": 11.8011}
+    }
+  },
+  "biw2": {
+    "turns": [3, 5], "invites": 2, "parked": 0,
+    "rows": {
+      "g00": {"answer": ["get_room", {}], "arrival": 0.0978208, "hash": "cd87d3771bb5638e1ff7d0f88864250fcbf0a59a3f9d1377a13e6ad213bd5642", "headers": 6.0178, "hit": 168, "valid": true, "wall": 6.2781},
+      "g01": {"answer": ["get_weather", {"city": "高雄"}], "arrival": 0.1377848, "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20", "headers": 5.5407, "hit": 176, "valid": true, "wall": 5.9762},
+      "g02": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 13}], "arrival": 0.1777764, "hash": "fd31a7f477c556f2fd1926bee249f2784c358ead7bd7cabff5f064325bc741e3", "headers": 3.9797, "hit": 225, "valid": true, "wall": 4.8094},
+      "g03": {"answer": "341951", "arrival": 0.0078515, "hash": "75d55965a600a26cafdb8b4184d1bcb85c82cc00d836f1f2dc488e82c529b2f8", "headers": 1.2812, "hit": 0, "valid": true, "wall": 1.487},
+      "g04": {"answer": ["get_room", {}], "arrival": 0.2177728, "hash": "ecbb8322233d4ff21027bd12f85ab443bc5c0ff5744d253de6c94a202b67091d", "headers": 6.1593, "hit": 168, "valid": true, "wall": 6.4196},
+      "g05": {"answer": ["get_weather", {"city": "台中"}], "arrival": 0.2577675, "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf", "headers": 4.731, "hit": 0, "valid": true, "wall": 5.4201},
+      "g06": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 17}], "arrival": 0.2977688, "hash": "3faac3d42ffc3a532a6cf6f3788dcf56e4743f24b42f80105cc25a931abc9f8f", "headers": 1.4042, "hit": 0, "valid": true, "wall": 2.5366},
+      "g07": {"answer": "341999", "arrival": 0.0548357, "hash": "c8d3845ec1325c6d201103bcee16c47608370a6e623233b9b33e12c20adfdf00", "headers": 1.4413, "hit": 0, "valid": true, "wall": 1.6459},
+      "host": {"answer": "480896,880497,297587", "arrival": 0.0, "hash": "3ff285c358cd3bed917b1f230b3929e7094de6c8e25c2cfbed86463c2e1c22fe", "headers": 0.0013, "hit": 0, "valid": true, "wall": 11.813}
+    }
+  },
+  "bsc1": {
+    "turns": [3, 5], "invites": 2, "parked": 0,
+    "rows": {
+      "g00": {"answer": ["get_room", {}], "arrival": 0.0977777, "hash": "17df9639331e5ae1c76221c76a627a4940c02d813f79ec20c2ee85aa8fdc3905", "headers": 6.0796, "hit": 168, "valid": true, "wall": 6.3417},
+      "g01": {"answer": ["get_weather", {"city": "高雄"}], "arrival": 0.1777778, "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20", "headers": 3.9831, "hit": 0, "valid": true, "wall": 4.6682},
+      "g02": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 10}], "arrival": 0.2577626, "hash": "c703cddeb04419083047d5d869ab7f2cc64655cad97dbb2c5a75d10e69f50c49", "headers": 4.5898, "hit": 225, "valid": true, "wall": 5.4171},
+      "g03": {"answer": "341861", "arrival": 0.0078313, "hash": "c11b2f6cf1da5364474153c719477523f2d7f15eedebeb229f6586279c67e68c", "headers": 1.2806, "hit": 0, "valid": true, "wall": 1.4875},
+      "g04": {"answer": ["get_room", {}], "arrival": 0.1378245, "hash": "c38a649a6556bad2c7162e026689ee6cc949a8e158cf80c5c030721142face13", "headers": 5.5376, "hit": 0, "valid": true, "wall": 6.0381},
+      "g05": {"answer": ["get_weather", {"city": "台中"}], "arrival": 0.2177679, "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf", "headers": 6.2234, "hit": 176, "valid": true, "wall": 6.6583},
+      "g06": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 14}], "arrival": 0.2977743, "hash": "141c1b788368c709b38a09d4c3d134bf9bf0fb2d9c49b06da83858cf6439ad58", "headers": 1.4058, "hit": 0, "valid": true, "wall": 2.5412},
+      "g07": {"answer": "341909", "arrival": 0.0571725, "hash": "5438ca8cb8f2e3ec76ee5f4ea10fe432eaa43818c43eb22a1596c316663e8000", "headers": 1.4398, "hit": 0, "valid": true, "wall": 1.6451},
+      "host": {"answer": "849696,888537,621719", "arrival": 0.0, "hash": "365187cb27d242eadeb4cfdf2668b5d672c65f4477e01445cddd22148a21f4ab", "headers": 0.0013, "hit": 0, "valid": true, "wall": 12.0501}
+    }
+  },
+  "bsc2": {
+    "turns": [4, 4], "invites": 0, "parked": 0,
+    "rows": {
+      "g00": {"answer": ["get_room", {}], "arrival": 0.0987426, "hash": "cd87d3771bb5638e1ff7d0f88864250fcbf0a59a3f9d1377a13e6ad213bd5642", "headers": 1.6025, "hit": 0, "valid": true, "wall": 2.1031},
+      "g01": {"answer": ["get_weather", {"city": "高雄"}], "arrival": 0.1787615, "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20", "headers": 5.4218, "hit": 176, "valid": true, "wall": 5.8556},
+      "g02": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 13}], "arrival": 0.2587293, "hash": "fd31a7f477c556f2fd1926bee249f2784c358ead7bd7cabff5f064325bc741e3", "headers": 5.7768, "hit": 225, "valid": true, "wall": 6.6047},
+      "g03": {"answer": "341951", "arrival": 0.0088387, "hash": "75d55965a600a26cafdb8b4184d1bcb85c82cc00d836f1f2dc488e82c529b2f8", "headers": 1.2792, "hit": 0, "valid": true, "wall": 1.4837},
+      "g04": {"answer": ["get_room", {}], "arrival": 0.138796, "hash": "ecbb8322233d4ff21027bd12f85ab443bc5c0ff5744d253de6c94a202b67091d", "headers": 5.2008, "hit": 168, "valid": true, "wall": 5.4609},
+      "g05": {"answer": ["get_weather", {"city": "台中"}], "arrival": 0.2187311, "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf", "headers": 4.4371, "hit": 0, "valid": true, "wall": 5.1197},
+      "g06": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 17}], "arrival": 0.2987374, "hash": "3faac3d42ffc3a532a6cf6f3788dcf56e4743f24b42f80105cc25a931abc9f8f", "headers": 1.9039, "hit": 0, "valid": true, "wall": 3.0358},
+      "g07": {"answer": "341999", "arrival": 0.0521588, "hash": "c8d3845ec1325c6d201103bcee16c47608370a6e623233b9b33e12c20adfdf00", "headers": 1.4422, "hit": 0, "valid": true, "wall": 1.6478},
+      "host": {"answer": "480896,880497,297587", "arrival": 0.0, "hash": "3ff285c358cd3bed917b1f230b3929e7094de6c8e25c2cfbed86463c2e1c22fe", "headers": 0.0014, "hit": 0, "valid": true, "wall": 12.0342}
+    }
+  },
+  "bsw1": {
+    "turns": [5, 3], "invites": 0, "parked": 0,
+    "rows": {
+      "g00": {"answer": ["get_room", {}], "arrival": 0.0984874, "hash": "17df9639331e5ae1c76221c76a627a4940c02d813f79ec20c2ee85aa8fdc3905", "headers": 1.6019, "hit": 168, "valid": true, "wall": 1.8604},
+      "g01": {"answer": ["get_weather", {"city": "高雄"}], "arrival": 0.178433, "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20", "headers": 1.7821, "hit": 0, "valid": true, "wall": 2.4673},
+      "g02": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 10}], "arrival": 0.2584341, "hash": "c703cddeb04419083047d5d869ab7f2cc64655cad97dbb2c5a75d10e69f50c49", "headers": 2.3879, "hit": 0, "valid": true, "wall": 3.5209},
+      "g03": {"answer": "341861", "arrival": 0.0084941, "hash": "c11b2f6cf1da5364474153c719477523f2d7f15eedebeb229f6586279c67e68c", "headers": 1.2813, "hit": 0, "valid": true, "wall": 1.4849},
+      "g04": {"answer": ["get_room", {}], "arrival": 0.1384298, "hash": "c38a649a6556bad2c7162e026689ee6cc949a8e158cf80c5c030721142face13", "headers": 4.9625, "hit": 168, "valid": true, "wall": 5.2196},
+      "g05": {"answer": ["get_weather", {"city": "台中"}], "arrival": 0.2184276, "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf", "headers": 5.971, "hit": 176, "valid": true, "wall": 6.4045},
+      "g06": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 14}], "arrival": 0.2984327, "hash": "141c1b788368c709b38a09d4c3d134bf9bf0fb2d9c49b06da83858cf6439ad58", "headers": 5.0607, "hit": 225, "valid": true, "wall": 5.89},
+      "g07": {"answer": "341909", "arrival": 0.0584267, "hash": "5438ca8cb8f2e3ec76ee5f4ea10fe432eaa43818c43eb22a1596c316663e8000", "headers": 1.4362, "hit": 0, "valid": true, "wall": 1.6403},
+      "host": {"answer": "849696,888537,621719", "arrival": 0.0, "hash": "365187cb27d242eadeb4cfdf2668b5d672c65f4477e01445cddd22148a21f4ab", "headers": 0.0013, "hit": 0, "valid": true, "wall": 11.7991}
+    }
+  },
+  "bsw2": {
+    "turns": [3, 5], "invites": 2, "parked": 0,
+    "rows": {
+      "g00": {"answer": ["get_room", {}], "arrival": 0.0978024, "hash": "cd87d3771bb5638e1ff7d0f88864250fcbf0a59a3f9d1377a13e6ad213bd5642", "headers": 6.2938, "hit": 168, "valid": true, "wall": 6.5547},
+      "g01": {"answer": ["get_weather", {"city": "高雄"}], "arrival": 0.177761, "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20", "headers": 5.7743, "hit": 176, "valid": true, "wall": 6.2132},
+      "g02": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 13}], "arrival": 0.2577484, "hash": "fd31a7f477c556f2fd1926bee249f2784c358ead7bd7cabff5f064325bc741e3", "headers": 3.9142, "hit": 225, "valid": true, "wall": 4.7478},
+      "g03": {"answer": "341951", "arrival": 0.0078666, "hash": "75d55965a600a26cafdb8b4184d1bcb85c82cc00d836f1f2dc488e82c529b2f8", "headers": 1.2832, "hit": 0, "valid": true, "wall": 1.4881},
+      "g04": {"answer": ["get_room", {}], "arrival": 0.1328632, "hash": "ecbb8322233d4ff21027bd12f85ab443bc5c0ff5744d253de6c94a202b67091d", "headers": 5.558, "hit": 168, "valid": true, "wall": 5.8181},
+      "g05": {"answer": ["get_weather", {"city": "台中"}], "arrival": 0.2177431, "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf", "headers": 4.7894, "hit": 0, "valid": true, "wall": 5.4721},
+      "g06": {"answer": ["search_books", {"available_only": true, "keyword": "攝影", "limit": 17}], "arrival": 0.2977419, "hash": "3faac3d42ffc3a532a6cf6f3788dcf56e4743f24b42f80105cc25a931abc9f8f", "headers": 1.4088, "hit": 0, "valid": true, "wall": 2.5454},
+      "g07": {"answer": "341999", "arrival": 0.052815, "hash": "c8d3845ec1325c6d201103bcee16c47608370a6e623233b9b33e12c20adfdf00", "headers": 1.4446, "hit": 0, "valid": true, "wall": 1.6524},
+      "host": {"answer": "480896,880497,297587", "arrival": 0.0, "hash": "3ff285c358cd3bed917b1f230b3929e7094de6c8e25c2cfbed86463c2e1c22fe", "headers": 0.0015, "hit": 0, "valid": true, "wall": 11.8363}
+    }
+  }
+}

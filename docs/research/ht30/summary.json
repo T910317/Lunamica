@@ -1,0 +1,590 @@
+{
+  "summary": {
+    "cold_control": {
+      "all_early": 0,
+      "early": 12,
+      "first_max_s": 1.7654,
+      "hits_568": 4,
+      "host_median_s": 49.0259,
+      "max_pause_us": 5016061,
+      "median_slowest_s": 48.77886,
+      "over_budget": 4,
+      "parked": 4,
+      "skip": 0,
+      "waves": 6,
+      "worst_s": 48.97962
+    },
+    "cold_fast": {
+      "all_early": 6,
+      "early": 18,
+      "first_max_s": 1.7652,
+      "hits_568": 12,
+      "host_median_s": 48.93565,
+      "max_pause_us": 4919033,
+      "median_slowest_s": 9.72462,
+      "over_budget": 0,
+      "parked": 0,
+      "skip": 30,
+      "waves": 6,
+      "worst_s": 9.7577
+    },
+    "warm_control": {
+      "all_early": 2,
+      "early": 6,
+      "first_max_s": 1.7823,
+      "hits_568": 0,
+      "host_median_s": 48.88295,
+      "max_pause_us": 4855668,
+      "median_slowest_s": 9.65215,
+      "over_budget": 0,
+      "parked": 0,
+      "skip": 0,
+      "waves": 2,
+      "worst_s": 9.71367
+    },
+    "warm_fast": {
+      "all_early": 2,
+      "early": 6,
+      "first_max_s": 1.7786,
+      "hits_568": 3,
+      "host_median_s": 48.61355,
+      "max_pause_us": 4658871,
+      "median_slowest_s": 9.41029,
+      "over_budget": 0,
+      "parked": 0,
+      "skip": 10,
+      "waves": 2,
+      "worst_s": 9.49999
+    }
+  },
+  "waves": [
+    {
+      "cached_tokens": 1852,
+      "chains_s": [
+        9.45267,
+        4.78733,
+        48.69619
+      ],
+      "choose_hits": 2,
+      "early": 2,
+      "excess_us": 16061,
+      "first_max_s": 1.7564,
+      "four_step_max_s": 48.69619,
+      "host_s": 49.0059,
+      "later_hits": [
+        428,
+        568
+      ],
+      "mode": "control",
+      "ninth": 8192,
+      "order": [
+        6,
+        7,
+        8
+      ],
+      "parked": 1,
+      "paused_us": 5016061,
+      "phase": "cold",
+      "skip": 0,
+      "tenth": 8192,
+      "tenth_us": 463266,
+      "turns": 10,
+      "wave": 0
+    },
+    {
+      "cached_tokens": 1992,
+      "chains_s": [
+        9.32836,
+        4.7996,
+        9.71661
+      ],
+      "choose_hits": 2,
+      "early": 3,
+      "excess_us": 0,
+      "first_max_s": 1.7632,
+      "four_step_max_s": 9.71661,
+      "host_s": 48.9588,
+      "later_hits": [
+        568,
+        568
+      ],
+      "mode": "fast",
+      "ninth": 8192,
+      "order": [
+        6,
+        7,
+        8
+      ],
+      "parked": 0,
+      "paused_us": 4905445,
+      "phase": "cold",
+      "skip": 5,
+      "tenth": 8192,
+      "tenth_us": 590912,
+      "turns": 10,
+      "wave": 0
+    },
+    {
+      "cached_tokens": 1852,
+      "chains_s": [
+        3.80078,
+        9.42531,
+        48.77802
+      ],
+      "choose_hits": 2,
+      "early": 2,
+      "excess_us": 14850,
+      "first_max_s": 1.7596,
+      "four_step_max_s": 48.77802,
+      "host_s": 49.0728,
+      "later_hits": [
+        568,
+        428
+      ],
+      "mode": "control",
+      "ninth": 8192,
+      "order": [
+        7,
+        8,
+        6
+      ],
+      "parked": 1,
+      "paused_us": 5014850,
+      "phase": "cold",
+      "skip": 0,
+      "tenth": 8192,
+      "tenth_us": 451245,
+      "turns": 10,
+      "wave": 1
+    },
+    {
+      "cached_tokens": 1992,
+      "chains_s": [
+        3.80286,
+        9.26802,
+        9.70903
+      ],
+      "choose_hits": 2,
+      "early": 3,
+      "excess_us": 0,
+      "first_max_s": 1.7606,
+      "four_step_max_s": 9.70903,
+      "host_s": 48.9279,
+      "later_hits": [
+        568,
+        568
+      ],
+      "mode": "fast",
+      "ninth": 8192,
+      "order": [
+        7,
+        8,
+        6
+      ],
+      "parked": 0,
+      "paused_us": 4901548,
+      "phase": "cold",
+      "skip": 5,
+      "tenth": 8192,
+      "tenth_us": 594177,
+      "turns": 10,
+      "wave": 1
+    },
+    {
+      "cached_tokens": 1712,
+      "chains_s": [
+        9.63003,
+        48.96942,
+        5.79599
+      ],
+      "choose_hits": 2,
+      "early": 2,
+      "excess_us": 0,
+      "first_max_s": 1.7654,
+      "four_step_max_s": 48.96942,
+      "host_s": 48.7508,
+      "later_hits": [
+        428,
+        428
+      ],
+      "mode": "control",
+      "ninth": 8192,
+      "order": [
+        8,
+        6,
+        7
+      ],
+      "parked": 0,
+      "paused_us": 4715003,
+      "phase": "cold",
+      "skip": 0,
+      "tenth": null,
+      "tenth_us": null,
+      "turns": 9,
+      "wave": 2
+    },
+    {
+      "cached_tokens": 1992,
+      "chains_s": [
+        9.29799,
+        9.73912,
+        5.77631
+      ],
+      "choose_hits": 2,
+      "early": 3,
+      "excess_us": 0,
+      "first_max_s": 1.7574,
+      "four_step_max_s": 9.73912,
+      "host_s": 48.9371,
+      "later_hits": [
+        568,
+        568
+      ],
+      "mode": "fast",
+      "ninth": 8192,
+      "order": [
+        8,
+        6,
+        7
+      ],
+      "parked": 0,
+      "paused_us": 4882724,
+      "phase": "cold",
+      "skip": 5,
+      "tenth": 8192,
+      "tenth_us": 613022,
+      "turns": 10,
+      "wave": 2
+    },
+    {
+      "cached_tokens": 1712,
+      "chains_s": [
+        9.63041,
+        48.97962,
+        5.79074
+      ],
+      "choose_hits": 2,
+      "early": 2,
+      "excess_us": 0,
+      "first_max_s": 1.7606,
+      "four_step_max_s": 48.97962,
+      "host_s": 48.757,
+      "later_hits": [
+        428,
+        428
+      ],
+      "mode": "control",
+      "ninth": 8192,
+      "order": [
+        6,
+        8,
+        7
+      ],
+      "parked": 0,
+      "paused_us": 4712445,
+      "phase": "cold",
+      "skip": 0,
+      "tenth": null,
+      "tenth_us": null,
+      "turns": 9,
+      "wave": 3
+    },
+    {
+      "cached_tokens": 1992,
+      "chains_s": [
+        9.31131,
+        9.7577,
+        5.78317
+      ],
+      "choose_hits": 2,
+      "early": 3,
+      "excess_us": 0,
+      "first_max_s": 1.7581,
+      "four_step_max_s": 9.7577,
+      "host_s": 48.9342,
+      "later_hits": [
+        568,
+        568
+      ],
+      "mode": "fast",
+      "ninth": 8192,
+      "order": [
+        6,
+        8,
+        7
+      ],
+      "parked": 0,
+      "paused_us": 4901309,
+      "phase": "cold",
+      "skip": 5,
+      "tenth": 8192,
+      "tenth_us": 599489,
+      "turns": 10,
+      "wave": 3
+    },
+    {
+      "cached_tokens": 1852,
+      "chains_s": [
+        9.47367,
+        4.78782,
+        48.77969
+      ],
+      "choose_hits": 2,
+      "early": 2,
+      "excess_us": 13404,
+      "first_max_s": 1.7628,
+      "four_step_max_s": 48.77969,
+      "host_s": 49.0585,
+      "later_hits": [
+        428,
+        568
+      ],
+      "mode": "control",
+      "ninth": 8192,
+      "order": [
+        8,
+        7,
+        6
+      ],
+      "parked": 1,
+      "paused_us": 5013404,
+      "phase": "cold",
+      "skip": 0,
+      "tenth": 8192,
+      "tenth_us": 441111,
+      "turns": 10,
+      "wave": 4
+    },
+    {
+      "cached_tokens": 1992,
+      "chains_s": [
+        9.34457,
+        4.80564,
+        9.73262
+      ],
+      "choose_hits": 2,
+      "early": 3,
+      "excess_us": 0,
+      "first_max_s": 1.7652,
+      "four_step_max_s": 9.73262,
+      "host_s": 48.9209,
+      "later_hits": [
+        568,
+        568
+      ],
+      "mode": "fast",
+      "ninth": 8192,
+      "order": [
+        8,
+        7,
+        6
+      ],
+      "parked": 0,
+      "paused_us": 4919033,
+      "phase": "cold",
+      "skip": 5,
+      "tenth": 8192,
+      "tenth_us": 576872,
+      "turns": 10,
+      "wave": 4
+    },
+    {
+      "cached_tokens": 1852,
+      "chains_s": [
+        3.80173,
+        9.42417,
+        48.76642
+      ],
+      "choose_hits": 2,
+      "early": 2,
+      "excess_us": 11913,
+      "first_max_s": 1.7615,
+      "four_step_max_s": 48.76642,
+      "host_s": 49.0459,
+      "later_hits": [
+        568,
+        428
+      ],
+      "mode": "control",
+      "ninth": 8192,
+      "order": [
+        7,
+        6,
+        8
+      ],
+      "parked": 1,
+      "paused_us": 5011913,
+      "phase": "cold",
+      "skip": 0,
+      "tenth": 8192,
+      "tenth_us": 440996,
+      "turns": 10,
+      "wave": 5
+    },
+    {
+      "cached_tokens": 1992,
+      "chains_s": [
+        3.79734,
+        9.26466,
+        9.70754
+      ],
+      "choose_hits": 2,
+      "early": 3,
+      "excess_us": 0,
+      "first_max_s": 1.7594,
+      "four_step_max_s": 9.70754,
+      "host_s": 48.9967,
+      "later_hits": [
+        568,
+        568
+      ],
+      "mode": "fast",
+      "ninth": 8192,
+      "order": [
+        7,
+        6,
+        8
+      ],
+      "parked": 0,
+      "paused_us": 4901248,
+      "phase": "cold",
+      "skip": 5,
+      "tenth": 8192,
+      "tenth_us": 596352,
+      "turns": 10,
+      "wave": 5
+    },
+    {
+      "cached_tokens": 2140,
+      "chains_s": [
+        3.41088,
+        9.14949,
+        9.59062
+      ],
+      "choose_hits": 3,
+      "early": 3,
+      "excess_us": 0,
+      "first_max_s": 1.7467,
+      "four_step_max_s": 9.59062,
+      "host_s": 48.8748,
+      "later_hits": [
+        428,
+        428
+      ],
+      "mode": "control",
+      "ninth": 8192,
+      "order": [
+        7,
+        8,
+        6
+      ],
+      "parked": 0,
+      "paused_us": 4813714,
+      "phase": "warm",
+      "skip": 0,
+      "tenth": 8192,
+      "tenth_us": 681903,
+      "turns": 10,
+      "wave": 1
+    },
+    {
+      "cached_tokens": 2420,
+      "chains_s": [
+        3.42372,
+        8.87912,
+        9.32059
+      ],
+      "choose_hits": 3,
+      "early": 3,
+      "excess_us": 0,
+      "first_max_s": 1.7565,
+      "four_step_max_s": 9.32059,
+      "host_s": 48.5715,
+      "later_hits": [
+        568,
+        568
+      ],
+      "mode": "fast",
+      "ninth": 8192,
+      "order": [
+        7,
+        8,
+        6
+      ],
+      "parked": 0,
+      "paused_us": 4532754,
+      "phase": "warm",
+      "skip": 5,
+      "tenth": 8192,
+      "tenth_us": 962693,
+      "turns": 10,
+      "wave": 1
+    },
+    {
+      "cached_tokens": 2140,
+      "chains_s": [
+        9.26981,
+        9.71367,
+        5.44362
+      ],
+      "choose_hits": 3,
+      "early": 3,
+      "excess_us": 0,
+      "first_max_s": 1.7823,
+      "four_step_max_s": 9.71367,
+      "host_s": 48.8911,
+      "later_hits": [
+        428,
+        428
+      ],
+      "mode": "control",
+      "ninth": 8192,
+      "order": [
+        8,
+        6,
+        7
+      ],
+      "parked": 0,
+      "paused_us": 4855668,
+      "phase": "warm",
+      "skip": 0,
+      "tenth": 8192,
+      "tenth_us": 642901,
+      "turns": 10,
+      "wave": 2
+    },
+    {
+      "cached_tokens": 2280,
+      "chains_s": [
+        9.05855,
+        9.49999,
+        5.41373
+      ],
+      "choose_hits": 3,
+      "early": 3,
+      "excess_us": 0,
+      "first_max_s": 1.7786,
+      "four_step_max_s": 9.49999,
+      "host_s": 48.6556,
+      "later_hits": [
+        568,
+        428
+      ],
+      "mode": "fast",
+      "ninth": 8192,
+      "order": [
+        8,
+        6,
+        7
+      ],
+      "parked": 0,
+      "paused_us": 4658871,
+      "phase": "warm",
+      "skip": 5,
+      "tenth": 8192,
+      "tenth_us": 837097,
+      "turns": 10,
+      "wave": 2
+    }
+  ]
+}

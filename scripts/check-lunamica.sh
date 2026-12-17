@@ -10,7 +10,7 @@ for trace in benchmarks/lunamica/traces/*.trace ; do
     cargo run -q -p lunamica-sim --locked --offline -- "$trace" --json > /dev/null
 done
 python3 -m unittest discover -s benchmarks/lunamica
-python3 -m unittest discover -s scripts -p "test_*.py"
+python3 -B -m unittest discover -s scripts -p 'test_*.py'
 for sample in docs/research/abc*/ ; do
     python3 benchmarks/lunamica/report.py "$sample" | diff -u "$sample/summary.json" -
 done

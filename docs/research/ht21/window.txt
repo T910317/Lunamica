@@ -1,0 +1,2 @@
+baseline correct=17 early=15 hits=11 hit_tokens=2092 median=9.5926 worst=137.8351 main=136.9484 batch=138.083607 pause_us=8541286
+range correct=17 early=16 hits=13 hit_tokens=2493 median=9.6093 worst=22.0482 main=137.284 batch=137.284 pause_us=9148171

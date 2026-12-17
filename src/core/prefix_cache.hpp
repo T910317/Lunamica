@@ -878,6 +878,18 @@ private:
     }
     static uint64_t estimate_checkpoint_bytes(const ModelInfo& info, size_t n_tokens, size_t n_images) {
         // Estimates the size of an incoming .micache, so evict_lru can free room before the write.
+        if (info.arch == "qwen4" && info.disk_state.fixed != 0) {
+            // Both MICACHE3 counts are 32-bit. Saturate instead of wrapping a reservation.
+            if (n_tokens > UINT32_MAX || n_images > UINT32_MAX) return UINT64_MAX;
+            const uint64_t header = micache_align16(sizeof(PrefixCacheHeader) + sizeof(MultimodalCacheMeta) +
+                                                    sizeof(MicacheV3Ext) + n_tokens * sizeof(int) +
+                                                    n_images * sizeof(uint64_t));
+            const auto& state = info.disk_state;
+            if (state.fixed > UINT64_MAX - header ||
+                (n_tokens && state.per_token > (UINT64_MAX - header - state.fixed) / n_tokens))
+                return UINT64_MAX;
+            return header + state.fixed + n_tokens * state.per_token;
+        }
         uint64_t hdr_meta = sizeof(PrefixCacheHeader) + sizeof(MultimodalCacheMeta) + sizeof(MicacheV3Ext) +
                             static_cast<uint64_t>(n_tokens) * sizeof(int) +
                             static_cast<uint64_t>(n_images) * sizeof(uint64_t) + 16ull;

@@ -1,0 +1,2 @@
+qa ok=17 early=12 bonus=0 host_s=134.39 pause_s=6.274355 mean_s=55.20205 median_s=25.7668 worst_s=137.0172 over30=8 over60=7
+qb ok=17 early=16 bonus=8 host_s=136.5434 pause_s=8.301283 mean_s=9.3012 median_s=7.87365 worst_s=21.4044 over30=0 over60=0

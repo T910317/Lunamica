@@ -22,36 +22,43 @@
 #include <string>
 
 #include "safetensors.hpp"
+#include "ht_layout.hpp"
 
 namespace q4m {
 
-// w uint32 [out, in / 8], scales and biases bf16 [out, in / 64]; stacked experts add a leading dimension E to all three.
+// MLX packed U32 [out, in * bits / 32] with BF16 scale/bias per 64 values. Stacked experts add a leading E.
+// An unquantized BF16 matrix has no scales or biases.
 struct Q4W {
     mi::TensorView w, s, b;
     uint32_t out = 0, in = 0;
     uint32_t experts = 0;   // 0 for a plain matrix
+    uint32_t bits = 4;     // 16 means a native, unquantized BF16 matrix
     mi::TensorView tile;    // optional lane-interleaved Tile288 view from TileQ4Cache
 };
 
 inline Q4W load_q4w(const mi::SafetensorsStore& st, const std::string& prefix) {
     Q4W q;
     q.w = st.get(prefix + ".weight");
+    const auto& sh = q.w.shape;
+    const auto rank = sh.size();
+    if (rank != 2 && rank != 3) throw std::runtime_error(prefix + ": expected 2-D or 3-D");
+    for (auto n : sh) if (n <= 0 || n > UINT32_MAX) throw std::runtime_error(prefix + ": bad shape");
+    q.out = static_cast<uint32_t>(sh[rank-2]);
+    if (rank == 3) q.experts = static_cast<uint32_t>(sh[0]);
+    if (q.w.dtype == mi::DType::BF16 && rank == 2 && !st.has(prefix + ".scales") && !st.has(prefix + ".biases")) {
+        q.bits = 16;
+        q.in = static_cast<uint32_t>(sh.back());
+        return q;
+    }
     q.s = st.get(prefix + ".scales");
     q.b = st.get(prefix + ".biases");
-    const auto& sh = q.w.shape;
-    if (sh.size() == 2) {
-        q.out = static_cast<uint32_t>(sh[0]);
-        q.in = static_cast<uint32_t>(sh[1] * 8);
-    } else if (sh.size() == 3) {
-        q.experts = static_cast<uint32_t>(sh[0]);
-        q.out = static_cast<uint32_t>(sh[1]);
-        q.in = static_cast<uint32_t>(sh[2] * 8);
-    } else {
-        throw std::runtime_error(prefix + ".weight: expected a 2-D or 3-D packed 4-bit weight");
-    }
-    if (q.in % 64 != 0 || q.s.shape.back() * 64 != static_cast<int64_t>(q.in)) {
-        throw std::runtime_error(prefix + ": scales do not match group size 64");
-    }
+    if (q.w.dtype != mi::DType::U32 || q.s.dtype != mi::DType::BF16 || q.b.dtype != mi::DType::BF16 ||
+        q.s.shape.size() != rank || q.b.shape != q.s.shape || q.s.shape[rank-2] != sh[rank-2] ||
+        (rank == 3 && q.s.shape[0] != sh[0]))
+        throw std::runtime_error(prefix + ": malformed affine weight, scales or biases");
+    auto layout = affine_width(q.s.shape.back(), sh.back());
+    q.in = layout.in;
+    q.bits = layout.bits;
     return q;
 }
 
@@ -66,6 +73,7 @@ struct Dims {
     uint32_t SI = 512;          // shared_expert_intermediate_size
     float eps = 1e-6f;          // rms_norm_eps
     uint32_t max_rows = 512;    // the largest M any encode call receives (prefill chunk size)
+    bool mixed_moe = false;
 };
 
 // ---- Hyper-connections (layers.py GatedResidual, _inject, and the model's final hyper_connection_mixer).
@@ -80,6 +88,9 @@ class HyperConn {
 public:
     HyperConn();
     ~HyperConn();
+#ifdef HT_HC_STANDALONE
+    bool using_ht_tile() const;
+#endif
     void init(id<MTLDevice> dev, const Dims& d);
     // h[m, s, :] = e[m, :] for every stream s (the embedding tiled HC times); e float32 [M, D].
     void encode_tile(id<MTLComputeCommandEncoder> enc, id e, id h, uint32_t M);
