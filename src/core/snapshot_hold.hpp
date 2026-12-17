@@ -125,6 +125,51 @@ bool edit_matches(const Slot& edit, const Tokens& target, bool images) noexcept 
            edit.tokens.size() < target.size() && std::equal(edit.tokens.begin(), edit.tokens.end(), target.begin());
 }
 
+// An optional tie-break for four rotating documents. Each short turn can
+// have two ordinary snapshots (N-1 and post-reply), but the ring holds six.
+// Only prefer a redundant parent over a sole one. Never evict unrelated
+// chat or a higher-priority entry. Failure returns the original choice.
+template<class Ring, class Slot, class Array, class Tokens>
+size_t retain_one_parent(const Ring& ring, size_t selected, const Slot& current,
+                         const Array& prior, const Tokens& incoming, int rope) noexcept {
+    if (selected >= ring.size() || ring.size() != 6 || prior.size() != 3 ||
+        ring[selected].pin_priority != 1 || !current.valid) return selected;
+    for (const auto& s : prior) if (!s.valid) return selected;
+    for (const auto& s : ring)
+        if (!s.valid || s.transient || s.hold.readers) return selected;
+    auto matches = [&](const Tokens& tokens, int delta) {
+        unsigned mask = 0;
+        auto test = [&](const Slot& doc, unsigned bit) {
+            if (doc.rope_delta == delta && doc.image_hashes.empty() &&
+                tokens.size() > doc.tokens.size() && tokens.size() - doc.tokens.size() <= 256 &&
+                edit_matches(doc, tokens, false)) mask |= bit;
+        };
+        test(current, 1u);
+        for (size_t i = 0; i < prior.size(); ++i) test(prior[i], 2u << i);
+        return mask;
+    };
+    const unsigned writing = matches(incoming, rope);
+    if (!writing) return selected;
+    unsigned refs[6] = {};
+    for (size_t i = 0; i < ring.size(); ++i) {
+        const auto& s = ring[i];
+        if (s.image_hashes.empty() && s.position > 0 && size_t(s.position) == s.tokens.size())
+            refs[i] = matches(s.tokens, s.rope_delta);
+    }
+    auto needed = [&](size_t i) {
+        unsigned rest = writing;
+        for (size_t j = 0; j < ring.size(); ++j) if (i != j) rest |= refs[j];
+        return (refs[i] & ~rest) != 0u;
+    };
+    if (!needed(selected)) return selected;
+    size_t best = ring.size();
+    for (size_t i = 0; i < ring.size(); ++i) {
+        if (!refs[i] || ring[i].pin_priority != 1 || needed(i)) continue;
+        if (best == ring.size() || ring[i].last_used_seq < ring[best].last_used_seq) best = i;
+    }
+    return best == ring.size() ? selected : best;
+}
+
 // Ordinary candidates are already sorted. Keep longer and equally long
 // ordinary candidates first, with a shorter root available on blit failure.
 template<class Ring, class Candidates>

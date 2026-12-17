@@ -680,6 +680,20 @@ bool Qwen4Model::capture_ram_snapshot(const std::vector<int>& tokens, const std:
         const size_t candidate = mi::state_bank::select_capture_slot(
             I.ram_snapshots, max_slots_by_budget, [](const Impl::RamSnapshot& s) { return s.valid; });
         target_idx = mi::avoid_parked(I.ram_snapshots, candidate, pin_priority);
+        if (I.edit_is_document && pin_priority == 1 && !tag && image_hashes.empty() && !shedding &&
+            !I.pending_pressure_shed.load(std::memory_order_acquire) &&
+            MemoryGovernor::instance().pressure() == MemoryPressureLevel::NORMAL &&
+            mi::document_slots(std::getenv("LUNAMICA_DOCUMENT_PAIR"), std::getenv("LUNAMICA_DOCUMENT_SLOTS")) == 4) {
+            if (const char* option = std::getenv("LUNAMICA_DOCUMENT_PARENTS"); option && !std::strcmp(option, "1")) {
+                const size_t chosen = mi::retain_one_parent(I.ram_snapshots, target_idx, I.edit_snapshot,
+                                                          I.prior_documents, tokens, I.rope_delta);
+                if (chosen != target_idx) {
+                    if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && !std::strcmp(v, "1"))
+                        std::fprintf(stderr, "[document-parents] original=%zu chosen=%zu\n", target_idx, chosen);
+                    target_idx = chosen;
+                }
+            }
+        }
         if (target_idx == I.ram_snapshots.size()) {
             if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && std::strcmp(v,"1") == 0)
                 std::fprintf(stderr, "[night] skip ordinary save for parked guest pos=%d\n", I.pos);

@@ -2,11 +2,73 @@
 #include "ht_ane_policy.hpp"
 #include "snapshot_hold.hpp"
 #include <array>
+#include <vector>
 #include <cassert>
 #include <cstdio>
 #include <stdexcept>
 
+namespace {
+struct Entry {
+    bool valid=true;
+    int position=0, rope_delta=0, pin_priority=1;
+    std::vector<int> tokens;
+    std::vector<uint64_t> image_hashes;
+    mi::SnapshotHold hold{};
+    uint64_t transient=0, last_used_seq=0;
+};
+Entry make(int letter,int tail,int seq) {
+    Entry e;
+    e.tokens.assign(4,letter);
+    e.tokens.insert(e.tokens.end(),tail,seq+10);
+    e.position=int(e.tokens.size());
+    e.last_used_seq=seq;
+    return e;
+}
+void check_parents() {
+    std::array<Entry,3> others{make(3,0,0),make(2,0,0),make(1,0,0)};
+    auto current=make(4,0,0);
+    std::vector<Entry> ring{make(1,3,1),make(2,2,2),make(2,3,3),
+                            make(3,2,4),make(3,3,5),make(4,2,6)};
+    auto choose=[&](int incoming=4,size_t target=0) {
+        return mi::retain_one_parent(ring,target,current,others,make(incoming,3,7).tokens,0);
+    };
+    assert(choose()==1 && choose(1)==0 && choose(5)==0 && choose(4,1)==1);
+    assert(choose(4,7)==7);
+    auto original=ring;
+    for (auto i : {0,1,2,3,4,5}) {
+        ring=original;ring[i].hold.readers=1;
+        assert(choose()==0);
+        ring=original;ring[i].transient=742;
+        assert(choose()==0);
+    }
+    ring=original; ring[1].pin_priority=2;
+    assert(choose()!=1);
+    ring=original; ring[1].valid=false;
+    assert(choose()==0);
+    ring=original; ring[0].image_hashes.push_back(1);
+    assert(choose()==0);
+    ring=original; ring[0].rope_delta=2;
+    assert(choose()==0);
+    ring=original; ring[0].pin_priority=2;
+    assert(choose()==0);
+    ring=original; ring[0].tokens[3]=9;
+    assert(choose()==0);
+    ring=original; ring[1]=make(3,3,1);ring[2]=make(3,3,2);
+    ring[1].pin_priority=2;ring[2].pin_priority=2;
+    ring[3].pin_priority=2;ring[4].pin_priority=2;
+    // The incoming request covers the fourth document, so its old
+    // reply may still be replaced unless it too has higher priority.
+    assert(choose()==5);
+    ring[5].pin_priority=2;
+    assert(choose()==0);
+    ring=original;others[2].valid=false;
+    assert(choose()==0);
+    std::printf("PASS family rotation, holds, pinned, changed identity and ordinary fallback\n");
+}
+} // namespace
+
 int main() {
+    check_parents();
     using namespace q4m;
     const char* flags[] = {nullptr, "", "0", "on", "01", "10", " 1", "1"};
     int checked = 0;
