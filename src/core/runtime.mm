@@ -8,7 +8,8 @@
 #include "metal_ctx.hpp"
 #include "qwen38.hpp"
 #include "qwen4.hpp"
-#include "ht_config.hpp"
+#include "ht_ane_policy.hpp"
+#include <cstdlib>
 #include "safetensors.hpp"
 
 #include <cstdio>
@@ -79,9 +80,11 @@ std::unique_ptr<Model> RuntimeContext::load_model(const ModelLoadConfig& cfg) {
         const int q4_kv_bits = cfg.kv_bits_explicit ? cfg.kv_bits : 8;
         Qwen4AneConfig acfg;
         const bool mixed = q4m::ht_mixed(jcfg);
-        if (mixed && q4m::ht_requested(cfg.ane_dir))
-            throw std::runtime_error("qwen4: native mixed weights require --ane-models off");
-        const bool models_off = mixed || cfg.ane_dir == "off" || cfg.ane_dir == "none";
+        const std::string fmt = (cfg.ane_tag == "auto" || cfg.ane_tag.empty()) ? "f16" : cfg.ane_tag;
+        const char* adapter = std::getenv("LUNAMICA_OUTPUT_PEFT");
+        const bool mixed_ane = mixed && q4m::ht_ane_request(std::getenv("LUNAMICA_MIXED_ANE"),
+            cfg.ane_dir, fmt, q4_kv_bits, cfg.enable_pld, adapter && *adapter);
+        const bool models_off = (mixed && !mixed_ane) || cfg.ane_dir == "off" || cfg.ane_dir == "none";
         if (cfg.ane_share_explicit && cfg.ane_share_layers > 0) {
             std::fprintf(stderr,
                          "[mometal] Note: Qwen4 has no single-copy --ane-share; it uses the separate-copy CoreML path "
@@ -92,7 +95,7 @@ std::unique_ptr<Model> RuntimeContext::load_model(const ModelLoadConfig& cfg) {
             const int q4_ane_rows = cfg.ane_rows_explicit ? cfg.ane_rows : 256;
             AneLinearBuildOptions lo;
             lo.model_dir = dir;
-            lo.format = (cfg.ane_tag == "auto" || cfg.ane_tag.empty()) ? "f16" : cfg.ane_tag;
+            lo.format = fmt;
             lo.rows = q4_ane_rows;
             lo.packs = qwen4_ane_linear_packs(dir);
             const bool auto_dir = (cfg.ane_dir == "auto");
@@ -135,6 +138,25 @@ std::unique_ptr<Model> RuntimeContext::load_model(const ModelLoadConfig& cfg) {
                     acfg.dir = pdir;
                     acfg.format = lo.format;
                     acfg.verified = true;
+                    acfg.verified_rows = lo.rows;
+                    if (mixed_ane) {
+                        const bool shared = q4m::ht_ane_opted(std::getenv("LUNAMICA_MIXED_ANE_SHARED"));
+                        const auto& tc = jcfg.contains("text_config") ? jcfg["text_config"] : jcfg;
+                        const auto layers = tc["num_hidden_layers"].as_int(0);
+                        size_t inputs = 0, outputs = 0, shared_layers = 0;
+                        for (const auto& p : lo.packs) {
+                            if (p.kind == AnePackKind::SwigluMlp) ++shared_layers;
+                            else if (p.name.ends_with("_in")) ++inputs;
+                            else if (p.name.ends_with("_out")) ++outputs;
+                        }
+                        if (layers <= 0 || inputs != static_cast<size_t>(layers) || inputs != outputs ||
+                            (shared && shared_layers != inputs))
+                            throw std::runtime_error("qwen4: mixed ANE needs a complete projection plan");
+                        acfg.verified_shared = shared;
+                        acfg.long_only = q4m::ht_ane_opted(std::getenv("LUNAMICA_MIXED_ANE_LONG"));
+                    }
+                } else if (mixed_ane) {
+                    throw std::runtime_error("qwen4: mixed ANE pack verification failed: " + why);
                 } else {
                     std::fprintf(stderr,
                                  "[mometal] Warning: Qwen4 ANE packs in %s are not usable (%s); prefill runs on the GPU only\n",
@@ -206,8 +228,9 @@ std::string read_text_file(const std::string& path) {
 }
 
 std::vector<AneLinearPack> discover_qwen4_ane_linear_packs(const std::string& model_dir) {
-    if (q4m::ht_mixed(parse_json(read_file_to_string(model_dir + "/config.json"))))
-        throw std::runtime_error("qwen4: ANE packing unavailable for mixed weights");
+    if (q4m::ht_mixed(parse_json(read_file_to_string(model_dir + "/config.json"))) &&
+        !q4m::ht_ane_opted(std::getenv("LUNAMICA_MIXED_ANE")))
+        throw std::runtime_error("qwen4: ANE packing unavailable for mixed weights without LUNAMICA_MIXED_ANE=1");
     return qwen4_ane_linear_packs(model_dir);
 }
 

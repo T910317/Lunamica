@@ -331,6 +331,8 @@ struct Qwen4Model::Impl {
     // This optional text checkpoint never participates in the ordinary
     // six-slot replacement, parked-reader generation or yield protocols.
     RamSnapshot edit_snapshot;
+    bool edit_is_document = false;
+    bool restored_document = false;
     void discard_edit_snapshot() {
         auto& s = edit_snapshot;
         if (s.save_cb != nil) {
@@ -341,6 +343,7 @@ struct Qwen4Model::Impl {
         kv_pool.release_pages(s.page_slots);
         mtp_pool.release_pages(s.mtp_page_slots);
         s = RamSnapshot{};
+        edit_is_document = false;
     }
 
     void prune_edit_snapshot() {
@@ -445,6 +448,7 @@ struct Qwen4Model::Impl {
     // uses e, h, x, y, inject above).
     std::unique_ptr<q4m::AneProj> ane;
     int ane_min = 640;
+    bool ane_long_only = false;
     id e1 = nil, h1 = nil, x1 = nil, y1 = nil, inject1 = nil;
     id e2 = nil, h2 = nil, x2 = nil, y2 = nil, inject2 = nil;
 
@@ -672,6 +676,8 @@ struct Qwen4Model::Impl {
     void flush_df_pending_commit();
     void encode_df_draft_step(id<MTLComputeCommandEncoder> enc, int start_pos, int anchor_token, Sampler* sampler);
 
+    void head_row(id<MTLComputeCommandEncoder> encoder, size_t x_off, id row_logits, id row_argmax,
+                  size_t logits_off, size_t argmax_off, bool skip);
     // verify: a speculative verify call (see run_chunk). before_commit: called after the first command buffer is
     // recorded and before its commit (the CPU-side inputs it reads may still be changed then).
     void run_chunk(const int* tokens, uint32_t M, bool last, double* gpu_ms, bool verify = false,

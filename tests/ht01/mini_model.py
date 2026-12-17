@@ -88,7 +88,7 @@ class SparseWeights:
                 output.write(data)
 
 
-def create_model(directory):
+def create_model(directory, *, customize=None):
     directory.mkdir()
     w = SparseWeights()
     w.affine("model.embed_tokens", VOCAB, HIDDEN)
@@ -137,7 +137,6 @@ def create_model(directory):
         w.norm(attn + f"{key}_norm.weight", 256)
         w.norm(attn + f"indexer.{key}_layernorm.weight", 128)
 
-    w.write(directory / "model.safetensors")
     config = {
         "model_type": "qwen4_moe",
         "quantization": {"bits": 6, "group_size": 64, "mode": "affine"},
@@ -145,6 +144,9 @@ def create_model(directory):
         "num_hidden_layers": 2,
         "max_position_embeddings": 4096,
     }
+    if customize is not None:
+        customize(w, config)
+    w.write(directory / "model.safetensors")
     (directory / "config.json").write_text(json.dumps(config), encoding="utf-8")
 
 

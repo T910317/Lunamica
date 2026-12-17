@@ -389,6 +389,7 @@ struct PrefixRestoreResult {
     double restore_ms = 0.0;
     const char* src = "none";
     bool exact_live = false;
+    bool from_document = false;
 };
 
 struct ResolvedImagesState {
@@ -610,6 +611,7 @@ PrefixRestoreResult restore_prefix_state(
             out.reused_images = st.state_image_hashes.size();
             out.start_idx = n_ram;
             out.src = "ram";
+            out.from_document = st.model.restored_document();
             ram_hit = true;
             st.cached_position.store(st.model.position(), std::memory_order_relaxed);
             if (st.disk_cache.enabled()) {
@@ -2007,7 +2009,23 @@ bool GenerationRequest::run_locked() {
                         const int tail_len = static_cast<int>(prompt_ids.size()) - cur_pos;
                         const bool last_tok_is_img = (img_tok >= 0 && !prompt_ids.empty() && prompt_ids.back() == img_tok);
                         const size_t rem_imgs = (img_cursor < new_images.size()) ? (new_images.size() - img_cursor) : 0;
-                        if (!join_guest && tail_len >= 256 && prompt_ids.size() >= 256 && !last_tok_is_img) {
+                        // Keep existing peer, tool, image, chat and short-turn handling. The optional
+                        // edit slot is only useful for a long document in a single user message.
+                        const bool document_mode = night_enabled("LUNAMICA_DOCUMENT_TAIL") &&
+                            mi::allow_document_tail(max_tokens) && night_yield && !turn.guest && !history_cut && !st.disk_cache.enabled() &&
+                            api_mode == ApiMode::OPENAI_CHAT && !thinking_enabled && sc.temperature == 0 &&
+                            st.model.info().arch == "qwen4" && !st.model.has_mtp() && !st.model.has_dflash() &&
+                            merged_cuts.empty() && !shared_cut && !span_cut && !yield_prefix &&
+                            req_image_hashes.empty() && cache_breakpoints.empty() && tools_json.empty() &&
+                            tool_breakpoint_indices.empty() &&
+                            (msgs.size() == 1 || (msgs.size() == 2 && msgs.front().role == "system")) &&
+                            msgs.back().role == "user" && msgs.back().tool_calls.empty();
+                        // After a new question has been answered, retain N-1 for its own exact
+                        // replay too. Otherwise a short tail reverts to the document checkpoint.
+                        const bool keep_replay = document_mode && pr.from_document && cur_pos == start_idx &&
+                            tail_len >= 2 && tail_len < 256;
+                        if (!join_guest && (tail_len >= 256 || keep_replay) &&
+                            prompt_ids.size() >= 256 && !last_tok_is_img) {
                             // Split a long tail into [cur_pos, N-1) and the final token, and snapshot the state
                             // at N-1. restore_best_ram_snapshot() and disk_cache.try_restore() need a state
                             // shorter than the prompt, so a replay of the same prompt restores N-1 tokens and
@@ -2036,6 +2054,10 @@ bool GenerationRequest::run_locked() {
                                 tail_stats.night_first_rows = night_first_size(std::getenv("MM_NIGHT_FAST_ROWS"));
 #endif
                             const bool second = fast && night_enabled("MM_NIGHT_SECOND");
+                            const int document_chunk = document_mode && can_yield && use_late && !fast
+                                ? st.model.document_chunk_size() : 0;
+                            const bool document = document_chunk > 0;
+                            bool document_branch = false;
                             int parked_branch = 0;
                             bool bad_second = false;
                             bool first_observed = false;
@@ -2071,6 +2093,12 @@ bool GenerationRequest::run_locked() {
                                         int(history_cut) - pos <= window &&
                                         !st.urgent_requests.load(std::memory_order_acquire)) {
                                         branch = static_cast<int>(history_cut);
+                                    }
+                                    if (document && !branch && !yield_now && !parked_branch && !bad_second) {
+                                        branch = mi::document_checkpoint(cur_pos, pos, int(prompt_ids.size()),
+                                            st.urgent_requests.load(std::memory_order_acquire) > 0 ||
+                                            st.night_short_waiting.load(std::memory_order_acquire) > 0, document_chunk);
+                                        document_branch = branch != 0;
                                     }
                                     if (fast && !first_observed) {
                                         first_observed = true;
@@ -2177,13 +2205,26 @@ bool GenerationRequest::run_locked() {
                                 advance(resume, branch);
                                 if (prefill_aborted) return;
                                 if (!st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
-                                    std::vector<int> prefix(prompt_ids.begin(), prompt_ids.begin() + branch);
-                                    late_saved = st.model.save_ram_snapshot(prefix, req_image_hashes, 2);
+                                    if (document_branch) {
+                                        bool stored = false;
+                                        try {
+                                            std::vector<int> prefix(prompt_ids.begin(), prompt_ids.begin() + branch);
+                                            stored = st.model.save_edit_snapshot(prefix, true);
+                                        } catch (const std::bad_alloc&) {
+                                            // A discretionary copy must never prevent the original reply.
+                                        }
+                                        if (night_enabled("MM_NIGHT_TRACE"))
+                                            std::fprintf(stderr, "[document-tail] prefix=%d prompt=%zu saved=%d\n",
+                                                         branch, prompt_ids.size(), int(stored));
+                                    } else {
+                                        std::vector<int> prefix(prompt_ids.begin(), prompt_ids.begin() + branch);
+                                        late_saved = st.model.save_ram_snapshot(prefix, req_image_hashes, 2);
+                                    }
                                     if (fast && late_saved) {
                                         st.night_batch_at = SteadyClock::now();
                                         st.night_batch_size = int(prompt_ids.size());
                                     }
-                                    if (night_enabled("MM_NIGHT_TRACE"))
+                                    if (!document_branch && night_enabled("MM_NIGHT_TRACE"))
                                         std::fprintf(stderr, "[night] progress=%d branch=%d tokens=%zu saved=%d\n",
                                                      checkpoint, branch, prompt_ids.size(), int(late_saved));
                                     advance(branch, end);
@@ -2566,8 +2607,8 @@ bool GenerationRequest::run_locked() {
                                     }
                                     // A parked guest can veto this ordinary RAM write.
                                     // Keep the N fallback available in the diskless lab.
-                                    saved_n_minus_1 = stored || !can_yield ||
-                                        !night_enabled("LUNAMICA_HOLD_PARKED");
+                                    saved_n_minus_1 = stored || (!keep_replay &&
+                                        (!can_yield || !night_enabled("LUNAMICA_HOLD_PARKED")));
                                 }
                                 StepStats last_stats{};
                                 logits = run_prefill_segment(

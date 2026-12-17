@@ -309,11 +309,20 @@ struct Core {
                "shared expert shapes do not match Dims");
     }
 
+    bool can_route_only(uint32_t M) const {
+        // BM32 by itself includes the shared expert in the sorted work list.
+        // BM64 excludes it, but must still handle short routed tails with BM32.
+        return d.mixed_moe && M >= HtMoe::min_tile64_rows && M <= d.max_rows &&
+               native.tile_gu && native.tile_down && native.tile64_gu && native.tile64_down;
+    }
+
     // Same scratch lifetime and barrier contract as encode(). No CPU writes into
     // queue-visible state. Native PSOs have already been prepared at init().
     void encode_native(id<MTLComputeCommandEncoder> enc, const MoeWeights& w, id x, id y,
-                       uint32_t M, id h = nil, id inject = nil) {
+                       uint32_t M, id h = nil, id inject = nil, bool routed_only = false) {
         expect(native.decode != nil, "mixed MoE pipelines not initialized");
+        const bool large = can_route_only(M);
+        if (routed_only) expect(large, "mixed encode_routed requires native BM64 with BM32 tails");
         const bool dec = M <= MOE_DECODE_MAX_ROWS;
         auto barrier = [&]() { if (enc.dispatchType == MTLDispatchTypeConcurrent) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers]; };
         const MTLSize tg = MTLSizeMake(128, 1, 1);
@@ -337,7 +346,6 @@ struct Core {
         static_assert(MOE_BM == 32 && MOE_BM64 == 64);
         // Padding sparse groups to 32 rows is expensive on short prompts.
         const bool tile = native.tile_gu && native.tile_down && M >= 256;
-        const bool large = tile && native.tile64_gu && native.tile64_down && M >= HtMoe::min_tile64_rows;
         if (large && !tile64_reported) {
             tile64_reported = true;
             std::fprintf(stderr, "[qwen4] mixed MoE BM64 prefill M=%u D=%u I=%u E=%u K=%u\n",
@@ -366,9 +374,11 @@ struct Core {
             [enc dispatchThreadgroups:MTLSizeMake(width, rows, 1) threadsPerThreadgroup:tg];
             if (!large) return;
             const NSUInteger arg = gu ? 16 : 8;
-            [enc setBuffer:sh_items offset:size_t(sh_off[M]) * 16 atIndex:arg];
-            [enc setBuffer:sh_nit offset:size_t(M) * 4 atIndex:arg + 1];
-            [enc dispatchThreadgroups:MTLSizeMake(width, sh_off[M + 1] - sh_off[M], 1) threadsPerThreadgroup:tg];
+            if (!routed_only) {
+                [enc setBuffer:sh_items offset:size_t(sh_off[M]) * 16 atIndex:arg];
+                [enc setBuffer:sh_nit offset:size_t(M) * 4 atIndex:arg + 1];
+                [enc dispatchThreadgroups:MTLSizeMake(width, sh_off[M + 1] - sh_off[M], 1) threadsPerThreadgroup:tg];
+            }
             [enc setComputePipelineState:gu ? native.tile_gu : native.tile_down];
             [enc setBuffer:items offset:size_t(small_items) * 16 atIndex:arg];
             [enc setBuffer:nitems offset:4 atIndex:arg + 1];
@@ -398,6 +408,9 @@ struct Core {
         } else {
             bind_buffers(enc, {sorted, items, nitems, slots}, 7);
             project(false);
+            // The split caller ends this encoder and waits for the external
+            // shared output before filling the final M slots and reducing.
+            if (routed_only) return;
             barrier();
             encode_reduce(enc, y, M);
         }
@@ -546,7 +559,7 @@ struct Core {
         if (M == 0) return;
         expect(M >= kTiled64MinRows && M <= d.max_rows, "encode_routed M out of range");
         check_weights(w);
-        expect(!mixed_layout(w), "mixed Q6/Q8 MoE requires GPU-only execution");
+        if (mixed_layout(w)) return encode_native(enc, w, x, nil, M, nil, nil, /*routed_only=*/true);
         const uint32_t rt = M;
         auto barrier = [&]() { if (enc.dispatchType == MTLDispatchTypeConcurrent) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers]; };
         auto tv = [&](const mi::TensorView& t, NSUInteger i) { [enc setBuffer:(id<MTLBuffer>)t.buffer offset:t.offset atIndex:i]; };
@@ -699,6 +712,8 @@ void Moe::init(id<MTLDevice> dev, const Dims& d) { impl_->core.init(dev, d); }
 void Moe::encode(id<MTLComputeCommandEncoder> enc, const MoeWeights& w, id x, id y, uint32_t M) {
     impl_->core.encode(enc, w, x, y, M);
 }
+
+bool Moe::can_route_only(uint32_t M) const { return impl_->core.can_route_only(M); }
 
 void Moe::encode_routed(id<MTLComputeCommandEncoder> enc, const MoeWeights& w, id x, uint32_t M) {
     impl_->core.encode_routed(enc, w, x, M);

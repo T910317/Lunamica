@@ -13,6 +13,23 @@ struct SnapshotHold {
     uint32_t readers = 0;
 };
 
+// A different split can change scores in long free-form generation. Limit
+// the research hint to explicitly short requests, never truncate an output.
+inline bool allow_document_tail(int output_limit) noexcept {
+    return output_limit > 0 && output_limit <= 24;
+}
+
+// Single-message document followed by a variable question. A hint only:
+// the model must still verify every token and the complete state on restore.
+// Reserve at least 128 tail tokens, align to 32-token pages, and never
+// schedule this cut on a hot/partial replay or in front of a waiting peer.
+inline int document_checkpoint(int from, int committed, int prompt, bool waiting, int chunk) noexcept {
+    if (waiting || from != 0 || committed <= 0 || prompt < 8192 + 128 ||
+        committed >= prompt || chunk <= 0) return 0;
+    const int cut = (prompt - 128) / 32 * 32;
+    return cut > committed && cut - committed <= chunk ? cut : 0;
+}
+
 // Reuse a completed, naturally occurring checkpoint preceding a chat
 // history cut. No extra prefill split and no change to the scheduler.
 inline bool edit_checkpoint(int from, int at, int branch, size_t history, size_t prompt,

@@ -19,8 +19,8 @@ import mini_model as mm
 HOST, MODEL = "127.0.0.1", "lab/chat-prefix"
 
 
-def fixture(path):
-    mm.BASE_TOKEN = 65
+def fixture(path, *, base_token=65):
+    mm.BASE_TOKEN = base_token
     mm.DECODE_INPUTS = (10, 262, 256, 13, 32)
     mm.create_model(path)
     direct = set(range(33, 127)) | set(range(161, 173)) | set(range(174, 256))
@@ -119,7 +119,8 @@ def exercise(port, enabled):
     return rows
 
 
-def server(exe, model, home, enabled, probe=exercise, *, require_reply_room=False, edit_window=None):
+def server(exe, model, home, enabled, probe=exercise, *, require_reply_room=False, edit_window=None, document_tail=False,
+           mixed_ane=None):
     home.mkdir()
     with socket.socket() as s:
         s.bind((HOST,0))
@@ -141,6 +142,14 @@ def server(exe, model, home, enabled, probe=exercise, *, require_reply_room=Fals
                    LUNAMICA_LATE_SHORT8="1", LUNAMICA_KV_WINDOW="1")
         if edit_window:
             env["LUNAMICA_EDIT_PREFIX"] = "1"
+    if document_tail:
+        env["LUNAMICA_DOCUMENT_TAIL"] = "1"
+    if mixed_ane:
+        packs, adapter = mixed_ane
+        args[args.index("--kv-bits")+1] = "16"
+        args[args.index("--ane-models")+1] = str(packs)
+        env.update(LUNAMICA_MIXED_ANE="1", LUNAMICA_OUTPUT_PEFT=str(adapter),
+                   MOMETAL_QWEN4_ANE_PROFILE="1")
     lsof = shutil.which("lsof")
     if not lsof:
         raise RuntimeError("lsof required to verify child listener")

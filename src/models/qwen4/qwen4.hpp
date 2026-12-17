@@ -243,6 +243,9 @@ struct Qwen4AneConfig {
     std::string format;           // pack format (bundle suffix: f16 or i8); empty: the first of these found in dir
     int min_tokens = 640;         // forward calls run on the ANE while at least this many of their tokens remain
     bool verified = false;        // true when caller already verified bundles via verify_ane_linear_packs
+    int verified_rows = 0;        // mixed mode requires explicit, verified FP16 projection packs
+    bool verified_shared = false; // optional: all requested shared packs were in the verified plan
+    bool long_only = false;       // opt in only for calls large enough to start a triple
 };
 
 class Qwen4Model : public Model {
@@ -316,7 +319,9 @@ public:
                                   std::vector<uint64_t>* out_image_hashes = nullptr) override;
     bool save_yield_snapshot(const std::vector<int>& tokens, uint64_t& tag) override;
     void finish_yield_snapshot(uint64_t tag) noexcept override;
-    bool save_edit_snapshot(const std::vector<int>& tokens) override;
+    bool save_edit_snapshot(const std::vector<int>& tokens, bool document = false) override;
+    int document_chunk_size() const noexcept override;
+    bool restored_document() const noexcept override;
     void clear_ram_snapshots() override;
     uint64_t hold_latest_snapshot() noexcept override;
     void release_snapshot_hold(uint64_t generation) noexcept override;
