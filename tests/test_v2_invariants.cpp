@@ -478,6 +478,21 @@ void test_state_bank_and_ane_policy() {
         const auto victim = [&] {
             return mi::state_bank::select_capture_slot(ring, 6, [](const auto& s) { return s.valid; });
         };
+        check(mi::document_checkpoint(0, 10240, 12310, false, 2048) == 12160, "document_seal_full_page");
+        check(mi::document_checkpoint(0, 6144, 8320, false, 2048) == 8192, "document_minimum_prefix");
+        check(!mi::document_checkpoint(0, 6144, 8319, false, 2048), "document_skip_short");
+        check(!mi::document_checkpoint(0, 8192, 12310, true, 2048), "document_queued_peer");
+        check(!mi::document_checkpoint(0, 4096, 12310, false, 2048), "document_skip_distant_tail");
+        check(!mi::document_checkpoint(0, 12160, 12310, false, 2048), "document_strictly_after");
+        check(!mi::document_checkpoint(1, 8192, 12310, false, 2048), "document_cold_only");
+        check(!mi::document_checkpoint(0, 0, 12310, false, 2048), "document_committed_only");
+        check(!mi::document_checkpoint(0, -1, INT_MAX, false, 2048), "document_negative");
+        check(!mi::document_checkpoint(0, INT_MAX, INT_MIN, false, 2048), "document_invalid_length");
+        check(!mi::document_checkpoint(0, 8192, 12310, false, 2048), "document_wait_another_chunk");
+        check(!mi::document_checkpoint(0, 10240, 12310, false, 512), "document_small_gpu_wait");
+        check(mi::document_checkpoint(0, 11776, 12310, false, 512) == 12160, "document_small_gpu_last");
+        check(!mi::document_checkpoint(0, 10240, 12310, false, 0), "document_unsupported");
+        check(!mi::document_checkpoint(0, 10240, 12310, true, 2048), "document_last_waiter");
         check(mi::edit_checkpoint(0, 8192, 14336, 14336, 14338, false), "edit_minimum_work_max_gap");
         check(!mi::edit_checkpoint(1, 8192, 14336, 14336, 14338, false), "edit_no_replay_credit");
         check(!mi::edit_checkpoint(0, 8192, 14337, 14337, 14339, false), "edit_only_natural_tail");

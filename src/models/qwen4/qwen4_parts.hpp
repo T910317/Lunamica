@@ -181,7 +181,10 @@ public:
     //   + sigmoid(sh_router x) * sh_down(silu(sh_gate x) * sh_up x),
     // top-K by router logits (float32, x in float32), w = softmax of the K selected logits.
     void encode(id<MTLComputeCommandEncoder> enc, const MoeWeights& w, id x, id y, uint32_t M);
-    // Split prefill path (M >= kRoutedMinRows): runs only router + topk + routed experts into slots[0..M*K), leaving
+    // Mixed layout only. Requires both native BM64 and its BM32 tail kernels.
+    bool can_route_only(uint32_t M) const;
+    // Split prefill (Q4: M >= kRoutedMinRows, mixed: can_route_only(M)).
+    // Runs router + topk + shared sigmoid + routed experts into slots[0..M*K), leaving
     // slots[M*K..M*(K+1)) for an external shared-expert output (e.g. ANE), followed by encode_reduce().
     void encode_routed(id<MTLComputeCommandEncoder> enc, const MoeWeights& w, id x, uint32_t M);
     id shared_slot_buf() const;

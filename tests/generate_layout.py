@@ -27,6 +27,7 @@ cb = server[
 Path(sys.argv[1]).write_text(
     r"""
 #include "lunamica_policy.h"
+#include "snapshot_hold.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -58,13 +59,14 @@ int plan(int rem, int done, Stats* stats){
     assert(M0+M1+M2==triple);
     return triple;
 }
-void test(int first,int base,int arrival,int cut,bool second,int history=0,bool urgent=false,int prefix=0){
+void test(int first,int base,int arrival,int cut,bool second,int history=0,bool urgent=false,int prefix=0,bool document=false){
     State st; Stats tail_stats{first,0,0};
-    const int cur_pos=base,tail_len=8287;
+    const int cur_pos=base,tail_len=document?12310:8287, document_chunk=2048;
+    bool document_branch=false;
     const bool late_history=history>0;
     const int history_cut=base+history;
     st.urgent_requests=urgent;
-    const bool waiting=false,recent=true,fast=!prefix,both=!prefix,use_late=!prefix,can_yield=true;
+    const bool waiting=false,recent=true,fast=!prefix && !document,both=!prefix,use_late=!prefix,can_yield=true;
     int parked_branch=0,branch=0,queries=0;
     bool bad_second=false,yield_now=false,first_observed=false,cancel=false;
     auto fast_begin=SteadyClock::now();
@@ -78,6 +80,23 @@ void test(int first,int base,int arrival,int cut,bool second,int history=0,bool 
     + cb
     + r"""
     };
+    if(document){
+        if(!cut){
+            st.model.p=base+6144; assert(!poll() && !document_branch);
+            st.model.p=base+8192; assert(!poll() && !document_branch);
+        }
+        st.model.p=base+10240;
+        cancel=arrival==3;
+        st.night_short_waiting=arrival==1;
+        const bool stopped=poll();
+        const bool expect=base==0 && !cut && !urgent && arrival==0;
+        assert(!bad_second && !parked_branch);
+        assert(document_branch==expect);
+        assert(yield_now==(arrival==1));
+        assert(branch==(cancel ? 0 : cut ? base+cut : expect ? 12160 : 0));
+        assert(stopped==(cancel || yield_now || branch!=0));
+        return;
+    }
     if(prefix){
         st.night_short_waiting=1;
         st.model.p=scheduled_end-511;
@@ -116,6 +135,9 @@ void test(int first,int base,int arrival,int cut,bool second,int history=0,bool 
 }
 int main(){
     int cases=0;
+    for(int base:{0,225}) for(int cut:{0,11900}) for(int arrival:{0,1,3}) for(bool urgent:{false,true})
+        test(0,base,arrival,cut,false,0,urgent,0,true);
+    std::puts("PASS 24 document callback cases, pending peer, short waiter, partial hit and cancellation");
     for(int base:{0,225}) test(0,base,1,0,false,0,false,7000);
     for(int first:{1536,1792,2048,2304,2560,3072})
     for(int base:{0,333,4096}) for(int arrival=0;arrival<5;++arrival)

@@ -537,11 +537,30 @@ bool Qwen4Model::save_yield_snapshot(const std::vector<int>& tokens, uint64_t& t
     return capture_ram_snapshot(tokens, {}, 2, &tag);
 }
 
-bool Qwen4Model::save_edit_snapshot(const std::vector<int>& tokens) {
+int Qwen4Model::document_chunk_size() const noexcept {
+    const Impl& I = *impl_;
+    if (!I.dims.mixed_moe || I.df.on || I.mtp.on || std::getenv("MOMETAL_QWEN4_CHUNK") ||
+        (I.edit_snapshot.valid && !I.edit_is_document)) return 0;
+    const int rows = static_cast<int>(I.dims.max_rows);
+    if (!I.ane) return rows;
+    // run_triple drains its Metal and Core ML work before exposing a
+    // cancellation boundary. Capture only after the ordinary resume to cut.
+    if (!I.ane->usable() || !I.ane->has_out() || !I.output_adapter.ready() ||
+        std::getenv("MOMETAL_QWEN4_PROFILE") || std::getenv("MOMETAL_QWEN4_DUMP")) return 0;
+    const int r = I.ane->rows();
+    return r > 0 && r <= rows ? 3 * (rows / r) * r : 0;
+}
+
+bool Qwen4Model::restored_document() const noexcept { return impl_->restored_document; }
+
+bool Qwen4Model::save_edit_snapshot(const std::vector<int>& tokens, bool document) {
+    if (document && !document_chunk_size()) return false;
     if (!impl_->dims.mixed_moe || impl_->df.on || impl_->mtp.on ||
         !impl_->active_image_hashes.empty() || impl_->token_history != tokens) return false;
     try {
-        return capture_ram_snapshot(tokens, {}, 0, nullptr, true);
+        if (!capture_ram_snapshot(tokens, {}, 0, nullptr, true)) return false;
+        impl_->edit_is_document = document;
+        return true;
     } catch (const std::bad_alloc&) {
         impl_->discard_edit_snapshot();
         return false;
@@ -741,6 +760,7 @@ int Qwen4Model::restore_best_ram_snapshot(const std::vector<int>& target_tokens,
                                           const std::vector<uint64_t>& target_image_hashes,
                                           std::vector<uint64_t>* out_image_hashes) {
     Impl& I = *impl_;
+    I.restored_document = false;
     if (out_image_hashes) out_image_hashes->clear();
     if (I.ram_snapshots.empty()) {
         if (I.edit_snapshot.valid) I.discard_edit_snapshot();
@@ -922,6 +942,7 @@ int Qwen4Model::restore_best_ram_snapshot(const std::vector<int>& target_tokens,
             }
         }
     }
+    I.restored_document = static_cast<size_t>(best_idx) == edit_idx && I.edit_is_document;
     out_tokens = best.tokens;
     return best.position;
 }
