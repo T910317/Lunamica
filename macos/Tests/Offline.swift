@@ -227,6 +227,14 @@ struct Offline {
         ] {
             try rejects("invalid stream") { _ = try parse(bad) }
         }
-        print("PASS app defaults, local launch, rollback, chat history, 14 fragmented SSE cases, 8 bad streams")
+        // A late engine failure keeps its reason instead of reading as an incomplete reply.
+        do {
+            _ = try parse(frames[4] + "\n" + #"data: {"error":{"message":"out of memory","type":"server_error"}}"# +
+                          "\ndata: [DONE]\n")
+            throw Failure(test: "stream error")
+        } catch LocalFailure.message(let text) {
+            try check(text.hasSuffix("out of memory"), "stream error reason")
+        }
+        print("PASS app defaults, local launch, rollback, chat history, 14 fragmented SSE cases, 8 bad streams, 1 engine error")
     }
 }

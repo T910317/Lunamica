@@ -276,7 +276,10 @@ struct ReplyStream {
             let delta: Delta?
             let finish_reason: String?
         }
+        // A stream that already sent headers reports a late failure as {"error":{"message":…}}.
+        struct Problem: Decodable { let message: String? }
         let choices: [Choice]?
+        let error: Problem?
     }
 
     private var pending = Data()
@@ -295,6 +298,11 @@ struct ReplyStream {
             guard !done else { throw LocalFailure.malformed }
             if payload == Data("[DONE]".utf8) { done = true; continue }
             let frame = try JSONDecoder().decode(Frame.self, from: payload)
+            if let problem = frame.error {
+                let reason = problem.message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !reason.isEmpty else { throw LocalFailure.malformed }
+                throw LocalFailure.message("引擎中途停止 · \(reason.prefix(240))")
+            }
             guard let choices = frame.choices else { throw LocalFailure.malformed }
             for choice in choices {
                 if let delta = choice.delta?.content, !delta.isEmpty {
