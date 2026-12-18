@@ -40,6 +40,11 @@ struct ModelInfo {
     size_t mapped_weight_bytes = 0;
     size_t kv_cache_bytes = 0;
     double load_time_ms = 0.0;
+    // Optional MICACHE3 state bound, independent of resident RAM and the cache key.
+    struct DiskStateBound {
+        uint64_t fixed = 0;
+        uint64_t per_token = 0;
+    } disk_state;
 };
 
 struct StepStats {
@@ -52,6 +57,7 @@ struct StepStats {
     // resumed prefill, a nested short request, or a subsequent decode.
     int night_first_rows = 0;
     int night_used_rows = 0;
+    int ane_tail_parts = 0; // explicitly admitted continuation only
     int night_second_rows = 0; // armed only from the first native ANE boundary
 };
 
@@ -171,6 +177,10 @@ public:
         return 0;
     }
     virtual void clear_ram_snapshots() {}
+    // Optional protection for a just-saved interactive prefix while its
+    // owner is parked. Pressure shedding and host checkpoints still win.
+    virtual uint64_t hold_latest_snapshot() noexcept { return 0; }
+    virtual void release_snapshot_hold(uint64_t) noexcept {}
 
     // Keep-warm ping for the GPU and ANE between turns. It does not change model state.
     virtual void keep_warm() {}
@@ -181,6 +191,18 @@ public:
 
     // Optional: adds workspace or repository tokens to the suffix corpus used for speculative drafting
     virtual void add_suffix_corpus(const int* tokens, int n_tokens) { (void)tokens; (void)n_tokens; }
+
+    // Non-participating backends keep their usual priority and return no tag.
+    virtual bool save_yield_snapshot(const std::vector<int>& tokens, uint64_t& tag) {
+        tag = 0;
+        return save_ram_snapshot(tokens, {}, 2);
+    }
+    virtual void finish_yield_snapshot(uint64_t) noexcept {}
+    // Optional extra RAM prefix for edits. Never replace a live slot.
+    virtual bool save_edit_snapshot(const std::vector<int>&, bool = false) { return false; }
+    // Opt in only when the backend has a bounded prefill polling interval and a spare state bank.
+    virtual int document_chunk_size() const noexcept { return 0; }
+    virtual bool restored_document() const noexcept { return false; }
 };
 
 } // namespace mi

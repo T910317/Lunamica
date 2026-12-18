@@ -21,8 +21,10 @@
 #include "spec_engine.hpp"
 #include "spec_runner.hpp"
 #include "state_bank.hpp"
+#include "snapshot_hold.hpp"
 #include "state_io.hpp"
 #include "qwen4_ane.hpp"
+#include "ht_output_adapter.hpp"
 #include "radix_kv.hpp"
 #include "sampler.hpp"
 #include "suffix_cache.hpp"
@@ -30,6 +32,7 @@
 #include "vision.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -149,6 +152,8 @@ struct Qwen4Model::Impl {
             mtp.chain_cb = nil;
         }
         wait_pending_save();
+        clear_prior();
+        discard_edit_snapshot();
         for (auto& s : ram_snapshots) {
             if (s.save_cb != nil) {
                 [(id<MTLCommandBuffer>)s.save_cb waitUntilCompleted];
@@ -208,6 +213,7 @@ struct Qwen4Model::Impl {
     bool loop_on() const { return loop.active(); }
     q4m::HcWeights final_hc;
     q4m::Q4W lm_head;
+    q4m::HtOutputAdapter output_adapter;
     SafetensorsStore store;
     TileQ4Cache tile_cache;
     CpuMmapQ4Weight embed;
@@ -314,14 +320,85 @@ struct Qwen4Model::Impl {
         uint64_t df_n_seen = 0, df_n_high = 0;
         int pin_priority = 0;
         uint64_t last_used_seq = 0;
+        mi::SnapshotHold hold{};
+        uint64_t transient = 0;
         bool valid = false;
     };
     std::vector<RamSnapshot> ram_snapshots;
     uint64_t ram_snap_seq = 0;
+    uint64_t yield_serial = 0; // never reset when the ring is cleared
     uint64_t mem_shedder_id = 0;
     std::atomic<uint8_t> pending_pressure_shed{0};
 
-    void service_snapshot_pressure_and_volatility() {
+    // This optional text checkpoint never participates in the ordinary
+    // six-slot replacement, parked-reader generation or yield protocols.
+    RamSnapshot edit_snapshot;
+    // Bounded alternative documents, newest first. The owner, pages and
+    // pending blit move together under infer_mtx. No ordinary chat entries.
+    std::array<RamSnapshot, 3> prior_documents;
+    bool has_prior() const noexcept {
+        for (const auto& s : prior_documents) if (s.valid) return true;
+        return false;
+    }
+    void clear_prior() {
+        for (auto& s : prior_documents) if (s.valid) discard_side(s);
+    }
+    bool edit_is_document = false;
+    bool restored_document = false;
+    // Emit positions and the cause only. Never log tokens or input text.
+    void discard_side(RamSnapshot& s, const char* reason = "clear") {
+        if (s.valid) {
+            if (const char* trace = std::getenv("MM_NIGHT_TRACE"); trace && !std::strcmp(trace, "1")) {
+                std::fprintf(stderr, "[snapshot-drop] pos=%d kind=%s reason=%s\n",
+                             s.position, &s == &edit_snapshot ? "current" : "prior", reason);
+            }
+        }
+        if (s.save_cb != nil) {
+            [(id<MTLCommandBuffer>)s.save_cb waitUntilCompleted];
+            s.save_cb = nil;
+        }
+        mi::state_bank::discard_and_release_buffer(s.state_buf);
+        kv_pool.release_pages(s.page_slots);
+        mtp_pool.release_pages(s.mtp_page_slots);
+        s = RamSnapshot{};
+    }
+
+    void discard_edit_snapshot(const char* reason = "clear") {
+        discard_side(edit_snapshot, reason);
+        edit_is_document = false;
+    }
+
+    void prune_edit_snapshot() {
+        for (auto& s : prior_documents)
+            if (s.valid && !mi::edit_has_parent(ram_snapshots, s)) discard_side(s, "no-parent");
+        if (edit_snapshot.valid && !mi::edit_has_parent(ram_snapshots, edit_snapshot))
+            discard_edit_snapshot("no-parent");
+    }
+
+    // reset_state() also has to drain reads before overwriting the source.
+    // Check the completion status before releasing the command buffer.
+    void service_side(RamSnapshot& s, bool wait, bool shed) {
+        if (!s.valid) return;
+        auto release = [&](const char* reason) {
+            if (&s == &edit_snapshot) discard_edit_snapshot(reason);
+            else discard_side(s, reason);
+        };
+        if (shed || MemoryGovernor::instance().pressure() != MemoryPressureLevel::NORMAL) {
+            release("pressure");
+            return;
+        }
+        if (wait && s.save_cb != nil)
+            [(id<MTLCommandBuffer>)s.save_cb waitUntilCompleted];
+        if (!mi::state_bank::poll_capture_cb(s.save_cb, [&] { release("capture"); })) return;
+        if (s.save_cb == nil) mi::state_bank::mark_buffer_volatile(s.state_buf);
+    }
+
+    void service_edit_snapshot(bool wait, bool shed) {
+        for (auto& s : prior_documents) service_side(s, wait, shed);
+        service_side(edit_snapshot, wait, shed);
+    }
+
+    bool service_snapshot_pressure_and_volatility() {
         for (auto& s : ram_snapshots) {
             if (!s.valid || s.state_buf == nil) continue;
             if (s.save_cb != nil) {
@@ -340,6 +417,7 @@ struct Qwen4Model::Impl {
             mi::state_bank::mark_buffer_volatile(s.state_buf);
         }
         const uint8_t lvl = pending_pressure_shed.exchange(0u, std::memory_order_acq_rel);
+        service_edit_snapshot(false, lvl >= static_cast<uint8_t>(MemoryPressureLevel::WARN));
         if (lvl >= static_cast<uint8_t>(MemoryPressureLevel::CRITICAL)) {
             for (auto& s : ram_snapshots) {
                 if (!s.valid || s.pin_priority >= 2) continue;
@@ -353,6 +431,7 @@ struct Qwen4Model::Impl {
                 s.valid = false;
             }
         }
+        return lvl >= static_cast<uint8_t>(MemoryPressureLevel::WARN);
     }
 
     // Async MICACHE3 disk writer state.
@@ -401,6 +480,7 @@ struct Qwen4Model::Impl {
     // uses e, h, x, y, inject above).
     std::unique_ptr<q4m::AneProj> ane;
     int ane_min = 640;
+    bool ane_long_only = false;
     id e1 = nil, h1 = nil, x1 = nil, y1 = nil, inject1 = nil;
     id e2 = nil, h2 = nil, x2 = nil, y2 = nil, inject2 = nil;
 
@@ -628,6 +708,8 @@ struct Qwen4Model::Impl {
     void flush_df_pending_commit();
     void encode_df_draft_step(id<MTLComputeCommandEncoder> enc, int start_pos, int anchor_token, Sampler* sampler);
 
+    void head_row(id<MTLComputeCommandEncoder> encoder, size_t x_off, id row_logits, id row_argmax,
+                  size_t logits_off, size_t argmax_off, bool skip);
     // verify: a speculative verify call (see run_chunk). before_commit: called after the first command buffer is
     // recorded and before its commit (the CPU-side inputs it reads may still be changed then).
     void run_chunk(const int* tokens, uint32_t M, bool last, double* gpu_ms, bool verify = false,

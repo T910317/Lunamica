@@ -1,5 +1,7 @@
 # Synthetic replay on Apple Silicon
 
+For the mixed 6/8-bit Heretic experiments, see [HT33](../../docs/research/ht33/README.md). The offline reports in that section only read the checked-in synthetic evidence. They do not send requests to an inference endpoint.
+
 Uses Python 3.10+ and the standard library. Never point this workload at production. The client expects a dedicated loopback server on port 52942 with the model alias below. The launcher does not stop any existing services. Use a clean process per variant per iteration. Set MODEL, DRAFT and ANE to local model, draft and compatible precompiled Core ML directories. No weights are included.
 
 Before starting a server, check for other inference processes and shared memory consumers.
@@ -54,6 +56,136 @@ python3 -m unittest discover -s benchmarks/lunamica
 ```
 
 Each launch has one warm-up, cold and repeated retrieval, a 224-token Traditional Chinese sample, four independent requests, eight staggered requests, eight reverse-order follow-ups, and eight altered requests with one short interrupt. Each tag has 155 machine-checkable responses and five capped speed samples. The timing suite also tests a 1.05-second arrival and a changed input length. Eight clients do not imply eight simultaneous GPU decodes. An 8,217-token hit count measures complete shared-prefix reuse on this tokenizer and prompt only. The mock test validates the scoring pipeline, not inference.
+
+## Staggered short requests during cold prefill
+
+Recompute the synthetic 32K pair offline from the repository root.
+
+```bash
+python3 -B benchmarks/lunamica/staggered.py docs/research/ht03/late.json
+python3 -B benchmarks/lunamica/test_staggered.py
+```
+
+The reduced fixture contains nine requests per variant, including the long one.
+The workload generator in `staggered.py` reconstructs the exact request bodies
+for the digest check. Arrival times are relative to the start of the long
+request. The scorer rejects a missing sample, a different body or an arrival
+offset more than 250 ms from the intended time. The tolerance is a replay
+check. The 30 second target is scored after waiting for each response, so
+the late answers remain visible. Worst time includes failed responses.
+Read `long_ok` separately to check cold input length and the long answer.
+
+For a new hardware replay, start a fresh, dedicated server for each variant.
+This pair used commit `664462c34886605abebe80401db79703efeb9cef` and the same
+binary, weights and PEFT. Enable `LUNAMICA_SHORT3`, `LUNAMICA_EXTRA_SHORT`,
+`LUNAMICA_CHAT_PREFIX` and `LUNAMICA_REPEAT_YIELD` with value 1. Compare
+`LUNAMICA_LATE_SHORT8=0` (three) with `LUNAMICA_LATE_SHORT8=1` (eight).
+Run the long request and schedule each short request independently using the
+offsets from `workload()`. Keep the first response, finish reason, number
+of stream terminators, model check, HTTP status, prompt and cached counts,
+elapsed seconds, start offset and SHA-256 of the sorted JSON payload.
+The short prompts request exact digits. A different tokenizer, cache hit,
+longer job or different concurrency pattern needs its own experiment.
+
+## HT05 mixed requests
+
+Run the offline replay with
+`python3 benchmarks/lunamica/interactive.py docs/research/ht05/burst.json`.
+The fixture contains synthetic responses and timing only. A row finishing
+before the host still needs a separate correctness check. Keep the full set
+of rows even if a tool or answer is wrong. Report both the last guest and
+the last completion including the host.
+
+For a live run, start an isolated Qwen4 server with v5b, no speculative
+decoding or disk cache, and the flags in the HT05 experiment log. Set
+`LUNAMICA_INTERACTIVE` to 1 or 0 before each restart. Submit the first body
+in `interactive.workload()`, wait 0.53 seconds and submit the next eight
+concurrently, then run the last request only after the batch finishes.
+Times are seconds from the client, with arrival relative to the first send.
+Use a fresh server per condition, and keep both repetitions.
+
+The separate `interactive_smoke.py` test needs a fresh server with the
+feature on, MM_NIGHT_TRACE=1 and a dedicated stderr log. It requires
+exact RAM restoration, one stream terminator, an intervening heartbeat
+and an exact digit-only host answer. Run it only on the isolated alias
+using `--confirm-isolated --engine-log PATH`. A cache miss with correct
+replay still fails the exact restoration check. Markdown around the
+digits fails the formatting check. Inspect all checks in the JSON report.
+The program exits nonzero if any check fails.
+
+### HT06 paired long prefill
+
+Run `python3 -B benchmarks/lunamica/prefill_limit.py` to check the reduced
+synthetic traces offline. Run `python3 -B -m unittest discover -s benchmarks/lunamica`
+for the counterexamples. Neither command starts a server. Reconstruct the
+payloads with `prefill_limit.workload()`. The fixture contains synthetic
+text and tool arguments only. It never executes a tool.
+
+For a matched live pair use two successive, isolated starts of the same HT05
+interactive configuration with the HT06 binary. Keep the original mixed
+weights, adapter, KV8 and 196608 limit. Set `LUNAMICA_Q8_PREFILL=0` then
+`1`, leaving profiling off. Send the first request at time zero and the
+nine guests at offsets in `ARRIVALS` using separate connections. Wait for
+all ten completions before testing overflow and recovery in order. Record
+elapsed seconds on a shared monotonic clock. Measure the first content
+or tool delta separately from headers and SSE comments. A nonstreaming
+request only has a completion time. Keep the exact untrimmed reply and
+the original tool argument string. Each body hash uses SHA-256 over
+`json.dumps(payload, sort_keys=True).encode()`. The checker rejects missing
+requests, arrivals outside 150 ms of schedule and late starts after the
+host completes. It withholds effective input rate for cache hits or failed
+answers. That rate includes the pauses spent serving guests.
+
+### HT07 progress and parked requests
+
+Use `python3 -B benchmarks/lunamica/prefill_limit.py docs/research/ht07/limit.json`
+to replay both HT07 traces offline. Keep the HT06 Q8 optimization on for
+both runs. Set `LUNAMICA_PROGRESS_YIELD` to 0 then 1. Use the same nine
+arrival offsets as HT06. This switch requires repeated late short handoffs.
+Previously cached positions and earlier explicit cuts do not earn more
+invitations. Measure host time as well as how many guests finish early.
+
+For the separate snapshot experiment, keep progress enabled and vary
+`LUNAMICA_HOLD_PARKED` between 0 and 1. Use the isolated model alias with
+the same options, a fresh process per arm, and empty disk caches. Before
+the interactive smoke test, fill the RAM ring. Submit five consecutive
+prompts of 4681 tokens. For each, submit one 40-token short request about
+420 ms after the host starts and verify that the server logs one successful
+handoff. Use unrelated prefixes. The five prompts each leave a high-priority
+checkpoint in the six-slot ring. Then run the original smoke workload, keep
+the digit-only check intact and immediately repeat its long input to check
+reuse. A failed digit-only answer is still a failure even if RAM restoration
+succeeds. Keep partial and missing restorations and record the longest gap
+between content deltas, excluding SSE comments. The hold never blocks
+memory-pressure shedding or a higher-priority checkpoint.
+
+### HT08 per-request output controls
+
+Run `python3 -B tests/ht01/prose.py build/lunamica` on Metal. This uses
+synthetic weights. Check the actual model independently on an isolated server.
+Use ordinary Qwen4 text chat with reasoning disabled. Omit images, tools,
+tool history (including null tool metadata), and structured output fields.
+Choose at most one of the following extensions per request.
+
+- `"lunamica_digits": 6` requests exactly six ASCII digits. The width is
+  an integer from 1 to 128. Leave at least that many tokens in both the
+  generation budget and context. Omit stop fields. Only use this when the
+  application already knows the answer exists and knows its width. A valid
+  string can be wrong. This mode cannot abstain.
+- `"lunamica_prose": {"latin_penalty": 0, "discourage_chars": "适", "char_penalty": 6}`
+  gives a soft penalty to tokens containing a complete listed character.
+  The paired fields accept a nonempty UTF-8 string of at most 4096 bytes
+  and a finite penalty from 0 to 20. The larger of the two penalties applies.
+  Exempt pieces in a keep list take precedence. Split byte sequences and
+  context-dependent spelling remain possible. Leave these options off for
+  code, quotations and unknown content.
+
+For the adapter, a selected room, `taiwan_chars=True` on construction and
+`pure_prose=True` on the host call to `prepare` are all required to add
+the character preference. No client payload flag enables it automatically.
+Compare raw replies with identical prompts, report per-field accuracy as
+well as syntax, and retain failed responses. Do not trim output when
+checking exact values. Older binaries may silently ignore unknown fields.
 
 ## Model-free scheduling replay
 

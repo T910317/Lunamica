@@ -8,6 +8,8 @@
 | research / experiment | 研究路線與可關閉的試作 |
 | upstream-sync | 核對來源和整合上游，不直接推到上游 |
 
+[桌面程式打包與驗收](macos.md) · [本機啟動及回退](local.md) · [v0.2.0-alpha.1 實測](../research/alpha1/README.md)
+
 ## 驗收順序
 
 - 先以乾淨 clone 執行 `bash scripts/check-lunamica.sh`。測 Rust、C ABI、實際回呼分段、合成資料評分與上游主機測試。這些步驟不需權重。CI 組態在 [.github](../../.github/workflows/ci.yml)，本機通過和 GitHub Actions 實際執行分開記錄。

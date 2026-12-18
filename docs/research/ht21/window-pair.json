@@ -1,0 +1,575 @@
+{
+  "baseline": {
+    "clocks": [
+      [
+        1,
+        3,
+        2326547
+      ],
+      [
+        2,
+        6,
+        3872899
+      ],
+      [
+        3,
+        7,
+        4135604
+      ],
+      [
+        4,
+        9,
+        4835226
+      ],
+      [
+        5,
+        11,
+        5929243
+      ],
+      [
+        6,
+        14,
+        7849341
+      ],
+      [
+        7,
+        15,
+        8541286
+      ]
+    ],
+    "extend": [],
+    "loan": [],
+    "resumes": [
+      2048,
+      4096,
+      6144,
+      8192,
+      12288,
+      16384,
+      20733
+    ],
+    "rows": {
+      "g00": {
+        "answer": [
+          "get_room",
+          {}
+        ],
+        "hash": "a7081413e8c578ea51573fbea1a8bd3097e85cb3bb21357425b6d3d99f648f5b",
+        "headers": 1.2872,
+        "hit": 0,
+        "start": 0.018582,
+        "wall": 1.7874
+      },
+      "g01": {
+        "answer": [
+          "get_weather",
+          {
+            "city": "高雄"
+          }
+        ],
+        "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20",
+        "headers": 9.4744,
+        "hit": 176,
+        "start": 0.036743,
+        "wall": 9.9091
+      },
+      "g02": {
+        "answer": [
+          "search_books",
+          {
+            "available_only": true,
+            "keyword": "攝影",
+            "limit": 11
+          }
+        ],
+        "hash": "3994ad09cc381e64780f9963eea26d4143e78eff929c9cb5a0dcc9739321a7c9",
+        "headers": 1.7535,
+        "hit": 0,
+        "start": 0.054286,
+        "wall": 2.8875
+      },
+      "g03": {
+        "answer": [
+          "get_room",
+          {}
+        ],
+        "hash": "b80bfbae46e5f3af11eb92f00abbaa0230f30451ed468b0372aa5a35738bc642",
+        "headers": 16.8841,
+        "hit": 168,
+        "start": 0.066429,
+        "wall": 17.1438
+      },
+      "g04": {
+        "answer": [
+          "get_weather",
+          {
+            "city": "台中"
+          }
+        ],
+        "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf",
+        "headers": 2.8582,
+        "hit": 0,
+        "start": 0.084863,
+        "wall": 3.543
+      },
+      "g05": {
+        "answer": [
+          "search_books",
+          {
+            "available_only": true,
+            "keyword": "攝影",
+            "limit": 15
+          }
+        ],
+        "hash": "e93e2e5e282259aaf6fb6fe56db07dcb30de04448578caa4ebf96206c74f1e4a",
+        "headers": 12.3892,
+        "hit": 225,
+        "start": 0.095521,
+        "wall": 13.2188
+      },
+      "g06": {
+        "answer": [
+          "get_room",
+          {}
+        ],
+        "hash": "424d4d33fb03089fb229ea5ea3bcf26728f3a89ca9961b7216a4d48ea132a26a",
+        "headers": 4.7914,
+        "hit": 168,
+        "start": 0.112174,
+        "wall": 5.0498
+      },
+      "g07": {
+        "answer": [
+          "get_weather",
+          {
+            "city": "南投"
+          }
+        ],
+        "hash": "f6c6934a05d1468aff7b4f1228789f93342f52f5b3ab600bb1e928f9fe64181c",
+        "headers": 21.0323,
+        "hit": 0,
+        "start": 0.129096,
+        "wall": 21.7147
+      },
+      "g08": {
+        "answer": [
+          "search_books",
+          {
+            "available_only": true,
+            "keyword": "攝影",
+            "limit": 19
+          }
+        ],
+        "hash": "315c900931abecb5a9cca9abaec6e934849a1ec9b2c7d7e1e12b787de0d1207a",
+        "headers": 5.0206,
+        "hit": 225,
+        "start": 0.143114,
+        "wall": 5.8509
+      },
+      "g09": {
+        "answer": [
+          "get_room",
+          {}
+        ],
+        "hash": "2de67ad786083572c03c90df555efcf0483d61c0ac1780b55ec05bbc15b22d17",
+        "headers": 13.1608,
+        "hit": 168,
+        "start": 0.155256,
+        "wall": 13.4207
+      },
+      "g10": {
+        "answer": [
+          "get_weather",
+          {
+            "city": "平溪"
+          }
+        ],
+        "hash": "a1e0e8cda638d2448b30cc01a673cadf1fae1737d1c457a3a6a8327c25831e2b",
+        "headers": 5.8233,
+        "hit": 176,
+        "start": 0.171846,
+        "wall": 6.2749
+      },
+      "g11": {
+        "answer": [
+          "search_books",
+          {
+            "available_only": true,
+            "keyword": "攝影",
+            "limit": 23
+          }
+        ],
+        "hash": "bbfdf6d2b98a01ae0f8a962105c2485d2944478c6ebeaa81fb1fe1206b2b9bf8",
+        "headers": 17.0217,
+        "hit": 225,
+        "start": 0.189301,
+        "wall": 17.8491
+      },
+      "g12": {
+        "answer": [
+          "get_room",
+          {}
+        ],
+        "hash": "47c109498a5bef4b53b853e7cf69df2028ebac6366bcba56490116ba1bd45d87",
+        "headers": 7.5152,
+        "hit": 168,
+        "start": 0.20303,
+        "wall": 7.7747
+      },
+      "g13": {
+        "answer": [
+          "search_books",
+          {
+            "available_only": true,
+            "keyword": "攝影",
+            "limit": 18
+          }
+        ],
+        "hash": "343430e6fb43fb696e05b31400f723ee30b998c190a27d81c9499c2b7ce9b29b",
+        "headers": 15.9034,
+        "hit": 225,
+        "start": 0.218663,
+        "wall": 16.7303
+      },
+      "g14": {
+        "answer": [
+          "get_room",
+          {}
+        ],
+        "hash": "b9cfd750fd5ffe3a34485af8e4a3f088217919313664d67054dd4e9cd59ca0a7",
+        "headers": 9.016,
+        "hit": 168,
+        "start": 0.233328,
+        "wall": 9.2761
+      },
+      "g15": {
+        "answer": [
+          "search_books",
+          {
+            "available_only": true,
+            "keyword": "攝影",
+            "limit": 22
+          }
+        ],
+        "hash": "b06aaff4b6d7c26d6a621d13895e67c43cda7c59bfafbdd0bc4b1f45e1a18a4a",
+        "headers": 136.7022,
+        "hit": 0,
+        "start": 0.248507,
+        "wall": 137.8351
+      },
+      "main": {
+        "answer": [
+          "search_books",
+          {
+            "available_only": true,
+            "keyword": "園藝",
+            "limit": 9
+          }
+        ],
+        "hash": "79ee6b9acb2268f09e13ec55cf24a3c1fef4b32cf2a2af1b292ae98377f87d1a",
+        "headers": 0.0111,
+        "hit": 0,
+        "start": 0.0,
+        "wall": 136.9484
+      }
+    },
+    "window": []
+  },
+  "range": {
+    "clocks": [
+      [
+        1,
+        3,
+        2334237
+      ],
+      [
+        2,
+        6,
+        3891035
+      ],
+      [
+        3,
+        7,
+        4153212
+      ],
+      [
+        4,
+        9,
+        4853923
+      ],
+      [
+        5,
+        11,
+        5957503
+      ],
+      [
+        6,
+        13,
+        7051692
+      ],
+      [
+        7,
+        16,
+        9148171
+      ]
+    ],
+    "extend": [
+      [
+        37117,
+        159170,
+        2
+      ]
+    ],
+    "loan": [
+      1181975
+    ],
+    "resumes": [
+      2048,
+      4096,
+      6144,
+      8192,
+      12288,
+      16384,
+      20733
+    ],
+    "rows": {
+      "g00": {
+        "answer": [
+          "get_room",
+          {}
+        ],
+        "hash": "a7081413e8c578ea51573fbea1a8bd3097e85cb3bb21357425b6d3d99f648f5b",
+        "headers": 1.2887,
+        "hit": 0,
+        "start": 0.017213,
+        "wall": 1.7911
+      },
+      "g01": {
+        "answer": [
+          "get_weather",
+          {
+            "city": "高雄"
+          }
+        ],
+        "hash": "f7e73f244054731959c31f88817d8b66910a745c0efe7f89cd176460677afd20",
+        "headers": 9.4884,
+        "hit": 176,
+        "start": 0.039599,
+        "wall": 9.9243
+      },
+      "g02": {
+        "answer": [
+          "search_books",
+          {
+            "available_only": true,
+            "keyword": "攝影",
+            "limit": 11
+          }
+        ],
+        "hash": "3994ad09cc381e64780f9963eea26d4143e78eff929c9cb5a0dcc9739321a7c9",
+        "headers": 1.7629,
+        "hit": 0,
+        "start": 0.047205,
+        "wall": 2.8992
+      },
+      "g03": {
+        "answer": [
+          "get_room",
+          {}
+        ],
+        "hash": "b80bfbae46e5f3af11eb92f00abbaa0230f30451ed468b0372aa5a35738bc642",
+        "headers": 16.9125,
+        "hit": 168,
+        "start": 0.069605,
+        "wall": 17.1723
+      },
+      "g04": {
+        "answer": [
+          "get_weather",
+          {
+            "city": "台中"
+          }
+        ],
+        "hash": "16c20e6c5e44546a7c0aa50e4118ac3a54974b08fd6d18c11af88a43746a94bf",
+        "headers": 2.8705,
+        "hit": 0,
+        "start": 0.077593,
+        "wall": 3.5565
+      },
+      "g05": {
+        "answer": [
+          "search_books",
+          {
+            "available_only": true,
+            "keyword": "攝影",
+            "limit": 15
+          }
+        ],
+        "hash": "e93e2e5e282259aaf6fb6fe56db07dcb30de04448578caa4ebf96206c74f1e4a",
+        "headers": 12.4098,
+        "hit": 225,
+        "start": 0.094845,
+        "wall": 13.2476
+      },
+      "g06": {
+        "answer": [
+          "get_room",
+          {}
+        ],
+        "hash": "424d4d33fb03089fb229ea5ea3bcf26728f3a89ca9961b7216a4d48ea132a26a",
+        "headers": 4.796,
+        "hit": 168,
+        "start": 0.113257,
+        "wall": 5.0567
+      },
+      "g07": {
+        "answer": [
+          "get_weather",
+          {
+            "city": "南投"
+          }
+        ],
+        "hash": "f6c6934a05d1468aff7b4f1228789f93342f52f5b3ab600bb1e928f9fe64181c",
+        "headers": 20.9065,
+        "hit": 176,
+        "start": 0.12659,
+        "wall": 21.34
+      },
+      "g08": {
+        "answer": [
+          "search_books",
+          {
+            "available_only": true,
+            "keyword": "攝影",
+            "limit": 19
+          }
+        ],
+        "hash": "315c900931abecb5a9cca9abaec6e934849a1ec9b2c7d7e1e12b787de0d1207a",
+        "headers": 5.029,
+        "hit": 225,
+        "start": 0.142413,
+        "wall": 5.8635
+      },
+      "g09": {
+        "answer": [
+          "get_room",
+          {}
+        ],
+        "hash": "2de67ad786083572c03c90df555efcf0483d61c0ac1780b55ec05bbc15b22d17",
+        "headers": 13.1872,
+        "hit": 168,
+        "start": 0.157001,
+        "wall": 13.4481
+      },
+      "g10": {
+        "answer": [
+          "get_weather",
+          {
+            "city": "平溪"
+          }
+        ],
+        "hash": "a1e0e8cda638d2448b30cc01a673cadf1fae1737d1c457a3a6a8327c25831e2b",
+        "headers": 5.8352,
+        "hit": 176,
+        "start": 0.1722,
+        "wall": 6.2903
+      },
+      "g11": {
+        "answer": [
+          "search_books",
+          {
+            "available_only": true,
+            "keyword": "攝影",
+            "limit": 23
+          }
+        ],
+        "hash": "bbfdf6d2b98a01ae0f8a962105c2485d2944478c6ebeaa81fb1fe1206b2b9bf8",
+        "headers": 20.0158,
+        "hit": 225,
+        "start": 0.187121,
+        "wall": 20.8448
+      },
+      "g12": {
+        "answer": [
+          "get_room",
+          {}
+        ],
+        "hash": "47c109498a5bef4b53b853e7cf69df2028ebac6366bcba56490116ba1bd45d87",
+        "headers": 7.5324,
+        "hit": 168,
+        "start": 0.202143,
+        "wall": 7.791
+      },
+      "g13": {
+        "answer": [
+          "search_books",
+          {
+            "available_only": true,
+            "keyword": "攝影",
+            "limit": 18
+          }
+        ],
+        "hash": "343430e6fb43fb696e05b31400f723ee30b998c190a27d81c9499c2b7ce9b29b",
+        "headers": 15.9345,
+        "hit": 225,
+        "start": 0.21714,
+        "wall": 16.7633
+      },
+      "g14": {
+        "answer": [
+          "get_room",
+          {}
+        ],
+        "hash": "b9cfd750fd5ffe3a34485af8e4a3f088217919313664d67054dd4e9cd59ca0a7",
+        "headers": 9.0343,
+        "hit": 168,
+        "start": 0.232129,
+        "wall": 9.2943
+      },
+      "g15": {
+        "answer": [
+          "search_books",
+          {
+            "available_only": true,
+            "keyword": "攝影",
+            "limit": 22
+          }
+        ],
+        "hash": "b06aaff4b6d7c26d6a621d13895e67c43cda7c59bfafbdd0bc4b1f45e1a18a4a",
+        "headers": 21.2212,
+        "hit": 225,
+        "start": 0.247133,
+        "wall": 22.0482
+      },
+      "main": {
+        "answer": [
+          "search_books",
+          {
+            "available_only": true,
+            "keyword": "園藝",
+            "limit": 9
+          }
+        ],
+        "hash": "79ee6b9acb2268f09e13ec55cf24a3c1fef4b32cf2a2af1b292ae98377f87d1a",
+        "headers": 0.0107,
+        "hit": 0,
+        "start": 0.0,
+        "wall": 137.284
+      }
+    },
+    "window": [
+      [
+        16637,
+        179650,
+        16384,
+        480
+      ],
+      [
+        20733,
+        175554,
+        16384,
+        351
+      ]
+    ]
+  }
+}

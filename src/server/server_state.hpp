@@ -4,6 +4,8 @@
 #include <chrono>
 
 #include "prefix_cache.hpp"
+#include "timed_order.hpp"
+#include "guest_prefixes.hpp"
 #include "server.hpp"
 
 #include <algorithm>
@@ -75,20 +77,30 @@ struct ServerState {
     std::string model_id;
     PrefixCacheManager disk_cache;
     std::mutex infer_mtx;
-    // Only the count is read before taking infer_mtx. All other fields
+    // Only the counts are read before taking infer_mtx. All other fields
     // belong to the model lock, including the condition variable predicate.
     std::atomic<int> night_short_waiting{0};
+    std::atomic<int> night_priority_waiting{0};
+    std::atomic<int> night_timed_waiting{0};
+    TimedOrder night_timed_order;
+    uint64_t night_timed_through = 0; // guarded by infer_mtx
+    uint64_t night_interactive_through = 0;
+    std::chrono::steady_clock::time_point night_issued{}, night_deadline{};
     std::condition_variable night_cv;
     bool night_invite = false;
+    bool night_interactive = false;
+    int64_t night_loan_us = 0;
     bool night_done = false;
     // A successful shared branch is a short-lived scheduling hint, not a cache key.
     // Protected by infer_mtx. No prompt data or request references retained.
     std::chrono::steady_clock::time_point night_batch_at{};
     int night_batch_size = 0;
     // Experimental text-only prefix rendezvous. Never acquire infer_mtx under prefix_mtx.
+    GuestPrefixes guest_prefixes;
     std::mutex prefix_mtx;
     std::condition_variable prefix_ready;
     std::vector<const std::vector<int>*> prefix_pending;
+    size_t document_waiters = 0; // eligible subset of prefix_pending, same lock and lifetime
     std::mutex tok_cache_mtx;
     std::vector<Tokenizer::PrefixCacheEntry> tok_cache;
     uint64_t tok_cache_tick = 0;

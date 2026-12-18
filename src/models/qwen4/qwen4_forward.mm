@@ -1,4 +1,5 @@
 #include "qwen4_impl.hpp"
+#include "../../core/kv_window.hpp"
 
 namespace mi {
 
@@ -28,6 +29,28 @@ inline uint64_t hash_single_image_q4(const EncodedImage& img) noexcept {
 
 }  // namespace
 
+// The first token, dump rows and decode must all see the same corrected scores.
+// Mixed prefill can end with a GPU tail, a pair, or a triple.
+void Qwen4Model::Impl::head_row(id<MTLComputeCommandEncoder> encoder, size_t x_off, id row_logits, id row_argmax,
+                                size_t logits_off, size_t argmax_off, bool skip) {
+    // Both sampling and the greedy fast path must consume the corrected scores.
+    // With PEFT the adapter reduces the adjusted logits. For a single native
+    // mixed row ht_vec can omit the unused base candidates and their reduction.
+    static const bool fast_head = [] {
+        const char* v = std::getenv("LUNAMICA_FAST_HEAD");
+        return v && std::strcmp(v, "1") == 0;
+    }();
+    if (fast_head && lm_head.bits != 4u && output_adapter.ready()) {
+        br.encode_linear(encoder, lm_head, x, x_off, row_logits, logits_off, 1u);
+        q4m::barrier(encoder);
+    } else {
+        br.encode_head_argmax(encoder, lm_head, x, x_off, row_logits, row_argmax, logits_off,
+                              argmax_off, skip && !output_adapter.ready());
+    }
+    if (output_adapter.ready())
+        output_adapter.encode(encoder, x, x_off, row_logits, row_argmax, logits_off, argmax_off);
+}
+
 // One forward call of M rows at position pos. verify (speculative verify, M <= kVerifyRows): the recurrent layers keep
 // their state for the commit (Mtp::gv), the PLE marks its state, and the final mixer and LM head run on every row into
 // mtp.vlogits / mtp.vargmax. With the MTP head loaded, the MTP layer then catches up on the rows whose next token this
@@ -40,6 +63,8 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
     const auto tc0 = std::chrono::steady_clock::now();
     const uint32_t D = dims.D, HC = dims.HC;
     const bool dumping = !dump.dir.empty() && !verify;
+    if (verify && output_adapter.ready())
+        throw std::runtime_error("qwen4: verification batches cannot use the single-row output adapter");
     const size_t V = static_cast<size_t>(info.vocab_size), row_bytes = size_t(HC) * D * 4u;
     if (dumping) dump_alloc(M);
     embed.gather_f32(tokens, static_cast<int>(M), static_cast<float*>([(id<MTLBuffer>)e contents]));
@@ -229,7 +254,9 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
         }
         if (static_cast<int>(li) == throw_at) throw std::runtime_error("qwen4: test failure at layer " + std::to_string(li));
         const bool br_edit = edit.has_branch(li);
-        const bool br_inj = (M <= q4m::Branches::kDecodeRows) && !br_edit;
+        // Only the Q4 output projection can add y into h in the same dispatch.
+        // Other layouts produce y separately, then use the HC inject/mix below.
+        const bool br_inj = small && !br_edit && (L.attn ? L.at.o.bits : L.gdn.out.bits) == 4u;
         if (L.attn) {
             const q4m::KvCache& kc = kv[static_cast<size_t>(st.state)];
             if (!ctx.supports_residency_set()) use_kv_slab_resources(enc, kc, kv_pool.num_slabs(), true);
@@ -247,7 +274,7 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
         }
         cut(L.attn ? kProfAttn : kProfGdn);
         if (st.is_final_pass) dump_act(li, 2, y);
-        if (!br_inj) {   // M >= 4 (or runtime branch edit): inject y and run mlp_hc mix
+        if (!br_inj) {   // The branch wrote y but did not update h.
             hc.encode_inject_mix(enc, L.mlp_hc, h, y, x, inject, M);
         } else {
             hc.encode_mix(enc, L.mlp_hc, h, x, inject, M);
@@ -309,7 +336,7 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
             q4m::barrier(enc);
             hc.encode_final(enc, final_hc, h_last, x, 1u);
             q4m::barrier(enc);
-            br.encode_head_argmax(enc, lm_head, x, 0, dump.logits, dump.argmax, lrow * V * 4u, size_t(r) * 4u);
+            head_row(enc, 0, dump.logits, dump.argmax, lrow * V * 4u, size_t(r) * 4u, false);
             q4m::barrier(enc);
         }
     }
@@ -335,7 +362,7 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
             hc.encode_final(enc, final_hc, h, x, M);
             q4m::barrier(enc);
             encode_df_capture(enc, x, df_cap_src0, 0u, df_cap_n, static_cast<uint32_t>(df_last_slot));
-            if (last) br.encode_head_argmax(enc, lm_head, x, size_t(M - 1u) * D * 2u, logits, argmax, 0, 0, skip_logits_next);
+            if (last) head_row(enc, size_t(M - 1u) * D * 2u, logits, argmax, 0, 0, skip_logits_next);
         } else if (last) {   // the final mixer on the last row, then the LM head (no final norm)
             id hl = h;
             if (M > 1u) {
@@ -345,7 +372,7 @@ void Qwen4Model::Impl::run_chunk(const int* tokens, uint32_t M, bool last, doubl
             }
             hc.encode_final(enc, final_hc, hl, x, 1u);
             q4m::barrier(enc);
-            br.encode_head_argmax(enc, lm_head, x, 0, logits, argmax, 0, 0, skip_logits_next);
+            head_row(enc, 0, logits, argmax, 0, 0, skip_logits_next);
         }
     }
     if (mtp.on) {
@@ -437,6 +464,7 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
                                 const float* const* vis_ptrs, const int* pos3d_host,
                                 id pos3d_buf, size_t pos3d_off, int end_rope_delta) {
     q4m::AneProj& A = *ane;
+    const uint64_t completed0 = A.completed();
     const uint32_t D = dims.D, HC = dims.HC;
     const bool dumping = !dump.dir.empty();
     const size_t V = static_cast<size_t>(info.vocab_size);
@@ -654,7 +682,7 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
             }
             hc.encode_inject_mix(enc, L.mlp_hc, hs[c], ys[c], xs[c], injs[c], Mc[c]);   // h += inject y, then the mixer
             q4m::barrier(enc);
-            if (has_sh && Mc[c] >= q4m::Moe::kRoutedMinRows) {
+            if (has_sh && (dims.mixed_moe ? moe.can_route_only(Mc[c]) : Mc[c] >= q4m::Moe::kRoutedMinRows)) {
                 to_ane(cb, enc, c, xs[c], D, q4m::AneProj::IN_X, static_cast<int>(li), q4m::AneProj::PACK_SH);
                 enc = new_enc(cb);
                 moe.encode_routed(enc, L.moe, xs[c], Mc[c]);
@@ -715,7 +743,7 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
                     q4m::barrier(enc);
                     hc.encode_final(enc, final_hc, h_last, x, 1u);
                     q4m::barrier(enc);
-                    br.encode_head_argmax(enc, lm_head, x, 0, dump.logits, dump.argmax, lrow * V * 4u, o * 4u);
+                    head_row(enc, 0, dump.logits, dump.argmax, lrow * V * 4u, o * 4u, false);
                     q4m::barrier(enc);
                 }
             }
@@ -737,7 +765,7 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
             q4m::barrier(enc);
             hc.encode_final(enc, final_hc, h_last, x, 1u);
             q4m::barrier(enc);
-            br.encode_head_argmax(enc, lm_head, x, 0, logits, argmax);
+            head_row(enc, 0, logits, argmax, 0, 0, false);
         }
         end_enc();
         commit(cb);
@@ -771,6 +799,12 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
                      MA, MB, wall_ms, active, gap_sum);
     }
     if (const std::string err = A.take_error(); !err.empty()) throw std::runtime_error("qwen4: ANE prefill failed: " + err);
+    const uint64_t completed = A.completed() - completed0;
+    if (dims.mixed_moe && !completed)
+        throw std::runtime_error("qwen4: no mixed ANE projection completed");
+    if (dims.mixed_moe && std::getenv("MOMETAL_QWEN4_ANE_PROFILE"))
+        std::fprintf(stderr, "[qwen4 mixed ane] %llu CoreML projections completed\n",
+                     static_cast<unsigned long long>(completed));
     // The MTP layer on each chunk's rows, on the GPU only, one command buffer per chunk (each reads embeddings the CPU
     // gathers while recording it).
     for (int c = 0; c < 2 && mtp.on; ++c) {
@@ -814,6 +848,7 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
                                   const float* const* vis_ptrs, const int* pos3d_host,
                                   id pos3d_buf, size_t pos3d_off, int end_rope_delta) {
     q4m::AneProj& A = *ane;
+    const uint64_t completed0 = A.completed();
     const uint32_t R = static_cast<uint32_t>(A.rows());
     const uint32_t D = dims.D, HC = dims.HC, V = static_cast<uint32_t>(info.vocab_size);
     const bool dumping = !dump.dir.empty();
@@ -1019,7 +1054,7 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
         }
         hc.encode_inject_mix(enc, L.mlp_hc, hs[c], ys[c], xs[c], injs[c], Mc[c]);
         q4m::barrier(enc);
-        if (has_sh && Mc[c] >= q4m::Moe::kRoutedMinRows) {
+        if (has_sh && (dims.mixed_moe ? moe.can_route_only(Mc[c]) : Mc[c] >= q4m::Moe::kRoutedMinRows)) {
             to_ane(cb, enc, c, xs[c], D, q4m::AneProj::IN_X, static_cast<int>(li), q4m::AneProj::PACK_SH);
             enc = new_enc(cb);
             moe.encode_routed(enc, L.moe, xs[c], Mc[c]);
@@ -1112,7 +1147,7 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
                     q4m::barrier(enc);
                     hc.encode_final(enc, final_hc, h_last, x, 1u);
                     q4m::barrier(enc);
-                    br.encode_head_argmax(enc, lm_head, x, 0, dump.logits, dump.argmax, lrow * V * 4u, o * 4u);
+                    head_row(enc, 0, dump.logits, dump.argmax, lrow * V * 4u, o * 4u, false);
                     q4m::barrier(enc);
                 }
             }
@@ -1134,7 +1169,7 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
             q4m::barrier(enc);
             hc.encode_final(enc, final_hc, h_last, x, 1u);
             q4m::barrier(enc);
-            br.encode_head_argmax(enc, lm_head, x, 0, logits, argmax);
+            head_row(enc, 0, logits, argmax, 0, 0, false);
         }
         end_enc();
         commit(cb);
@@ -1182,6 +1217,12 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
                      M0, M1, M2, wall_ms, active, a_ms, b_ms, gap_sum, a_gap, b_gap);
     }
     if (const std::string err = A.take_error(); !err.empty()) throw std::runtime_error("qwen4: ANE prefill failed: " + err);
+    const uint64_t completed = A.completed() - completed0;
+    if (dims.mixed_moe && !completed)
+        throw std::runtime_error("qwen4: no mixed ANE projection completed");
+    if (dims.mixed_moe && std::getenv("MOMETAL_QWEN4_ANE_PROFILE"))
+        std::fprintf(stderr, "[qwen4 mixed ane] %llu CoreML projections completed\n",
+                     static_cast<unsigned long long>(completed));
     for (int c = 0; c < 3 && mtp.on; ++c) {
         id<MTLCommandBuffer> cb = (id<MTLCommandBuffer>)ctx.new_command_buffer();
         id<MTLComputeCommandEncoder> enc = new_enc(cb);
@@ -1281,13 +1322,13 @@ const float* Qwen4Model::forward(const int* tokens, int n_tokens, int* out_argma
     // (or a list such as 0,3,39) adds h after each selected layer and the inputs and outputs of its branch and MoE. See
     // dump_files(). The extra work makes these calls slower; outputs and state are unchanged.
     const char* dump_dir = std::getenv("MOMETAL_QWEN4_DUMP");
+    I.dump.n_slots = 0;
     I.dump.dir = (dump_dir != nullptr) ? dump_dir : "";
     if (!I.dump.dir.empty()) {
         const char* last = std::getenv("MOMETAL_QWEN4_DUMP_LAST");
         I.dump.keep = last != nullptr ? static_cast<uint32_t>(std::max(0, std::atoi(last))) : 64u;
         // MOMETAL_QWEN4_DUMP_LAYERS: "all", or a comma-separated list of layer indices.
         I.dump.slot.assign(I.layers.size(), -1);
-        I.dump.n_slots = 0;
         if (const char* lay = std::getenv("MOMETAL_QWEN4_DUMP_LAYERS"); lay != nullptr && *lay != 0) {
             const std::string spec = lay;
             std::vector<bool> sel(I.layers.size(), spec == "all");
@@ -1319,7 +1360,17 @@ const float* Qwen4Model::forward(const int* tokens, int n_tokens, int* out_argma
     const bool mtp_pend_row = I.mtp.on && (I.mtp.pend == 1 || (I.mtp.pend == 2 && tokens[0] != I.mtp.guess));
     const int mtp_start = mtp_pend_row ? (old_pos - 1) : old_pos;
     OnUnwind on_fail([&]() { I.fail_reset(); });
-    I.prepare_kv_write(old_pos, n_tokens, /*is_mtp=*/false);
+    // Only defer allocation on the cancellable, single-stream GPU text path.
+    const char* window_flag = n_tokens >= 32768 ? std::getenv("LUNAMICA_KV_WINDOW") : nullptr;
+    const int first = first_kv_reservation(old_pos, n_tokens, I.ctx_limit, chunk,
+        window_flag && std::strcmp(window_flag, "1") == 0 && I.prefill_cancel_fn &&
+        I.ane == nullptr && !I.mtp.on && !I.df.on && I.dump.dir.empty());
+    const char* trace_window = first < n_tokens ? std::getenv("MM_NIGHT_TRACE") : nullptr;
+    const bool trace_reservation = trace_window && std::strcmp(trace_window, "1") == 0;
+    I.prepare_kv_write(old_pos, first, /*is_mtp=*/false);
+    if (trace_reservation)
+        std::fprintf(stderr, "[kv-window] start=%d count=%d first=%d free=%u\n", old_pos, n_tokens,
+                     first, static_cast<unsigned>(I.kv_pool.free_pages()));
     if (I.mtp.on) I.prepare_kv_write(mtp_start, old_pos + n_tokens - mtp_start, /*is_mtp=*/true);
     static const char* const prof_env = std::getenv("MOMETAL_QWEN4_PROFILE");
     I.prof_on = prof_env != nullptr;
@@ -1327,8 +1378,19 @@ const float* Qwen4Model::forward(const int* tokens, int n_tokens, int* out_argma
     std::fill(std::begin(I.prof_ms), std::end(I.prof_ms), 0.0);
     // With the ANE loaded, prefill runs two chunks at a time (run_pair) while at least ane_min tokens remain; the layer
     // activation dump and the stage profile run on the GPU only.
-    const bool use_ane = I.ane != nullptr && !I.loop_ple_in_core && I.dump.n_slots == 0 && !I.prof_on &&
+    if (I.ane && !I.ane->usable()) throw std::runtime_error("qwen4: ANE unavailable after failed drain");
+    // Only promote an explicitly marked, already committed long text
+    // request. Preserve every ordinary cut, cache key, and short prompt.
+    const int tail_parts = stats && (stats->ane_tail_parts == 2 || stats->ane_tail_parts == 3) &&
+        I.ane_long_only && I.ane && I.ane->has_out() && I.ane->rows() == 256 &&
+        I.dims.mixed_moe && !I.df.on && !I.mtp.on && I.output_adapter.ready() &&
+        chunk == 2048 && old_pos >= 6144 && n_tokens >= 3072 && n_tokens <= 4096 &&
+        n_tokens >= I.ane_min ? stats->ane_tail_parts : 0;
+    const bool use_ane = I.ane != nullptr && (!I.ane_long_only || n_tokens > 2 * chunk || tail_parts) &&
+                         !I.loop_ple_in_core && I.dump.n_slots == 0 && !I.prof_on &&
                          std::getenv("MOMETAL_QWEN4_CHUNK") == nullptr;
+    if (use_ane && tail_parts && std::getenv("MOMETAL_QWEN4_ANE_PROFILE"))
+        std::fprintf(stderr, "[ane-continuation] start=%d count=%d parts=%d\n", old_pos,n_tokens,tail_parts);
     int done = 0;
     for (; done < n_tokens;) {
         if (done > 0 && I.prefill_cancel_fn && I.prefill_cancel_fn()) {
@@ -1336,7 +1398,15 @@ const float* Qwen4Model::forward(const int* tokens, int n_tokens, int* out_argma
             break;
         }
         const int rem = n_tokens - done;
-        if (use_ane && I.ane->has_out() && rem > 2 * chunk) {
+        // A yield at the boundary must not allocate the unused tail. The
+        // preceding GPU chunk has completed and the next rebinds the pages.
+        if (done == first) {
+            I.prepare_kv_write(old_pos + done, rem, /*is_mtp=*/false);
+            if (trace_reservation)
+                std::fprintf(stderr, "[kv-window] extend=%d count=%d free=%u\n", old_pos + done, rem,
+                             static_cast<unsigned>(I.kv_pool.free_pages()));
+        }
+        if (use_ane && I.ane->has_out() && (rem > 2 * chunk || tail_parts == 3)) {
             const int R = I.ane->rows();
             const int max_sub = std::max(1, chunk / R);
             const int max_c = std::min(chunk, max_sub * R);
@@ -1563,12 +1633,12 @@ const float* Qwen4Model::forward_multimodal(const int* tokens, int n_tokens, con
     };
 
     const char* dump_dir = std::getenv("MOMETAL_QWEN4_DUMP");
+    I.dump.n_slots = 0;
     I.dump.dir = (dump_dir != nullptr) ? dump_dir : "";
     if (!I.dump.dir.empty()) {
         const char* last = std::getenv("MOMETAL_QWEN4_DUMP_LAST");
         I.dump.keep = last != nullptr ? static_cast<uint32_t>(std::max(0, std::atoi(last))) : 64u;
         I.dump.slot.assign(I.layers.size(), -1);
-        I.dump.n_slots = 0;
         if (const char* lay = std::getenv("MOMETAL_QWEN4_DUMP_LAYERS"); lay != nullptr && *lay != 0) {
             const std::string spec = lay;
             std::vector<bool> sel(I.layers.size(), spec == "all");
@@ -1607,7 +1677,9 @@ const float* Qwen4Model::forward_multimodal(const int* tokens, int n_tokens, con
     I.prof_verify = prof_env != nullptr && std::string(prof_env) == "2";
     std::fill(std::begin(I.prof_ms), std::end(I.prof_ms), 0.0);
 
-    const bool use_ane = I.ane != nullptr && !I.loop_ple_in_core && I.dump.n_slots == 0 && !I.prof_on &&
+    if (I.ane && !I.ane->usable()) throw std::runtime_error("qwen4: ANE unavailable after failed drain");
+    const bool use_ane = I.ane != nullptr && (!I.ane_long_only || n_tokens > 2 * chunk) &&
+                         !I.loop_ple_in_core && I.dump.n_slots == 0 && !I.prof_on &&
                          std::getenv("MOMETAL_QWEN4_CHUNK") == nullptr;
 
     auto ensure_mrope_buf = [&](int batch_n) {

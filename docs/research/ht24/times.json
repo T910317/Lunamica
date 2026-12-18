@@ -1,0 +1,80 @@
+{
+  "flow": {
+    "waves": 12,
+    "requests": 84,
+    "correct": 84,
+    "early": 66,
+    "early_correct": 66,
+    "all_short_early_and_correct": 6,
+    "guest_median": 2.5672,
+    "guest_p95": 12.2707,
+    "guest_max": 47.5708,
+    "max_chain": 49.322943,
+    "execution_seconds": [
+      14.132,
+      21.6594,
+      49.4672,
+      21.6933,
+      14.1593,
+      48.3777,
+      22.8274,
+      48.2831,
+      14.1332,
+      21.645,
+      14.1025,
+      48.2824
+    ]
+  },
+  "crossed": {
+    "waves": 16,
+    "requests": 112,
+    "correct": 112,
+    "early": 88,
+    "early_correct": 88,
+    "all_short_early_and_correct": 8,
+    "guest_median": 2.4123,
+    "guest_p95": 12.2614,
+    "guest_max": 12.5558,
+    "max_chain": 14.071177,
+    "execution_seconds": [
+      14.1219,
+      12.9341,
+      14.135,
+      12.9563,
+      14.1147,
+      12.9972,
+      14.139,
+      12.9761,
+      14.1193,
+      12.9717,
+      14.1072,
+      12.9383,
+      14.1265,
+      12.9748,
+      14.1266,
+      12.9794
+    ]
+  },
+  "warmed": {
+    "waves": 8,
+    "requests": 56,
+    "correct": 56,
+    "early": 44,
+    "early_correct": 44,
+    "all_short_early_and_correct": 4,
+    "guest_median": 2.5724,
+    "guest_p95": 12.273,
+    "guest_max": 47.5985,
+    "max_chain": 49.359664,
+    "execution_seconds": [
+      14.1208,
+      14.3221,
+      22.9308,
+      22.8164,
+      14.3234,
+      14.1256,
+      49.5046,
+      49.5716
+    ]
+  }
+}

@@ -1,0 +1,274 @@
+{
+  "base": [
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 843141
+      }
+    ],
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 782064
+      }
+    ],
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 833374
+      }
+    ],
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 774769
+      }
+    ],
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 841650
+      }
+    ],
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 773975
+      }
+    ]
+  ],
+  "fifo": [
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 837383
+      },
+      {
+        "attempts": 6,
+        "cut": 4096,
+        "paused_us": 4378432
+      }
+    ],
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 776484
+      },
+      {
+        "attempts": 6,
+        "cut": 4096,
+        "paused_us": 3152738
+      },
+      {
+        "attempts": 8,
+        "cut": 6144,
+        "paused_us": 3830018
+      },
+      {
+        "attempts": 9,
+        "cut": 65536,
+        "paused_us": 4327581
+      }
+    ],
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 838138
+      },
+      {
+        "attempts": 6,
+        "cut": 4096,
+        "paused_us": 4367359
+      }
+    ],
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 779801
+      },
+      {
+        "attempts": 6,
+        "cut": 4096,
+        "paused_us": 3158820
+      },
+      {
+        "attempts": 8,
+        "cut": 6144,
+        "paused_us": 3836552
+      },
+      {
+        "attempts": 9,
+        "cut": 65536,
+        "paused_us": 4333777
+      }
+    ],
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 836695
+      },
+      {
+        "attempts": 6,
+        "cut": 4096,
+        "paused_us": 4377567
+      }
+    ],
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 771197
+      },
+      {
+        "attempts": 6,
+        "cut": 4096,
+        "paused_us": 3145864
+      },
+      {
+        "attempts": 8,
+        "cut": 6144,
+        "paused_us": 3821245
+      },
+      {
+        "attempts": 9,
+        "cut": 65536,
+        "paused_us": 4319352
+      }
+    ]
+  ],
+  "wide": [
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 1969555
+      },
+      {
+        "attempts": 6,
+        "cut": 4096,
+        "paused_us": 3689766
+      },
+      {
+        "attempts": 7,
+        "cut": 6144,
+        "paused_us": 4189207
+      }
+    ],
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 1605929
+      },
+      {
+        "attempts": 6,
+        "cut": 4096,
+        "paused_us": 3335290
+      },
+      {
+        "attempts": 8,
+        "cut": 6144,
+        "paused_us": 4327206
+      },
+      {
+        "attempts": 9,
+        "cut": 65536,
+        "paused_us": 4543935
+      }
+    ],
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 1623421
+      },
+      {
+        "attempts": 6,
+        "cut": 4096,
+        "paused_us": 3352776
+      },
+      {
+        "attempts": 8,
+        "cut": 6144,
+        "paused_us": 4345164
+      }
+    ],
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 776743
+      },
+      {
+        "attempts": 5,
+        "cut": 4096,
+        "paused_us": 2106534
+      },
+      {
+        "attempts": 7,
+        "cut": 6144,
+        "paused_us": 3498623
+      },
+      {
+        "attempts": 8,
+        "cut": 8192,
+        "paused_us": 3994481
+      },
+      {
+        "attempts": 9,
+        "cut": 65536,
+        "paused_us": 4335255
+      }
+    ],
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 1604406
+      },
+      {
+        "attempts": 6,
+        "cut": 4096,
+        "paused_us": 3341906
+      },
+      {
+        "attempts": 8,
+        "cut": 6144,
+        "paused_us": 4330686
+      }
+    ],
+    [
+      {
+        "attempts": 3,
+        "cut": 2048,
+        "paused_us": 1543908
+      },
+      {
+        "attempts": 6,
+        "cut": 4096,
+        "paused_us": 2446443
+      },
+      {
+        "attempts": 8,
+        "cut": 6144,
+        "paused_us": 3993424
+      },
+      {
+        "attempts": 9,
+        "cut": 65536,
+        "paused_us": 4335302
+      }
+    ]
+  ]
+}

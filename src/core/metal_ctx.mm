@@ -717,6 +717,9 @@ static std::string find_embedded_shader_source(const std::string& filename) {
     }
     const std::string exe_dir = executable_dir();
     if (!exe_dir.empty()) {
+#ifdef LUNAMICA_PORTABLE
+        dirs.push_back(exe_dir + "/../Resources/shaders");
+#endif
         dirs.push_back(exe_dir + "/shaders");
         dirs.push_back(exe_dir + "/../share/mometal/shaders");
     }
@@ -1098,6 +1101,12 @@ std::vector<ShaderTreePair> build_shader_tree_pairs(const std::string& path, con
         }
     }
 
+#ifdef LUNAMICA_PORTABLE
+    if (!exe_d.empty() && !base_name.empty()) {
+        const std::string resources = exe_d + "/../Resources/shaders/";
+        push_pair(resources + base_name, resources + lib_name);
+    }
+#endif
     if (!is_default_shader_path) {
         // A shader path outside MOMETAL_SHADER_DIR: try its own directory first.
         std::string custom_dir = fs::path(path).parent_path().string();

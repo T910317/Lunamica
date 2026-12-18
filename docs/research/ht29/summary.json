@@ -1,0 +1,247 @@
+{
+  "split_68k": {
+    "all_three_before_host": 0,
+    "completed_before_host": 12,
+    "first_max_s": 1.7738,
+    "max_s": 48.99321,
+    "median_s": 9.61158,
+    "peak_excess_us": 0,
+    "waves": 6
+  },
+  "waves": [
+    {
+      "cached_tokens": 1712,
+      "chains_s": [
+        45.37441,
+        4.80102,
+        48.87942
+      ],
+      "choose_hits": 2,
+      "early": 2,
+      "excess_us": 0,
+      "first_max_s": 1.7584,
+      "four_step_max_s": 48.87942,
+      "host_s": 48.7126,
+      "mode": "fifoA",
+      "ninth": 65536,
+      "order": [
+        6,
+        7,
+        8
+      ],
+      "parked": 0,
+      "paused_us": 4720460,
+      "tenth": null,
+      "turns": 9,
+      "wave": 0
+    },
+    {
+      "cached_tokens": 1712,
+      "chains_s": [
+        9.61678,
+        4.78731,
+        48.9489
+      ],
+      "choose_hits": 2,
+      "early": 2,
+      "excess_us": 0,
+      "first_max_s": 1.7591,
+      "four_step_max_s": 48.9489,
+      "host_s": 48.7764,
+      "mode": "earlyA",
+      "ninth": 8192,
+      "order": [
+        6,
+        7,
+        8
+      ],
+      "parked": 0,
+      "paused_us": 4699922,
+      "tenth": null,
+      "turns": 9,
+      "wave": 0
+    },
+    {
+      "cached_tokens": 1712,
+      "chains_s": [
+        9.64464,
+        4.80789,
+        48.92241
+      ],
+      "choose_hits": 2,
+      "early": 2,
+      "excess_us": 0,
+      "first_max_s": 1.7692,
+      "four_step_max_s": 48.92241,
+      "host_s": 48.752,
+      "mode": "splitA",
+      "ninth": 8192,
+      "order": [
+        6,
+        7,
+        8
+      ],
+      "parked": 0,
+      "paused_us": 4722396,
+      "tenth": null,
+      "turns": 9,
+      "wave": 0
+    },
+    {
+      "cached_tokens": 1712,
+      "chains_s": [
+        3.79382,
+        9.57579,
+        48.88344
+      ],
+      "choose_hits": 2,
+      "early": 2,
+      "excess_us": 0,
+      "first_max_s": 1.7576,
+      "four_step_max_s": 48.88344,
+      "host_s": 48.7156,
+      "mode": "splitB",
+      "ninth": 8192,
+      "order": [
+        7,
+        8,
+        6
+      ],
+      "parked": 0,
+      "paused_us": 4728274,
+      "tenth": null,
+      "turns": 9,
+      "wave": 1
+    },
+    {
+      "cached_tokens": 1712,
+      "chains_s": [
+        9.61299,
+        48.95289,
+        5.80089
+      ],
+      "choose_hits": 2,
+      "early": 2,
+      "excess_us": 0,
+      "first_max_s": 1.7738,
+      "four_step_max_s": 48.95289,
+      "host_s": 48.721,
+      "mode": "splitB",
+      "ninth": 8192,
+      "order": [
+        8,
+        6,
+        7
+      ],
+      "parked": 0,
+      "paused_us": 4706618,
+      "tenth": null,
+      "turns": 9,
+      "wave": 2
+    },
+    {
+      "cached_tokens": 1712,
+      "chains_s": [
+        9.64886,
+        48.96635,
+        5.82075
+      ],
+      "choose_hits": 2,
+      "early": 2,
+      "excess_us": 0,
+      "first_max_s": 1.7626,
+      "four_step_max_s": 48.96635,
+      "host_s": 48.7432,
+      "mode": "splitB",
+      "ninth": 8192,
+      "order": [
+        6,
+        8,
+        7
+      ],
+      "parked": 0,
+      "paused_us": 4743183,
+      "tenth": null,
+      "turns": 9,
+      "wave": 3
+    },
+    {
+      "cached_tokens": 1712,
+      "chains_s": [
+        9.61017,
+        4.78437,
+        48.87747
+      ],
+      "choose_hits": 2,
+      "early": 2,
+      "excess_us": 0,
+      "first_max_s": 1.7566,
+      "four_step_max_s": 48.87747,
+      "host_s": 48.7069,
+      "mode": "splitB",
+      "ninth": 8192,
+      "order": [
+        8,
+        7,
+        6
+      ],
+      "parked": 0,
+      "paused_us": 4708470,
+      "tenth": null,
+      "turns": 9,
+      "wave": 4
+    },
+    {
+      "cached_tokens": 1712,
+      "chains_s": [
+        3.80218,
+        9.60216,
+        48.99321
+      ],
+      "choose_hits": 2,
+      "early": 2,
+      "excess_us": 0,
+      "first_max_s": 1.7723,
+      "four_step_max_s": 48.99321,
+      "host_s": 48.8146,
+      "mode": "splitB",
+      "ninth": 8192,
+      "order": [
+        7,
+        6,
+        8
+      ],
+      "parked": 0,
+      "paused_us": 4738148,
+      "tenth": null,
+      "turns": 9,
+      "wave": 5
+    },
+    {
+      "cached_tokens": 2140,
+      "chains_s": [
+        14.29226,
+        14.73825,
+        15.17749
+      ],
+      "choose_hits": 2,
+      "early": 0,
+      "excess_us": 0,
+      "first_max_s": 1.8103,
+      "four_step_max_s": 15.17749,
+      "host_s": 13.0118,
+      "mode": "splitB",
+      "ninth": null,
+      "order": [
+        0,
+        1,
+        2
+      ],
+      "parked": 0,
+      "paused_us": 4366271,
+      "tenth": null,
+      "turns": 6,
+      "wave": 6
+    }
+  ]
+}

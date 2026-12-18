@@ -1,0 +1,418 @@
+[
+  {
+    "id": "TW01",
+    "prompt": "文具行架上有四盒原子筆，每盒十六支，另外還有九支散裝的。這些筆裡有二十八支已被客人預訂，客人剛取消其中六支。店員又從未被預訂的筆裡挑出五支故障品。現在還有幾支可以賣給其他客人？只回答一個半形阿拉伯數字組成的整數，不加單位。",
+    "answer": "46"
+  },
+  {
+    "id": "TW02",
+    "prompt": "服務臺原本排定星期一由怡君值班，星期二由志豪值班，星期三由雅婷值班。怡君先和志豪互換班次，接著雅婷又和換班後排在星期一的人互換班次。最後星期一和星期三分別由誰值班？只回答兩個中文名字，依星期一、星期三的順序排列，中間用半形直線 | 分隔，不留空格。",
+    "answer": "雅婷|志豪"
+  },
+  {
+    "id": "TW03",
+    "prompt": "物流站下午的接駁車從十三點五十分起，每隔二十分鐘發一班。貨物必須在發車前至少十分鐘完成報到。小林十三點四十八分出發，三十六分鐘後抵達物流站，抵達時立即完成報到。他最早能趕上幾點發車的班次？只回答二十四小時制時間，使用四個半形數字，中間加一個半形冒號，格式如 09:05。",
+    "answer": "14:50"
+  },
+  {
+    "id": "TW04",
+    "prompt": "咖啡店早上開店時，收銀機裡有一千五百元零用金。上午收到現金八百二十元，另有三百九十元是行動支付。中午店員從收銀機拿出兩百六十元退給客人，又把一千元現金移進保險箱。期間沒有其他現金進出。收銀機裡現在有多少元？只回答一個半形阿拉伯數字組成的整數，不加逗號或單位。",
+    "answer": "1060"
+  },
+  {
+    "id": "TW05",
+    "prompt": "倉庫標籤由區別、三位數批號、架位依序組成。今天要從乙區挑出批號最小且尚未封存的貨物。若同一批有多件，先拿架位數字最大的那件。現場有甲-015-9、乙-021-8、乙-024-2、乙-024-7、乙-031-9，其中只有乙-021-8已封存。應拿哪一件？只回答完整標籤，保留批號前面的零和兩個半形連字號，不加空格。",
+    "answer": "乙-024-7"
+  },
+  {
+    "id": "TW06",
+    "prompt": "客服組規定，案件轉交後，必須等接手人按下確認，負責人才會變更。在確認前，案件仍由原負責人處理。上午九點，欣怡將甲案轉給俊豪，俊豪九點十分確認接手。九點半，俊豪將甲案轉給佩珊，佩珊直到十點二十分才確認。上午十點整，甲案的負責人是誰？只回答兩個字的中文名字，不加標點。",
+    "answer": "俊豪"
+  },
+  {
+    "id": "TW07",
+    "prompt": "行政助理要印九份相同的會議資料，已經完成其中兩份。每份有十三頁內文，採雙面列印，每張紙最多印兩頁，不同份的內文不可共用同一張紙。每份還要另用一張紙印封面。若沒有印壞，完成剩下的資料總共還要用幾張紙？只回答一個半形阿拉伯數字組成的整數，不加單位。",
+    "answer": "56"
+  },
+  {
+    "id": "TW08",
+    "prompt": "印刷廠規定，工作日下午四點以前收到的稿件當天受理，下午四點以後收到的稿件順延至下一個工作日受理。從受理日的下一個工作日算第一天，第二個工作日交件。這週五下午四點十分收到一份稿件，週六、週日固定休息，下週一也放假，下週二到週五正常上班。按規定應在下週星期幾交件？只回答「星期」加上一個中文數字，共三個字，不加引號或標點。",
+    "answer": "星期四"
+  },
+  {
+    "id": "PY01",
+    "prompt": "以下是 Python 3。只回覆標準輸出的那一行，照原樣保留空格，不要引號、說明或程式碼區塊。\n\na = [4, 1, 7, 3]\na[::2] = a[2::-2]\nprint(sum(i*x for i, x in enumerate(a)))",
+    "answer": "18"
+  },
+  {
+    "id": "PY02",
+    "prompt": "以下是 Python 3。只回覆標準輸出的那一行，照原樣保留空格，不要引號、說明或程式碼區塊。\n\nitems = [\"b2\", \"b1\", \"a2\", \"c1\"]\nprint(\"/\".join(sorted(items, key=lambda x: x[-1])))",
+    "answer": "b1/c1/b2/a2"
+  },
+  {
+    "id": "PY03",
+    "prompt": "以下是 Python 3。只回覆標準輸出的那一行，照原樣保留空格，不要引號、說明或程式碼區塊。\n\npairs = [[3], [4]]\ncopy = pairs[:]\npairs[0].append(8)\npairs[1] = [1]\nprint(sum(map(sum, copy)))",
+    "answer": "15"
+  },
+  {
+    "id": "PY04",
+    "prompt": "以下是 Python 3。只回覆標準輸出的那一行，照原樣保留空格，不要引號、說明或程式碼區塊。\n\nvalues = (-4, 3, 11, -5)\nprint(sum(x // 3 for x in values), sum(x % 3 for x in values))",
+    "answer": "0 5"
+  },
+  {
+    "id": "PY05",
+    "prompt": "以下是 Python 3。只回覆標準輸出的那一行，照原樣保留空格，不要引號、說明或程式碼區塊。\n\nseq = (i*i for i in range(6))\nprint(next(seq), next(seq), sum(seq))",
+    "answer": "0 1 54"
+  },
+  {
+    "id": "PY06",
+    "prompt": "以下是 Python 3。只回覆標準輸出的那一行，照原樣保留空格，不要引號、說明或程式碼區塊。\n\nfs = [lambda n, k=k: n+k for k in range(4)]\nprint(sum(f(i) for i, f in enumerate(fs)))",
+    "answer": "12"
+  },
+  {
+    "id": "PY07",
+    "prompt": "以下是 Python 3。只回覆標準輸出的那一行，照原樣保留空格，不要引號、說明或程式碼區塊。\n\nv = \"甲乙丙丁戊己\"\nprint(v[-2:0:-2] + v[:2])",
+    "answer": "戊丙甲乙"
+  },
+  {
+    "id": "PY08",
+    "prompt": "以下是 Python 3。只回覆標準輸出的那一行，照原樣保留空格，不要引號、說明或程式碼區塊。\n\na = {i % 3: i for i in [3, 5, 1, 4, 8, 6]}\nprint(\"\".join(str(a[k]) for k in sorted(a)))",
+    "answer": "648"
+  },
+  {
+    "id": "TK01",
+    "prompt": "請用工具查詢竹北分館上午的 019 號桌是否有位置。我和同事共兩人，需要電源。只查詢這個座位，不要預約。",
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "check_seats",
+          "description": "唯讀查詢座位，不建立預約",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "site": {
+                "type": "string",
+                "description": "分館地名，保留原字"
+              },
+              "desk": {
+                "type": "string",
+                "description": "三位數桌號，保留零"
+              },
+              "period": {
+                "type": "string",
+                "enum": [
+                  "上午",
+                  "中午",
+                  "下午",
+                  "傍晚"
+                ]
+              },
+              "power": {
+                "type": "boolean",
+                "description": "是否需要電源"
+              },
+              "count": {
+                "type": "integer",
+                "description": "同行總人數，包含本人"
+              }
+            },
+            "required": [
+              "site",
+              "desk",
+              "period",
+              "power",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "list_hours",
+          "description": "查詢各分館的營業時間",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "site": {
+                "type": "string",
+                "description": "分館地名，保留原字"
+              }
+            },
+            "required": [
+              "site"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "choice": "auto",
+    "stream": true,
+    "expected": {
+      "name": "check_seats",
+      "arguments": {
+        "site": "竹北",
+        "desk": "019",
+        "period": "上午",
+        "power": true,
+        "count": 2
+      }
+    },
+    "code": "031872"
+  },
+  {
+    "id": "TK02",
+    "prompt": "請用工具查詢高雄分館下午的 034 號桌是否有位置。含我總共三人，不需要電源。只查詢這個座位，不要預約。",
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "list_hours",
+          "description": "查詢各分館的營業時間",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "site": {
+                "type": "string",
+                "description": "分館地名，保留原字"
+              }
+            },
+            "required": [
+              "site"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "check_seats",
+          "description": "唯讀查詢座位，不建立預約",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "site": {
+                "type": "string",
+                "description": "分館地名，保留原字"
+              },
+              "desk": {
+                "type": "string",
+                "description": "三位數桌號，保留零"
+              },
+              "period": {
+                "type": "string",
+                "enum": [
+                  "上午",
+                  "中午",
+                  "下午",
+                  "傍晚"
+                ]
+              },
+              "power": {
+                "type": "boolean",
+                "description": "是否需要電源"
+              },
+              "count": {
+                "type": "integer",
+                "description": "同行總人數，包含本人"
+              }
+            },
+            "required": [
+              "site",
+              "desk",
+              "period",
+              "power",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "choice": "required",
+    "stream": false,
+    "expected": {
+      "name": "check_seats",
+      "arguments": {
+        "site": "高雄",
+        "desk": "034",
+        "period": "下午",
+        "power": false,
+        "count": 3
+      }
+    },
+    "code": "998146"
+  },
+  {
+    "id": "TK03",
+    "prompt": "請用工具查詢臺南分館傍晚的 201 號桌是否有位置。四位同行，包含我，需要電源。只查詢這個座位，不要預約。",
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "check_seats",
+          "description": "唯讀查詢座位，不建立預約",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "site": {
+                "type": "string",
+                "description": "分館地名，保留原字"
+              },
+              "desk": {
+                "type": "string",
+                "description": "三位數桌號，保留零"
+              },
+              "period": {
+                "type": "string",
+                "enum": [
+                  "上午",
+                  "中午",
+                  "下午",
+                  "傍晚"
+                ]
+              },
+              "power": {
+                "type": "boolean",
+                "description": "是否需要電源"
+              },
+              "count": {
+                "type": "integer",
+                "description": "同行總人數，包含本人"
+              }
+            },
+            "required": [
+              "site",
+              "desk",
+              "period",
+              "power",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "list_hours",
+          "description": "查詢各分館的營業時間",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "site": {
+                "type": "string",
+                "description": "分館地名，保留原字"
+              }
+            },
+            "required": [
+              "site"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "choice": "named",
+    "stream": true,
+    "expected": {
+      "name": "check_seats",
+      "arguments": {
+        "site": "臺南",
+        "desk": "201",
+        "period": "傍晚",
+        "power": true,
+        "count": 4
+      }
+    },
+    "code": "584321"
+  },
+  {
+    "id": "TK04",
+    "prompt": "請用工具查詢中壢分館中午的 007 號桌是否有位置。只有我一人，不需要電源。只查詢這個座位，不要預約。",
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "list_hours",
+          "description": "查詢各分館的營業時間",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "site": {
+                "type": "string",
+                "description": "分館地名，保留原字"
+              }
+            },
+            "required": [
+              "site"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "check_seats",
+          "description": "唯讀查詢座位，不建立預約",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "site": {
+                "type": "string",
+                "description": "分館地名，保留原字"
+              },
+              "desk": {
+                "type": "string",
+                "description": "三位數桌號，保留零"
+              },
+              "period": {
+                "type": "string",
+                "enum": [
+                  "上午",
+                  "中午",
+                  "下午",
+                  "傍晚"
+                ]
+              },
+              "power": {
+                "type": "boolean",
+                "description": "是否需要電源"
+              },
+              "count": {
+                "type": "integer",
+                "description": "同行總人數，包含本人"
+              }
+            },
+            "required": [
+              "site",
+              "desk",
+              "period",
+              "power",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "choice": "auto",
+    "stream": false,
+    "expected": {
+      "name": "check_seats",
+      "arguments": {
+        "site": "中壢",
+        "desk": "007",
+        "period": "中午",
+        "power": false,
+        "count": 1
+      }
+    },
+    "code": "167005"
+  }
+]

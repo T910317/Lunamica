@@ -83,6 +83,34 @@ inline size_t select_capture_slot(std::vector<Slot>& ring, size_t max_slots, IsV
     return target;
 }
 
+// ensure_writable_range appends missing pages and replaces shared or sealed
+// overlaps. In particular a write into the unused part of an exclusive page
+// needs no allocation. Only use this estimate at the eviction threshold.
+inline size_t writable_page_demand(const RadixKvPool& pool, const std::vector<uint32_t>& current,
+                                   size_t first, size_t end) noexcept {
+    if (end <= first) return 0;
+    size_t count = end > current.size() ? end - current.size() : 0;
+    for (size_t i = first; i < std::min(end, current.size()); ++i) {
+        const auto& page = pool.page(current[i]);
+        if (page.refcnt > 1u || page.sealed) ++count;
+    }
+    return count;
+}
+
+// An edit copy only borrows sealed pages. For ordinary victim scoring,
+// ignore a borrowed reference to the same physical page at this position.
+inline bool reclaimable_pages(const RadixKvPool& pool, const std::vector<uint32_t>& slots,
+                              const std::vector<uint32_t>* borrowed = nullptr) noexcept {
+    for (size_t i = 0; i < slots.size(); ++i) {
+        const auto slot = slots[i];
+        if (slot >= pool.total_pages()) continue;
+        const auto refs = pool.page(slot).refcnt;
+        if (refs == 1u || (refs == 2u && borrowed && i < borrowed->size() && (*borrowed)[i] == slot))
+            return true;
+    }
+    return false;
+}
+
 // Selects the best victim snapshot to evict when reclaiming KV pages: prefers snapshots holding
 // exclusive (refcnt == 1) pages, then lowest pin_priority, then oldest last_used_seq.
 template <typename Slot, typename IsValidFn, typename HasExclusiveFn>

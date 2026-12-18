@@ -1,0 +1,12 @@
+a mixed16 hosts 3 guests 48 early=8.0000 host_s=11.3593 median=9.1683 p95=15.5116 max=15.5116
+b mixed16 hosts 3 guests 48 early=12.0000 host_s=13.9074 median=7.2617 p95=16.4289 max=16.4289
+c mixed16 hosts 3 guests 48 early=8.0000 host_s=11.1716 median=8.6990 p95=15.5384 max=15.5384
+d mixed16 hosts 3 guests 48 early=8.0000 host_s=11.3780 median=8.9004 p95=15.5291 max=15.5291
+a small16 hosts 3 guests 48 early=8.0000 host_s=9.4269 median=6.9288 p95=11.0564 max=11.0564
+b small16 hosts 3 guests 48 early=12.0000 host_s=10.2653 median=4.3452 p95=11.0731 max=11.0731
+c small16 hosts 3 guests 48 early=16.0000 host_s=11.0863 median=4.3493 p95=8.5375 max=8.5375
+d small16 hosts 3 guests 48 early=16.0000 host_s=11.1020 median=4.3494 p95=8.5420 max=8.5420
+a mixed8 hosts 3 guests 24 early=8.0000 host_s=11.7907 median=3.1877 p95=6.5970 max=6.5970
+b mixed8 hosts 3 guests 24 early=8.0000 host_s=12.0667 median=4.4168 p95=8.1906 max=8.1906
+c mixed8 hosts 3 guests 24 early=8.0000 host_s=12.0587 median=4.1106 p95=8.1786 max=8.1786
+d mixed8 hosts 3 guests 24 early=8.0000 host_s=12.0617 median=3.7565 p95=8.1865 max=8.1865

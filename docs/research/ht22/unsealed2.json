@@ -1,0 +1,366 @@
+{
+ "a": [
+  {
+   "idx": 0,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 1,
+   "pref": "-",
+   "first": "1",
+   "review": "1"
+  },
+  {
+   "idx": 2,
+   "pref": "-",
+   "first": "?",
+   "review": "?"
+  },
+  {
+   "idx": 3,
+   "pref": "review",
+   "first": "1",
+   "review": "0"
+  },
+  {
+   "idx": 4,
+   "pref": "review",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 5,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 6,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 7,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 8,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 9,
+   "pref": "review",
+   "first": "1",
+   "review": "1"
+  },
+  {
+   "idx": 10,
+   "pref": "review",
+   "first": "1",
+   "review": "0"
+  },
+  {
+   "idx": 11,
+   "pref": "review",
+   "first": "1",
+   "review": "1"
+  },
+  {
+   "idx": 12,
+   "pref": "review",
+   "first": "1",
+   "review": "0"
+  },
+  {
+   "idx": 13,
+   "pref": "review",
+   "first": "1",
+   "review": "0"
+  },
+  {
+   "idx": 14,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 15,
+   "pref": "review",
+   "first": "1",
+   "review": "1"
+  },
+  {
+   "idx": 16,
+   "pref": "-",
+   "first": "1",
+   "review": "1"
+  },
+  {
+   "idx": 17,
+   "pref": "first",
+   "first": "1",
+   "review": "1"
+  },
+  {
+   "idx": 18,
+   "pref": "-",
+   "first": "1",
+   "review": "1"
+  },
+  {
+   "idx": 19,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 20,
+   "pref": "review",
+   "first": "?",
+   "review": "0"
+  },
+  {
+   "idx": 21,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 22,
+   "pref": "-",
+   "first": "1",
+   "review": "1"
+  },
+  {
+   "idx": 23,
+   "pref": "review",
+   "first": "1",
+   "review": "?"
+  },
+  {
+   "idx": 24,
+   "pref": "-",
+   "first": "1",
+   "review": "1"
+  },
+  {
+   "idx": 25,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 26,
+   "pref": "review",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 27,
+   "pref": "review",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 28,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 29,
+   "pref": "review",
+   "first": "1",
+   "review": "0"
+  }
+ ],
+ "b": [
+  {
+   "idx": 0,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 1,
+   "pref": "review",
+   "first": "1",
+   "review": "1"
+  },
+  {
+   "idx": 2,
+   "pref": "-",
+   "first": "?",
+   "review": "?"
+  },
+  {
+   "idx": 3,
+   "pref": "review",
+   "first": "1",
+   "review": "0"
+  },
+  {
+   "idx": 4,
+   "pref": "first",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 5,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 6,
+   "pref": "-",
+   "first": "?",
+   "review": "?"
+  },
+  {
+   "idx": 7,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 8,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 9,
+   "pref": "review",
+   "first": "1",
+   "review": "1"
+  },
+  {
+   "idx": 10,
+   "pref": "review",
+   "first": "1",
+   "review": "0"
+  },
+  {
+   "idx": 11,
+   "pref": "review",
+   "first": "1",
+   "review": "1"
+  },
+  {
+   "idx": 12,
+   "pref": "first",
+   "first": "1",
+   "review": "0"
+  },
+  {
+   "idx": 13,
+   "pref": "review",
+   "first": "1",
+   "review": "0"
+  },
+  {
+   "idx": 14,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 15,
+   "pref": "review",
+   "first": "1",
+   "review": "1"
+  },
+  {
+   "idx": 16,
+   "pref": "-",
+   "first": "1",
+   "review": "1"
+  },
+  {
+   "idx": 17,
+   "pref": "first",
+   "first": "?",
+   "review": "?"
+  },
+  {
+   "idx": 18,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 19,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 20,
+   "pref": "review",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 21,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 22,
+   "pref": "-",
+   "first": "1",
+   "review": "1"
+  },
+  {
+   "idx": 23,
+   "pref": "review",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 24,
+   "pref": "-",
+   "first": "1",
+   "review": "1"
+  },
+  {
+   "idx": 25,
+   "pref": "review",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 26,
+   "pref": "review",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 27,
+   "pref": "review",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 28,
+   "pref": "-",
+   "first": "0",
+   "review": "0"
+  },
+  {
+   "idx": 29,
+   "pref": "review",
+   "first": "1",
+   "review": "0"
+  }
+ ]
+}

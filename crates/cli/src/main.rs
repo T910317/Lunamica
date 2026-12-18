@@ -1,4 +1,5 @@
 //! Launch the adjacent backend with a deterministic policy profile.
+mod local;
 use std::{
     env,
     ffi::OsString,
@@ -10,6 +11,7 @@ use std::{
 const HELP: &str = "Lunamica — Apple Silicon research runtime
   lunamica [--profile v5b|dual8|off] serve MODEL [OPTIONS]
   lunamica [--profile v5b|dual8|off] <mometal command> [OPTIONS]
+  lunamica local --help  (loopback, GPU or experimental NPU)
   lunamica --version
 
 v5b (default) uses shared prefixes, short-request handoff and adaptive speculation.
@@ -55,7 +57,11 @@ fn configure(cmd: &mut Command, profile: Profile) {
     cmd.env("MM_NIGHT_FAST_ROWS", "2304");
 }
 fn run() -> io::Result<()> {
-    let (profile, args) = parse(env::args_os().skip(1))?;
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if matches!(args.first(), Some(s) if s == "local") {
+        return local::run(&args[1..]);
+    }
+    let (profile, args) = parse(args.into_iter())?;
     match args.first().and_then(|s| s.to_str()) {
         Some("--version" | "-V") => {
             println!("Lunamica {}", env!("CARGO_PKG_VERSION"));
@@ -67,7 +73,11 @@ fn run() -> io::Result<()> {
         }
         _ => {}
     }
-    let mut cmd = Command::new(env::current_exe()?.with_file_name("mometal"));
+    let mut cmd = Command::new(
+        env::current_exe()?
+            .canonicalize()?
+            .with_file_name("mometal"),
+    );
     configure(&mut cmd, profile);
     Err(cmd.args(args).exec())
 }

@@ -2,10 +2,14 @@
 #ifdef LUNAMICA_RUST
 #include "lunamica_policy.h"
 #endif
+#include "short_handoff.hpp"
+#include "snapshot_hold.hpp"
 #include "api_schemas.hpp"
 #include "http_codec.hpp"
 #include "json.hpp"
 #include "prefix_cache.hpp"
+#include "prose_bias.hpp"
+#include "fixed_digits.hpp"
 #include "sampler.hpp"
 
 #include <algorithm>
@@ -41,6 +45,7 @@
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace mi {
@@ -61,25 +66,107 @@ bool night_enabled(const char* key) {
 struct NightShortWait {
     ServerState& st;
     bool pending;
-    NightShortWait(ServerState& s, bool candidate) : st(s), pending(candidate) {
-        if (pending) st.night_short_waiting.fetch_add(1, std::memory_order_relaxed);
+    const bool interactive;
+    uint64_t serial = 0;
+    bool watched = false;
+    NightShortWait(ServerState& s, bool candidate, bool extra, bool allow_timed, int fd, bool detect_fin)
+        : st(s), pending(candidate || extra), interactive(!candidate && extra) {
+        const auto publish = [&] {
+            if (candidate) st.night_priority_waiting.fetch_add(1, std::memory_order_relaxed);
+            if (pending) st.night_short_waiting.fetch_add(1, std::memory_order_release);
+        };
+        const int probe = pending && night_enabled("LUNAMICA_PRUNE_CANCELLED") ? fd : -1;
+        if (interactive && night_enabled("LUNAMICA_EARLY_CREDIT")) {
+            serial = st.night_timed_order.publish(publish, probe, detect_fin, true);
+        } else if (candidate && allow_timed) {
+            serial = st.night_timed_order.publish([&] {
+                st.night_timed_waiting.fetch_add(1, std::memory_order_relaxed);
+                publish();
+            }, probe, detect_fin, false);
+        } else {
+            publish();
+        }
+        watched = probe >= 0 && serial;
+    }
+    static void decrement(ServerState& st, bool interactive, bool timed) {
+        st.night_short_waiting.fetch_sub(1, std::memory_order_relaxed);
+        if (timed && !interactive) st.night_timed_waiting.fetch_sub(1, std::memory_order_relaxed);
+        if (!interactive) st.night_priority_waiting.fetch_sub(1, std::memory_order_relaxed);
+    }
+    // Only the prefill owner may sweep, under infer_mtx before an offer.
+    static void prune(ServerState& st) {
+        if (!night_enabled("LUNAMICA_PRUNE_CANCELLED")) return;
+        const int removed = st.night_timed_order.sweep(is_client_disconnected,
+            [&](bool interactive) { decrement(st, interactive, true); });
+        if (removed && night_enabled("MM_NIGHT_TRACE"))
+            std::fprintf(stderr, "[queue-retire] cancelled=%d\n", removed);
+    }
+    bool withdrawn() const {
+        return pending && watched && !st.night_timed_order.watching(serial);
     }
     void retire() {
-        if (pending) st.night_short_waiting.fetch_sub(1, std::memory_order_relaxed);
+        if (!pending) return;
+        if (!watched || st.night_timed_order.forget(serial)) decrement(st, interactive, serial != 0);
         pending = false;
     }
     ~NightShortWait() { retire(); }
 };
 
+// Declared before infer_lk. The receipt is emitted only after releasing
+// the model lock, including on early exits (zero response sequence).
+struct TurnReceipt {
+    bool active = false;
+    uint64_t request = 0, serial = 0, through = 0;
+    size_t prompt = 0;
+    int limit = 0;
+    bool priority = false, resumable = false, extended = false, guest = false, timed = false;
+    int64_t wait_us = 0, parked_us = -1;
+    ~TurnReceipt() {
+        if (!active) return;
+        std::fprintf(stderr, "[turn-trace] req=%llu serial=%llu prompt=%zu limit=%d "
+            "priority=%d resumable=%d extended=%d guest=%d timed=%d through=%llu wait_us=%lld parked_us=%lld\n",
+            (unsigned long long)request, (unsigned long long)serial, prompt, limit,
+            int(priority), int(resumable), int(extended), int(guest), int(timed),
+            (unsigned long long)through, (long long)wait_us, (long long)parked_us);
+    }
+};
+
 struct NightTurn {
     ServerState& st;
     bool guest = false;
+    bool withdrawn = false;
+    bool interactive = false;
+    int64_t loan_us = 0;
+    SteadyClock::time_point started{};
     NightTurn(ServerState& s, std::unique_lock<std::mutex>& lk, NightShortWait& ticket) : st(s) {
         if (st.night_invite) {
-            st.night_cv.wait(lk, [&] { return !st.night_invite || (ticket.pending && !st.night_done); });
+            st.night_cv.wait(lk, [&] {
+                return !st.night_invite || ticket.withdrawn() ||
+                    (ticket.pending && !st.night_done && ticket_matches(ticket.interactive, ticket.serial,
+                        st.night_interactive, st.night_timed_through, st.night_interactive_through) &&
+                        (!st.night_interactive_through || before_deadline(SteadyClock::now(), st.night_deadline)));
+            });
+        }
+        withdrawn = ticket.withdrawn();
+        if (!withdrawn) {
             guest = st.night_invite;
+            interactive = guest && st.night_interactive;
+            if (interactive) {
+                started = st.night_interactive_through ? st.night_issued : SteadyClock::now();
+                loan_us = st.night_loan_us;
+            }
         }
         ticket.retire();
+    }
+    // Retire this permit once. Wake the prefill owner, then compete for the
+    // ordinary lock, never for a second invitation. No waiter owns a KV pointer.
+    void park(std::unique_lock<std::mutex>& lk) {
+        if (!interactive || !guest || !st.night_invite || !st.night_interactive || st.night_done)
+            throw std::logic_error("interactive: invalid handoff");
+        guest = interactive = false;
+        st.night_done = true;
+        st.night_cv.notify_all();
+        st.night_cv.wait(lk, [&] { return !st.night_invite; });
     }
     ~NightTurn() {
         if (guest) {
@@ -89,20 +176,80 @@ struct NightTurn {
     }
 };
 
-bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk) {
-    if (st.night_invite || !st.night_short_waiting.load(std::memory_order_relaxed)) return false;
+bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t loan_us,
+                   SteadyClock::time_point priced_at, int drain_left, int spare_left,
+                   const ProgressWindow& window, bool sampled, uint64_t advance_cutoff, bool& offered) {
+    if (st.night_invite || !st.night_short_waiting.load(std::memory_order_acquire)) return false;
     st.urgent_requests.fetch_add(1, std::memory_order_acq_rel); // suppress prewarm/idle work
     struct Close {
         ServerState& st;
         ~Close() {
-            st.night_invite = st.night_done = false;
+            st.night_invite = st.night_done = st.night_interactive = false;
+            st.night_loan_us = 0;
+            st.night_timed_through = 0;
+            st.night_interactive_through = 0;
             st.urgent_requests.fetch_sub(1, std::memory_order_acq_rel);
             st.night_cv.notify_all();
         }
     } close{st};
+    if (advance_cutoff) {
+        // No ordinary fallback for a borrowed turn. Charge from the grant
+        // decision even with a single waiter, and reject replacement tickets.
+        if (!sampled || !window.advance_mode || drain_left || spare_left ||
+            priced_at == SteadyClock::time_point{}) return false;
+        st.night_interactive_through = st.night_timed_order.oldest_interactive(
+            st.night_short_waiting, st.night_priority_waiting, advance_cutoff);
+        if (!st.night_interactive_through) return false;
+        st.night_interactive = true;
+    } else if (spare_left) {
+        const int ready = st.night_short_waiting.load(std::memory_order_acquire);
+        const int priority = st.night_priority_waiting.load(std::memory_order_acquire);
+        if (!spare_ready(spare_left, ready, priority)) {
+            if (!window.timed_text(spare_left, ready, priority,
+                                   st.night_timed_waiting.load(std::memory_order_acquire))) return false;
+            st.night_timed_through = window.through;
+        }
+        st.night_interactive_through = window.interactive_through;
+        st.night_interactive = true;
+        if (night_enabled("MM_NIGHT_TRACE")) std::fprintf(stderr,
+            "[%s] invite remaining=%d loan_us=%lld\n",
+            st.night_timed_through ? "timed-text" : (window.backlog ? "long-queue" : "mixed-spare"),
+            spare_left, (long long)loan_us);
+    } else if (drain_left) {
+        // Tickets can register without infer_mtx. Never switch this permit
+        // to unrestricted text after validating the resumable queue.
+        const int ready = st.night_short_waiting.load(std::memory_order_acquire);
+        if (!drain_ready(drain_left, ready, st.night_priority_waiting.load(std::memory_order_acquire)))
+            return false;
+        st.night_interactive = true;
+        if (night_enabled("MM_NIGHT_TRACE")) std::fprintf(stderr,
+            "[mixed-drain] invite remaining=%d loan_us=%lld\n", drain_left, (long long)loan_us);
+    } else {
+        st.night_interactive = st.night_priority_waiting.load(std::memory_order_relaxed) == 0;
+        if (sampled && st.night_interactive && priced_at != SteadyClock::time_point{} &&
+            !window.backlog && !window.initial &&
+            night_enabled("LUNAMICA_OLDEST_GUEST")) {
+            // The existing through fence admits only the oldest live ticket.
+            // Bounded by this invitation's deadline and cleared by Close.
+            st.night_interactive_through = st.night_timed_order.oldest_interactive(
+                st.night_short_waiting, st.night_priority_waiting);
+        }
+    }
+    if (st.night_interactive_through) {
+        st.night_issued = priced_at;
+        st.night_deadline = loan_deadline(priced_at, loan_us);
+        if (!before_deadline(SteadyClock::now(), st.night_deadline)) return false;
+    }
+    st.night_loan_us = loan_us;
     st.night_invite = true;
+    offered = true;
     // A lost waiter cannot strand the owner. A running guest still holds
     // infer_mtx, so even a timeout cannot resume the model concurrently.
+    if (st.night_interactive_through) {
+        // Waiting and execution share one loan. The model lock still
+        // serializes completion if the guest crosses the deadline.
+        return st.night_cv.wait_until(lk, st.night_deadline, [&] { return st.night_done; });
+    }
     return st.night_cv.wait_for(lk, std::chrono::seconds(2), [&] { return st.night_done; });
 }
 
@@ -111,12 +258,14 @@ bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk) {
 class PrefixWaiter {
     ServerState& st;
     const std::vector<int>* ids;
+    const bool lookup;
 public:
-    PrefixWaiter(ServerState& s, const std::vector<int>& t, bool enabled)
-      : st(s), ids(enabled && t.size() >= 512 ? &t : nullptr) {
+    PrefixWaiter(ServerState& s, const std::vector<int>& t, bool enabled, bool document = false)
+      : st(s), ids(enabled && t.size() >= 512 ? &t : nullptr), lookup(document) {
         if (!ids) return;
         std::lock_guard<std::mutex> lk(st.prefix_mtx);
         st.prefix_pending.push_back(ids);
+        if (lookup) ++st.document_waiters;
         st.prefix_ready.notify_one();
     }
     PrefixWaiter(const PrefixWaiter&) = delete;
@@ -126,7 +275,10 @@ public:
         std::lock_guard<std::mutex> lk(st.prefix_mtx);
         auto& q = st.prefix_pending;
         auto it = std::find(q.begin(), q.end(), ids);
-        if (it != q.end()) q.erase(it);
+        if (it != q.end()) {
+            q.erase(it);
+            if (lookup) --st.document_waiters;
+        }
         ids = nullptr;
     }
     ~PrefixWaiter() { leave(); }
@@ -242,6 +394,7 @@ struct PrefixRestoreResult {
     double restore_ms = 0.0;
     const char* src = "none";
     bool exact_live = false;
+    bool from_document = false;
 };
 
 struct ResolvedImagesState {
@@ -463,6 +616,7 @@ PrefixRestoreResult restore_prefix_state(
             out.reused_images = st.state_image_hashes.size();
             out.start_idx = n_ram;
             out.src = "ram";
+            out.from_document = st.model.restored_document();
             ram_hit = true;
             st.cached_position.store(st.model.position(), std::memory_order_relaxed);
             if (st.disk_cache.enabled()) {
@@ -675,9 +829,11 @@ void handle_prewarm_request(ServerState& st, int fd, const std::string& body, bo
             return;
         }
     } else {
+        Qwen4ToolPolicy policy;
         if (!parse_openai_chat_payload(req, msgs, pending_images, tools_json, tool_breakpoint_indices,
                                        effort, system_before_tools, suppress_tools, parse_err,
-                                       /*allow_empty_messages=*/true, st.cfg.default_effort)) {
+                                       /*allow_empty_messages=*/true, st.cfg.default_effort,
+                                       Qwen4ToolPolicy::enabled(st.model.info().arch) ? &policy : nullptr)) {
             send_err(400, "Bad Request", "invalid_request_error", parse_err);
             return;
         }
@@ -971,6 +1127,13 @@ bool handle_models(ServerState& st, int fd, const std::string& method, const std
     m["id"] = st.model_id;
     m["object"] = "model";
     m["owned_by"] = "mometal";
+    // Advertise the same total prompt + generation budget enforced by this instance.
+    // In particular, a launch cap may be much smaller than the checkpoint's window.
+    const int limit = st.model.info().max_seq_len;
+    if (limit > 0) {
+        m["context_length"] = limit;
+        m["max_model_len"] = limit;
+    }
     Json::Array data;
     data.push_back(Json(std::move(m)));
     Json::Object resp;
@@ -1067,12 +1230,28 @@ struct GenerationRequest {
         send_error_response(fd, is_anthropic, status, status_text, anth_type, msg, cors, ka);
     }
 
+    // Generation may be capped to the remaining context. An explicitly
+    // prefill-only call (max_tokens=0) is still valid at the exact limit.
+    // Keep token-count and cache-only APIs outside this opt-in check.
+    bool no_reply_room(size_t length) const {
+        return max_tokens > 0 && length == static_cast<size_t>(st.model.info().max_seq_len) &&
+               st.model.info().arch == "qwen4" && night_enabled("LUNAMICA_REQUIRE_REPLY_ROOM");
+    }
+
+    std::string reply_room_error(size_t length) const {
+        return "Prompt length (" + std::to_string(length) +
+               ") fills max_seq_len (" + std::to_string(st.model.info().max_seq_len) +
+               ") with no room for a reply. Shorten the input by at least one token.";
+    }
+
     // Request options and prompt, set by parse().
     std::string resp_model_id;
     bool stream = false;
     bool include_usage = false;
     int max_tokens = 0;
     SamplerConfig sc;
+    ProseBias prose;
+    FixedDigits digits;
     std::vector<std::string> stop_seqs;
     std::string effort = "none";
     std::vector<std::string> tools_json;
@@ -1080,13 +1259,17 @@ struct GenerationRequest {
     bool system_before_tools = false;
     bool suppress_tools = false;
     ToolSchemaMap tool_schemas;
+    Qwen4ToolPolicy q4_tools;
+    int tool_open_id = -1;
     std::vector<ChatMessage> msgs;
     std::vector<PendingImageRef> pending_images;
     std::vector<int> completion_prompt_ids;
     bool thinking_enabled = false;
     bool allow_tool_parsing = false;
+    bool has_tool_fields = false;
     ResolvedImagesState img_state;
     size_t pre_sys_prefix_len = 0;
+    size_t history_cut = 0;
     std::vector<size_t> pre_cache_breakpoints;
     std::vector<int> pre_prompt_ids;
     bool pre_tokenized = false;
@@ -1232,7 +1415,8 @@ bool GenerationRequest::parse(std::string& body) {
         std::string parse_err;
         if (!parse_openai_chat_payload(req, msgs, pending_images, tools_json, tool_breakpoint_indices,
                                        effort, system_before_tools, suppress_tools, parse_err,
-                                       /*allow_empty_messages=*/false, st.cfg.default_effort)) {
+                                       /*allow_empty_messages=*/false, st.cfg.default_effort,
+                                       Qwen4ToolPolicy::enabled(st.model.info().arch) ? &q4_tools : nullptr)) {
             send_api_error(400, "Bad Request", "invalid_request_error", parse_err);
             return false;
         }
@@ -1287,7 +1471,45 @@ bool GenerationRequest::parse(std::string& body) {
     }
     effort = normalize_effort_string(effort);
     thinking_enabled = (effort != "none");
+    has_tool_fields = req.contains("tools") || req.contains("tool_choice");
     allow_tool_parsing = is_chat && !tools_json.empty() && !suppress_tools;
+    if (q4_tools.required && allow_tool_parsing && night_enabled("LUNAMICA_TOOL_OPEN")) {
+        // Only the OpenAI Qwen4 parser can set required. Never constrain a
+        // function name or argument, and don't guess an ID from a model family.
+        const auto ids = st.tok.encode("<tool_call>", true);
+        if (ids.size() != 1 || ids[0] < 0 || ids[0] >= st.tok.vocab_size() ||
+            ids[0] >= st.model.info().vocab_size || is_eos(ids[0], st.model.info().eos_token_ids) ||
+            st.tok.decode_token(ids[0], false) != "<tool_call>") {
+            send_api_error(400, "Bad Request", "invalid_request_error",
+                           "Required tool decoding needs one tool opening token");
+            return false;
+        }
+        tool_open_id = ids[0];
+    }
+    const bool fixed = req.contains("lunamica_digits");
+    if (fixed || req.contains("lunamica_prose")) {
+        // Never infer a language from the prompt or bias tool/structured output.
+        const auto& raw = req["messages"].as_array();
+        if (!is_chat || is_anthropic || st.model.info().arch != "qwen4" || thinking_enabled ||
+            !pending_images.empty() || req.contains("tools") || req.contains("tool_choice") ||
+            req.contains("response_format") || req.contains("functions") || req.contains("function_call") ||
+            std::any_of(raw.begin(), raw.end(), [](const Json& m) {
+                return m.contains("tool_calls") || m.contains("tool_call_id") ||
+                       m.contains("function_call") || m["role"].as_string() == "function";
+            }) ||
+            std::any_of(msgs.begin(), msgs.end(), [](const ChatMessage& m) {
+                return m.role == "tool" || !m.tool_calls.empty();
+            }) ||
+            (fixed ? (req.contains("lunamica_prose") || req.contains("stop") || req.contains("stop_sequences") ||
+                      !digits.prepare(req["lunamica_digits"], st.tok, st.model.info().vocab_size,
+                                      max_tokens, st.model.info().eos_token_ids))
+                   : !prose.prepare(req["lunamica_prose"], st.tok, st.model.info().vocab_size))) {
+            send_api_error(400, "Bad Request", "invalid_request_error",
+                           fixed ? "lunamica_digits needs plain Qwen4 chat, reasoning off, no stop or prose, and width 1..128 within max_tokens"
+                                 : "lunamica_prose needs plain Qwen4 chat, reasoning off, latin_penalty 0..20, optional keep, paired discourage_chars/char_penalty or discourage_phrase/phrase_penalty without exemptions");
+            return false;
+        }
+    }
 
     // Resolve cached image metadata outside infer_mtx. An image seen before keeps its hash and token count
     // and is not encoded again when its tokens are inside a reused prefix.
@@ -1300,9 +1522,24 @@ bool GenerationRequest::parse(std::string& body) {
     pre_tokenized = (!is_chat || pending_images.empty() || img_state.all_meta_known);
     if (pre_tokenized) {
         if (is_chat) {
+            // Ask the tokenizer for an exact message boundary. Never splice text or
+            // reuse state across a token mismatch. Caller-supplied cuts win.
+            const bool want_history = !is_anthropic && pending_images.empty() &&
+                !req.contains("tools") && tools_json.empty() && tool_breakpoint_indices.empty() &&
+                st.model.info().arch == "qwen4" && night_enabled("LUNAMICA_CHAT_PREFIX");
+            const size_t boundary = want_history ? chat_history_boundary(msgs) : msgs.size();
+            if (boundary < msgs.size()) msgs[boundary].cache_breakpoint = true;
             pre_prompt_ids = encode_chat_cached(
                 st, msgs, true, effort, tools_json, &pre_sys_prefix_len,
                 system_before_tools, &pre_cache_breakpoints, tool_breakpoint_indices);
+            if (boundary < msgs.size()) {
+                msgs[boundary].cache_breakpoint = false;
+                if (pre_cache_breakpoints.size() == 1 &&
+                    pre_cache_breakpoints.front() >= pre_sys_prefix_len + 1024) {
+                    history_cut = pre_cache_breakpoints.front();
+                }
+                pre_cache_breakpoints.clear();
+            }
         } else {
             pre_prompt_ids = std::move(completion_prompt_ids);
         }
@@ -1316,8 +1553,17 @@ bool GenerationRequest::parse(std::string& body) {
                            ") exceeds max_seq_len (" + std::to_string(st.model.info().max_seq_len) + ")");
             return false;
         }
+        if (no_reply_room(pre_prompt_ids.size())) {
+            send_api_error(400, "Bad Request", "invalid_request_error", reply_room_error(pre_prompt_ids.size()));
+            return false;
+        }
     }
 
+    if (digits.enabled() && pre_prompt_ids.size() + static_cast<size_t>(digits.remaining()) >
+                            static_cast<size_t>(st.model.info().max_seq_len)) {
+        send_api_error(400, "Bad Request", "invalid_request_error", "insufficient context for lunamica_digits");
+        return false;
+    }
     detect_fin = (!stream && client_keep_alive);
     return true;
 }
@@ -1346,16 +1592,77 @@ bool GenerationRequest::run_locked() {
     const bool night_replay = night_text && night_enabled("MM_NIGHT_REPLAY");
     const bool night_late = night_text && night_enabled("MM_NIGHT_LATE");
     const bool night_yield = night_text && tools_json.empty() && night_enabled("MM_NIGHT_YIELD");
+    // Leave text priority, late history, and the existing mandatory-tool path intact.
+    const bool tool_sched = night_text && allow_tool_parsing && !q4_tools.selected.empty() &&
+        night_enabled("LUNAMICA_TOOL_YIELD") && night_enabled("MM_NIGHT_YIELD") &&
+        api_mode == ApiMode::OPENAI_CHAT && st.model.info().arch == "qwen4" &&
+        !st.model.has_mtp() && !st.disk_cache.enabled();
+    const auto tool_role = tool_turn(tool_sched, thinking_enabled, pre_prompt_ids.size(), max_tokens);
+    const bool extended_tool = auto_guest(night_enabled("LUNAMICA_AUTO_GUEST"),
+        tool_sched && !st.model.has_dflash(), thinking_enabled, q4_tools.required,
+        pre_prompt_ids.size(), max_tokens);
 #ifdef LUNAMICA_RUST
-    NightShortWait short_ticket(st, luna_short_v1(night_yield, pre_prompt_ids.size(), max_tokens));
+    const bool priority = luna_short_v1(night_yield, pre_prompt_ids.size(), max_tokens);
 #else
-    NightShortWait short_ticket(st, night_yield && pre_prompt_ids.size() <= 512 &&
-                                     max_tokens > 0 && max_tokens <= 64);
+    const bool priority = night_yield && pre_prompt_ids.size() <= 512 && max_tokens > 0 && max_tokens <= 64;
 #endif
-    PrefixWaiter waiter(st, pre_prompt_ids, night_shared || night_late);
+    const bool resumable = !priority && night_text && night_enabled("LUNAMICA_INTERACTIVE") &&
+        night_enabled("MM_NIGHT_YIELD") && night_enabled("LUNAMICA_REPEAT_YIELD") &&
+        night_enabled("LUNAMICA_LATE_SHORT8") && api_mode == ApiMode::OPENAI_CHAT &&
+        !thinking_enabled && st.model.info().arch == "qwen4" && !st.model.has_mtp() &&
+        !st.disk_cache.enabled() && (tool_role == 2 || extended_tool ||
+            ((tools_json.empty() || q4_tools.required) &&
+             interactive_candidate(tools_json.empty() ? 1 : 2, pre_prompt_ids.size(), max_tokens)));
+    // A priority text must be resumable before it can borrow a bonus turn.
+    // Its ordinary priority is unchanged. Only a bonus permit starts the clock.
+    const bool allow_timed = priority && night_enabled("LUNAMICA_TIMED_TEXT") &&
+        night_enabled("LUNAMICA_LONG_QUEUE") && night_enabled("LUNAMICA_INTERACTIVE") &&
+        api_mode == ApiMode::OPENAI_CHAT && !thinking_enabled && st.model.info().arch == "qwen4" &&
+        !st.model.has_mtp() && !st.model.has_dflash() && !st.disk_cache.enabled();
+    const bool check_guest = resumable && tool_role == 2 && q4_tools.required &&
+        night_enabled("LUNAMICA_COLD_GUEST") && !st.model.has_dflash();
+    GuestPrefixes::Wait queued_prefix(st.guest_prefixes, pre_prompt_ids, check_guest ? pre_sys_prefix_len : 0);
+    TurnReceipt receipt;
+    const bool trace_turn = night_enabled("LUNAMICA_TURN_TRACE");
+    const auto queued_at = trace_turn ? SteadyClock::now() : SteadyClock::time_point{};
+    NightShortWait short_ticket(st, priority, resumable, allow_timed, fd, detect_fin);
+    // Register only a count for this opt-in subset, using the existing
+    // tokenized queue. No new waiter owns another request's prompt.
+    const bool wave_lookup = night_enabled("LUNAMICA_DOCUMENT_WAVE") &&
+        night_enabled("LUNAMICA_DOCUMENT_TAIL") && night_enabled("LUNAMICA_DOCUMENT_PARENTS") &&
+        mi::document_slots(std::getenv("LUNAMICA_DOCUMENT_PAIR"), std::getenv("LUNAMICA_DOCUMENT_SLOTS"))==4 &&
+        night_late && night_yield && !priority && !resumable && !thinking_enabled &&
+        sc.temperature==0 && api_mode==ApiMode::OPENAI_CHAT && !history_cut &&
+        mi::allow_document_tail(max_tokens) && pre_prompt_ids.size()>=8320 &&
+        pre_cache_breakpoints.empty() && tool_breakpoint_indices.empty() && tools_json.empty() &&
+        !has_tool_fields &&
+        (msgs.size()==1 || (msgs.size()==2 && msgs.front().role=="system")) &&
+        msgs.back().role=="user" && msgs.back().tool_calls.empty() &&
+        st.model.info().arch=="qwen4" && !st.model.has_mtp() && !st.model.has_dflash() &&
+        !st.disk_cache.enabled();
+    PrefixWaiter waiter(st, pre_prompt_ids, night_shared || night_late, wave_lookup);
     // infer_mtx serializes all model, vision and state access across connections.
     std::unique_lock<std::mutex> infer_lk(st.infer_mtx);
     NightTurn turn(st, infer_lk, short_ticket);
+    if (trace_turn) {
+        receipt.wait_us = std::chrono::duration_cast<std::chrono::microseconds>(SteadyClock::now() - queued_at).count();
+        receipt.active = true;
+        receipt.serial = short_ticket.serial;
+        receipt.through = st.night_interactive_through;
+        receipt.prompt = pre_prompt_ids.size();
+        receipt.limit = max_tokens;
+        receipt.priority = priority;
+        receipt.resumable = resumable;
+        receipt.extended = extended_tool;
+        receipt.guest = turn.guest;
+        receipt.timed = turn.interactive;
+    }
+    const bool unrelated_peer = queued_prefix.take();
+    if (turn.withdrawn) return false;
+    if (turn.interactive && night_enabled("MM_NIGHT_TRACE"))
+        std::fprintf(stderr, "[interactive] start prompt=%zu limit=%d tools=%zu loan_us=%lld\n",
+                     pre_prompt_ids.size(), max_tokens, tools_json.size(),
+                     static_cast<long long>(turn.loan_us));
     waiter.leave(); // pre_prompt_ids is about to be moved
     urgent_guard.release();
     struct ReqEndGuard {
@@ -1426,6 +1733,13 @@ bool GenerationRequest::run_locked() {
                     deferred_err_anth_type = "invalid_request_error";
                     deferred_err_msg = "Prompt length (" + std::to_string(prompt_ids.size()) +
                                        ") exceeds max_seq_len (" + std::to_string(st.model.info().max_seq_len) + ")";
+                } else if (no_reply_room(prompt_ids.size())) {
+                    // Image expansion may not be known until the lock is held.
+                    has_deferred_error = true;
+                    deferred_err_status = 400;
+                    deferred_err_status_text = "Bad Request";
+                    deferred_err_anth_type = "invalid_request_error";
+                    deferred_err_msg = reply_room_error(prompt_ids.size());
                 }
             }
 
@@ -1453,6 +1767,12 @@ bool GenerationRequest::run_locked() {
                 if (!has_deferred_error) {
                     Sampler sampler(sc);
                     for (int id : prompt_ids) sampler.observe(id);
+                    // The fused GPU argmax bypasses CPU logit adjustments, even for token 1.
+                    const bool fast_argmax = sampler.is_greedy() && !prose.enabled() && !digits.enabled();
+                    auto sample = [&](const float* values) {
+                        return sampler.sample(digits.enabled() ? digits.mask(values) : prose.apply(values),
+                                              st.model.info().vocab_size);
+                    };
 
                     auto t_req = std::chrono::steady_clock::now();
                     StepStats pf_stats{};
@@ -1469,6 +1789,18 @@ bool GenerationRequest::run_locked() {
                         bool explicit_cache_control = false;
                     };
                     std::vector<PrefillCut> cuts;
+                    // Don't split a pending peer's prefill or bypass the short-turn scheduler.
+                    // A long prefill can instead pick a history cut at a normal yield checkpoint.
+                    const size_t history_base = std::max(sys_prefix_len, static_cast<size_t>(start_idx));
+                    const bool cache_history = history_cut > history_base &&
+                        history_cut + 1 < prompt_ids.size() && !st.disk_cache.enabled() && !turn.guest &&
+                        !st.urgent_requests.load(std::memory_order_acquire) &&
+                        !st.night_short_waiting.load(std::memory_order_relaxed);
+                    const bool late_history = cache_history && night_yield &&
+                        prompt_ids.size() - history_base >= 4096;
+                    if (cache_history && !late_history) {
+                        cuts.push_back(PrefillCut{static_cast<int>(history_cut), false, 2, false});
+                    }
                     if (is_chat && sys_prefix_len >= 128 && sys_prefix_len < prompt_ids.size() &&
                         static_cast<int>(sys_prefix_len) > start_idx) {
                         bool save_sys_disk = st.disk_cache.enabled() &&
@@ -1523,7 +1855,45 @@ bool GenerationRequest::run_locked() {
                                          shared_cut, prompt_ids.size());
                         }
                     }
+                    // Move only a single implicit system cut into the existing
+                    // handoff loop. Do not create another loan budget or change
+                    // the position used by the next turn's prefix lookup.
                     const int img_tok = st.model.image_token_id();
+                    const bool implicit_system = tool_role == 1 && !turn.guest &&
+                        (img_tok < 0 || prompt_ids.back() != img_tok) &&
+                        night_enabled("LUNAMICA_TOOL_PREFIX") && !shared_cut &&
+                        merged_cuts.size() == 1 && !merged_cuts.front().explicit_cache_control &&
+                        !merged_cuts.front().save_disk && cache_breakpoints.empty() &&
+                        merged_cuts.front().pos == static_cast<int>(sys_prefix_len);
+                    const int sys_cut = implicit_system ? merged_cuts.front().pos : 0;
+                    const bool yield_prefix = implicit_system && !use_late &&
+                        tool_prefix(1, start_idx, sys_cut, int(prompt_ids.size()));
+                    const int span_cut = implicit_system && night_enabled("LUNAMICA_TOOL_SPAN") &&
+                        tool_span(1, start_idx, sys_cut, int(prompt_ids.size())) ? sys_cut : 0;
+                    const int scheduled_end = yield_prefix ? sys_cut : int(prompt_ids.size()) - 1;
+                    if (yield_prefix || span_cut) merged_cuts.clear();
+
+                    // A queued tool can spend most of its loan on two separate
+                    // prefills. Keep all explicit cuts, shared cuts and replay
+                    // snapshots. The last guest still seeds its system prefix.
+                    bool join_guest = false;
+                    if (turn.interactive && unrelated_peer &&
+                        !use_late && !shared_cut && req_image_hashes.empty() &&
+                        (img_tok < 0 || prompt_ids.back() != img_tok) &&
+                        merged_cuts.size() == 1 && !merged_cuts.front().save_disk &&
+                        !merged_cuts.front().explicit_cache_control &&
+                        merged_cuts.front().pos == static_cast<int>(sys_prefix_len) &&
+                        cache_breakpoints.empty() && tool_breakpoint_indices.empty() &&
+                        std::none_of(msgs.begin(), msgs.end(), [](const auto& m) { return m.cache_breakpoint; })) {
+                        const int behind = st.night_short_waiting.load(std::memory_order_acquire);
+                        join_guest = cold_guest(1, start_idx, merged_cuts.front().pos, int(prompt_ids.size()), behind);
+                        if (join_guest) {
+                            if (night_enabled("MM_NIGHT_TRACE"))
+                                std::fprintf(stderr, "[cold-guest] prompt=%zu cut=%zu behind=%d\n",
+                                             prompt_ids.size(), sys_prefix_len, behind);
+                            merged_cuts.clear();
+                        }
+                    }
 
                     auto salvage_prefill_prefix = [&](int done_pos) {
                         done_pos = std::clamp(done_pos, 0, static_cast<int>(prompt_ids.size()));
@@ -1660,17 +2030,35 @@ bool GenerationRequest::run_locked() {
                         const int tail_len = static_cast<int>(prompt_ids.size()) - cur_pos;
                         const bool last_tok_is_img = (img_tok >= 0 && !prompt_ids.empty() && prompt_ids.back() == img_tok);
                         const size_t rem_imgs = (img_cursor < new_images.size()) ? (new_images.size() - img_cursor) : 0;
-                        if (tail_len >= 256 && prompt_ids.size() >= 256 && !last_tok_is_img) {
+                        // Keep existing peer, tool, image, chat and short-turn handling. The optional
+                        // edit slot is only useful for a long document in a single user message.
+                        const bool document_mode = night_enabled("LUNAMICA_DOCUMENT_TAIL") &&
+                            mi::allow_document_tail(max_tokens) && night_yield && !turn.guest && !history_cut && !st.disk_cache.enabled() &&
+                            api_mode == ApiMode::OPENAI_CHAT && !thinking_enabled && sc.temperature == 0 &&
+                            st.model.info().arch == "qwen4" && !st.model.has_mtp() && !st.model.has_dflash() &&
+                            merged_cuts.empty() && !shared_cut && !span_cut && !yield_prefix &&
+                            req_image_hashes.empty() && cache_breakpoints.empty() && tools_json.empty() &&
+                            tool_breakpoint_indices.empty() &&
+                            (msgs.size() == 1 || (msgs.size() == 2 && msgs.front().role == "system")) &&
+                            msgs.back().role == "user" && msgs.back().tool_calls.empty();
+                        // After a new question has been answered, retain N-1 for its own exact
+                        // replay too. Otherwise a short tail reverts to the document checkpoint.
+                        const bool keep_replay = document_mode && pr.from_document && cur_pos == start_idx &&
+                            tail_len >= 2 && tail_len < 256;
+                        if (!join_guest && (tail_len >= 256 || keep_replay) &&
+                            prompt_ids.size() >= 256 && !last_tok_is_img) {
                             // Split a long tail into [cur_pos, N-1) and the final token, and snapshot the state
                             // at N-1. restore_best_ram_snapshot() and disk_cache.try_restore() need a state
                             // shorter than the prompt, so a replay of the same prompt restores N-1 tokens and
                             // prefills one.
                             StepStats tail_stats{};
                             int branch = 0;
-                            const bool can_yield = night_yield && !turn.guest && tail_len >= 4096 &&
+                            const bool can_yield = (night_yield || tool_role == 1) &&
+                                !turn.guest && tail_len >= 4096 &&
                                 st.model.info().arch == "qwen4" && !st.disk_cache.enabled();
                             const bool both = use_late && can_yield && night_enabled("MM_NIGHT_BOTH");
-                            const bool fast = both && night_enabled("MM_NIGHT_FAST");
+                            // The fast two-span search assumes a single native segment.
+                            const bool fast = both && !span_cut && night_enabled("MM_NIGHT_FAST");
                             const bool waiting = fast && st.urgent_requests.load(std::memory_order_acquire) > 0;
                             const auto fast_begin = fast ? SteadyClock::now() : SteadyClock::time_point{};
                             const auto age_ms = fast ? std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1687,6 +2075,23 @@ bool GenerationRequest::run_locked() {
                                 tail_stats.night_first_rows = night_first_size(std::getenv("MM_NIGHT_FAST_ROWS"));
 #endif
                             const bool second = fast && night_enabled("MM_NIGHT_SECOND");
+                            const int document_chunk = document_mode && can_yield && use_late && !fast
+                                ? st.model.document_chunk_size() : 0;
+                            const bool document = document_chunk > 0;
+                            bool document_branch = false;
+                            bool wave_branch = false;
+                            // Same lock order as night_late_cut. Read counts and
+                            // borrowed token spans only while prefix_mtx is held.
+                            const auto wave_admitted = [&]() {
+                                if (!wave_lookup) return false;
+                                std::lock_guard<std::mutex> lk(st.prefix_mtx);
+                                const int waiting_requests=st.urgent_requests.load(std::memory_order_acquire);
+                                return mi::distinct_document_wave(prompt_ids,st.prefix_pending,waiting_requests,
+                                    st.document_waiters,st.night_short_waiting.load(std::memory_order_acquire)>0,
+                                    st.model.info().max_seq_len) &&
+                                    st.urgent_requests.load(std::memory_order_acquire)==waiting_requests &&
+                                    !st.night_short_waiting.load(std::memory_order_acquire);
+                            };
                             int parked_branch = 0;
                             bool bad_second = false;
                             bool first_observed = false;
@@ -1711,12 +2116,36 @@ bool GenerationRequest::run_locked() {
                                         }
                                         branch = parked_branch;
                                         parked_branch = 0;
-                                    } else if (use_late) {
+                                    } else if (use_late && pos >= span_cut) {
                                         branch = night_late_cut(st, prompt_ids, pos, window);
                                     }
                                     yield_now = (!branch || both) && can_yield && pos > cur_pos &&
-                                        int(prompt_ids.size()) - 1 - pos >= 512 &&
+                                        scheduled_end - pos >= 512 &&
                                         st.night_short_waiting.load(std::memory_order_relaxed) > 0;
+                                    if (late_history && !branch && !yield_now && !parked_branch &&
+                                        !bad_second && pos > cur_pos && pos < int(history_cut) &&
+                                        int(history_cut) - pos <= window &&
+                                        !st.urgent_requests.load(std::memory_order_acquire)) {
+                                        branch = static_cast<int>(history_cut);
+                                    }
+                                    if (document && !branch && !yield_now && !parked_branch && !bad_second) {
+                                        const bool peer = st.urgent_requests.load(std::memory_order_acquire)>0;
+                                        const bool short_wait = st.night_short_waiting.load(std::memory_order_acquire)>0;
+                                        branch = mi::document_checkpoint(cur_pos, pos, int(prompt_ids.size()),
+                                            peer || short_wait, document_chunk);
+                                        if (peer && !short_wait && wave_lookup) {
+                                            const int candidate=mi::document_checkpoint(cur_pos, pos, int(prompt_ids.size()),
+                                                                                       false, document_chunk);
+                                            if (candidate && wave_admitted()) {
+                                                branch = candidate;
+                                                wave_branch = true;
+                                                if (night_enabled("MM_NIGHT_TRACE"))
+                                                    std::fprintf(stderr, "[document-wave] at=%d cut=%d total=%zu\n",
+                                                                 pos, branch, prompt_ids.size());
+                                            }
+                                        }
+                                        document_branch = branch != 0;
+                                    }
                                     if (fast && !first_observed) {
                                         first_observed = true;
                                         if (night_enabled("MM_NIGHT_TRACE")) {
@@ -1754,15 +2183,55 @@ bool GenerationRequest::run_locked() {
                                     return branch != 0 || yield_now;
                                 });
                             }
-                            run_prefill_segment(
-                                st.model,
-                                prompt_ids.data() + cur_pos,
-                                tail_len - 1,
-                                new_images,
-                                img_cursor, rem_imgs,
-                                nullptr,
-                                &tail_stats
-                            );
+                            // Share the normal callback, admission counters and restore path
+                            // across both sides of a long system cut. Never save inside a
+                            // model callback. Refill after eviction may cross this cut again.
+                            auto run_span = [&](int from, int to, StepStats& stats, size_t offset, size_t images) {
+                                auto forward = [&](int a, int b) {
+                                    run_prefill_segment(st.model, prompt_ids.data() + a, b - a,
+                                                        new_images, offset, images, nullptr, &stats);
+                                    if (st.model.was_prefill_cancelled()) return false;
+                                    if (span_cut && st.model.position() != b)
+                                        throw std::runtime_error("night: incomplete system span");
+                                    return true;
+                                };
+                                auto pin = [&](int cut) {
+                                    if (check_prefill_cancel()) {
+                                        salvage_prefill_prefix(cut);
+                                        prefill_aborted = true;
+                                        return false;
+                                    }
+                                    std::vector<int> prefix(prompt_ids.begin(), prompt_ids.begin() + cut);
+                                    const bool pinned = st.model.save_ram_snapshot(prefix, req_image_hashes, 2);
+                                    if (cut != span_cut) late_saved = pinned;
+                                    if (night_enabled("MM_NIGHT_TRACE"))
+                                        std::fprintf(stderr, "[tool-span] cut=%d prompt=%zu saved=%d shared=%d\n",
+                                                     cut, prompt_ids.size(), int(pinned), int(cut != span_cut));
+                                    if (check_prefill_cancel()) {
+                                        salvage_prefill_prefix(cut);
+                                        prefill_aborted = true;
+                                        return false;
+                                    }
+                                    if (cut < to) {
+                                        pf_stats.gpu_ms += stats.gpu_ms;
+                                        stats = StepStats{};
+                                    }
+                                    return true;
+                                };
+                                // A queued peer may have arrived during a short turn
+                                // before we reached the system cut. Take only its
+                                // matched token count, never a pointer to the peer.
+                                auto segment = [&](int a, int b) {
+                                    if (span_cut && a == span_cut && both && !branch && !late_saved) {
+                                        const int peer = night_shared_cut(st, prompt_ids, a, false);
+                                        if (peer > a && peer < b)
+                                            return advance_cut(a, b, peer, forward, pin);
+                                    }
+                                    return forward(a, b);
+                                };
+                                return advance_cut(from, to, span_cut, segment, pin);
+                            };
+                            run_span(cur_pos, scheduled_end, tail_stats, img_cursor, rem_imgs);
                             pf_stats.gpu_ms += tail_stats.gpu_ms;
                             if (use_late || can_yield) st.model.set_prefill_cancel_check(check_prefill_cancel);
                             if (bad_second || (parked_branch && !st.model.was_prefill_cancelled()))
@@ -1774,21 +2243,50 @@ bool GenerationRequest::run_locked() {
                                     throw std::runtime_error("night: invalid partial prefill boundary");
                                 auto advance = [&](int from, int to) {
                                     StepStats step{};
-                                    run_prefill_segment(st.model, prompt_ids.data() + from, to - from,
-                                                        new_images, 0, 0, nullptr, &step);
+                                    if (const auto* mode = std::getenv("LUNAMICA_ANE_CONTINUATION")) {
+                                        const bool eligible = (document_branch || (late_history &&
+                                            branch == static_cast<int>(history_cut))) && !cur_pos && !span_cut &&
+                                            !fast && !turn.guest && !thinking_enabled && sc.temperature == 0 &&
+                                            api_mode == ApiMode::OPENAI_CHAT && !st.disk_cache.enabled() &&
+                                            merged_cuts.empty() && !shared_cut && !yield_prefix &&
+                                            req_image_hashes.empty() && cache_breakpoints.empty() && tools_json.empty() &&
+                                            tool_breakpoint_indices.empty() &&
+                                            (!st.urgent_requests.load(std::memory_order_acquire) ||
+                                                (wave_branch && wave_admitted())) &&
+                                            !st.night_short_waiting.load(std::memory_order_acquire);
+                                        step.ane_tail_parts = mi::ane_continuation(mode, from, to, checkpoint,
+                                                                                  branch, max_tokens, eligible);
+                                    }
+                                    run_span(from, to, step, 0, 0);
                                     pf_stats.gpu_ms += step.gpu_ms;
-                                    if (!st.model.was_prefill_cancelled() && st.model.position() != to)
+                                    if (!prefill_aborted && !st.model.was_prefill_cancelled() && st.model.position() != to)
                                         throw std::runtime_error("night: incomplete resumed prefill");
                                 };
                                 advance(resume, branch);
+                                if (prefill_aborted) return;
                                 if (!st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
-                                    std::vector<int> prefix(prompt_ids.begin(), prompt_ids.begin() + branch);
-                                    late_saved = st.model.save_ram_snapshot(prefix, req_image_hashes, 2);
+                                    if (document_branch) {
+                                        bool stored = false;
+                                        try {
+                                            if (!wave_branch || wave_admitted()) {
+                                                std::vector<int> prefix(prompt_ids.begin(), prompt_ids.begin() + branch);
+                                                stored = st.model.save_edit_snapshot(prefix, true);
+                                            }
+                                        } catch (const std::bad_alloc&) {
+                                            // A discretionary copy must never prevent the original reply.
+                                        }
+                                        if (night_enabled("MM_NIGHT_TRACE"))
+                                            std::fprintf(stderr, "[document-tail] prefix=%d prompt=%zu saved=%d\n",
+                                                         branch, prompt_ids.size(), int(stored));
+                                    } else {
+                                        std::vector<int> prefix(prompt_ids.begin(), prompt_ids.begin() + branch);
+                                        late_saved = st.model.save_ram_snapshot(prefix, req_image_hashes, 2);
+                                    }
                                     if (fast && late_saved) {
                                         st.night_batch_at = SteadyClock::now();
                                         st.night_batch_size = int(prompt_ids.size());
                                     }
-                                    if (night_enabled("MM_NIGHT_TRACE"))
+                                    if (!document_branch && night_enabled("MM_NIGHT_TRACE"))
                                         std::fprintf(stderr, "[night] progress=%d branch=%d tokens=%zu saved=%d\n",
                                                      checkpoint, branch, prompt_ids.size(), int(late_saved));
                                     advance(branch, end);
@@ -1799,29 +2297,193 @@ bool GenerationRequest::run_locked() {
                                     prefill_aborted = true;
                                 }
                             };
-                            if (yield_now && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
+                            const bool first_yield = yield_now;
+                            int yield_round = 0;
+                            const bool late8 = first_yield && night_enabled("LUNAMICA_REPEAT_YIELD") &&
+                                night_enabled("LUNAMICA_LATE_SHORT8");
+                            const bool renew = late8 && night_enabled("LUNAMICA_PROGRESS_YIELD");
+                            // A mixed queue keeps the existing allowance. Freeze the
+                            // priority count here and recheck the mixture at each loan.
+                            const bool sample_queue = renew && night_enabled("LUNAMICA_BURST");
+                            const bool early_credit = night_enabled("LUNAMICA_EARLY_CREDIT");
+                            struct QueueSample { int waiting, priority; uint64_t through, last; };
+                            const auto observe = [&](uint64_t last) {
+                                const int n = st.night_short_waiting.load(std::memory_order_acquire);
+                                const int p = n > 8 ? st.night_priority_waiting.load(std::memory_order_acquire) : 0;
+                                const bool safe = last && p > 8 && p < n &&
+                                    st.night_timed_waiting.load(std::memory_order_acquire) == p;
+                                return QueueSample{n, p, safe ? last : 0, last};
+                            };
+                            if (sample_queue) NightShortWait::prune(st);
+                            const auto queue = !sample_queue ? QueueSample{} :
+                                (early_credit || night_enabled("LUNAMICA_TIMED_TEXT"))
+                                    ? st.night_timed_order.sample(observe) : observe(0);
+                            const int waiting_now = queue.waiting;
+                            const int first_priority = queue.priority;
+                            const int initial = waiting_now > 8 && first_priority == waiting_now ? waiting_now : 0;
+                            const bool progress = renew && (tail_len > 65536 + 512 || initial > 8);
+                            const int backlog = progress && !initial && waiting_now > 8 &&
+                                night_enabled("LUNAMICA_LONG_QUEUE") ? waiting_now : 0;
+                            const uint64_t through = backlog ? queue.through : 0;
+                            ProgressWindow window{cur_pos, scheduled_end, initial, backlog,
+                                                        first_priority, through,
+                                                        backlog && early_credit ? queue.last : 0,
+                                                        night_enabled("LUNAMICA_LAST_LOAN")};
+                            if (progress && sample_queue && early_credit && !backlog && !initial &&
+                                waiting_now > 0 && waiting_now <= 8 &&
+                                night_enabled("LUNAMICA_PRUNE_CANCELLED") &&
+                                night_enabled("LUNAMICA_OLDEST_GUEST") &&
+                                night_enabled("LUNAMICA_ADVANCE_TURNS"))
+                                window.advance_mode = night_enabled("LUNAMICA_SPLIT_TENTH") ? 2 : 1;
+                            if (initial > 8 && night_enabled("MM_NIGHT_TRACE"))
+                                std::fprintf(stderr, "[burst] initial=%d base=%d end=%d\n",
+                                             initial, cur_pos, scheduled_end);
+                            // Reuse only slack at an already scheduled handoff. Do not
+                            // extend progress or burst credit or rearm for spare starts.
+                            const bool spare = !progress && waiting_now > 8 &&
+                                night_enabled("LUNAMICA_MIXED_SPARE");
+                            int attempts = 0;
+                            int64_t pause_us = 0;
+                            // The old short-only allowance remains unchanged until
+                            // an interactive waiter is present at an invitation.
+                            bool mixed_batch = false;
+                            const auto allowance = [&](int pos, int64_t total_us) -> int64_t {
+                                if (progress) return window.grant(pos, attempts, total_us, mixed_batch);
+                                if (mixed_batch) return mixed_loan_us(attempts, total_us);
+                                return admit8(attempts, total_us) ? 2000000 : 0;
+                            };
+                            uint64_t round_cutoff = 0;
+                            int last_sweep = cur_pos;
+                            int last_checkpoint = cur_pos;
+                            while (yield_now && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
+                                yield_now = false;
+                                ++yield_round;
                                 // Qwen4 has now committed the completed chunks, truncated
                                 // page tables, and clamped the DFlash ring. No live logits.
                                 const int checkpoint = st.model.position();
-                                const int end = int(prompt_ids.size()) - 1;
-                                if (checkpoint <= cur_pos || checkpoint >= end || !req_image_hashes.empty())
+                                const int end = scheduled_end;
+                                if (checkpoint <= last_checkpoint || checkpoint >= end || !req_image_hashes.empty())
                                     throw std::runtime_error("night: invalid yield boundary");
+                                last_checkpoint = checkpoint;
                                 st.state_tokens.assign(prompt_ids.begin(), prompt_ids.begin() + checkpoint);
                                 st.state_image_hashes.clear();
                                 st.cached_position.store(checkpoint, std::memory_order_relaxed);
                                 auto before = SteadyClock::now();
-                                const bool saved = st.model.save_ram_snapshot(st.state_tokens, st.state_image_hashes, 2);
+                                uint64_t yield_tag = 0;
+                                const bool temporary = night_enabled("LUNAMICA_TRANSIENT_YIELD") &&
+                                    (backlog || (window.advance_mode && window.release_small_save(
+                                        night_enabled("LUNAMICA_SMALL_YIELD_SAVE"), tool_role))) &&
+                                    st.model.info().arch == "qwen4" && st.state_image_hashes.empty();
+                                const bool saved = temporary
+                                    ? st.model.save_yield_snapshot(st.state_tokens, yield_tag)
+                                    : st.model.save_ram_snapshot(st.state_tokens, st.state_image_hashes, 2);
                                 const bool trace = night_enabled("MM_NIGHT_TRACE");
                                 int resume = checkpoint;
                                 bool handed = false;
+                                bool opened = false;
                                 const char* source = "retained";
                                 if (saved) {
+                                    // Always leave the checkpoint pinned until the lock has
+                                    // returned and the host has restored or cancelled.
+                                    ScopedYieldSnapshot retire(st.model, yield_tag);
+                                    if (trace && temporary)
+                                        std::fprintf(stderr, "[yield-snapshot] pos=%d id=%llu\n", checkpoint,
+                                                     static_cast<unsigned long long>(yield_tag));
                                     st.model.set_prefill_cancel_check({});
                                     st.model.set_max_spec_tokens(0);
                                     model_dirty = false;
-                                    handed = night_handoff(st, infer_lk);
+                                    ScopedPrefillHeartbeat heartbeat(sse_writer,
+                                        stream && headers_sent && night_enabled("LUNAMICA_YIELD_PING"));
+                                    // Count actual invitations, including any timed-out one.
+                                    // Time spent on long-request prefill is never charged.
+                                    int drain_left = 0;
+                                    const auto handoff = [&] {
+                                        // A peer may leave during a guest's decode. Recheck
+                                        // before charging the next attempt, without changing
+                                        // the original ticket cutoff or time allowance.
+                                        if (sample_queue && night_enabled("LUNAMICA_PRUNE_CANCELLED")) {
+                                            NightShortWait::prune(st);
+                                            if (!st.night_short_waiting.load(std::memory_order_acquire)) return false;
+                                        }
+                                        int64_t loan_us = 2000000;
+                                        int spare_left = 0;
+                                        uint64_t advance_cutoff = 0;
+                                        SteadyClock::time_point priced_at{};
+                                        if (late8) {
+                                            priced_at = SteadyClock::now();
+                                            const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                                                priced_at - before).count();
+                                            if (st.night_short_waiting.load(std::memory_order_acquire) >
+                                                st.night_priority_waiting.load(std::memory_order_relaxed))
+                                                mixed_batch = true;
+                                            loan_us = allowance(checkpoint, pause_us + elapsed);
+                                            if (!loan_us && round_cutoff) {
+                                                loan_us = window.advance(checkpoint, attempts,
+                                                                         pause_us + elapsed, mixed_batch);
+                                                if (loan_us) advance_cutoff = round_cutoff;
+                                            }
+                                            if (loan_us && backlog &&
+                                                !window.ordinary(checkpoint, attempts, pause_us + elapsed, mixed_batch)) {
+                                                // Reuse the interactive-only gate and its live queue check.
+                                                spare_left = backlog - attempts;
+                                            }
+                                            if (!loan_us && spare && mixed_batch && yield_round == 2 && !drain_left) {
+                                                loan_us = spare_loan_us(waiting_now, checkpoint - cur_pos,
+                                                                        attempts, pause_us + elapsed);
+                                                if (loan_us) spare_left = waiting_now - attempts;
+                                            }
+                                            if (!loan_us) return false;
+                                            ++attempts;
+                                        }
+                                        bool offered = false;
+                                        const bool done = night_handoff(st, infer_lk, loan_us, priced_at,
+                                            std::exchange(drain_left, 0), spare_left, window, sample_queue,
+                                            advance_cutoff, offered);
+                                        opened |= offered;
+                                        if (advance_cutoff && trace)
+                                            std::fprintf(stderr, "[advance] cut=%d turn=%d us=%lld cutoff=%llu offered=%d done=%d\n",
+                                                checkpoint, attempts, (long long)loan_us, (unsigned long long)advance_cutoff,
+                                                int(offered), int(done));
+                                        if ((advance_cutoff || (backlog && spare_left)) && !offered) --attempts;
+                                        return done;
+                                    };
+                                    if (night_enabled("LUNAMICA_SHORT3")) {
+                                        const int waiting = st.night_short_waiting.load(std::memory_order_relaxed);
+                                        const auto start = SteadyClock::now();
+                                        const bool extend = night_enabled("LUNAMICA_EXTRA_SHORT");
+                                        const int prior = attempts;
+                                        const bool finish_mixed = late8 && !progress && yield_round == 2 &&
+                                            night_enabled("LUNAMICA_MIXED_DRAIN");
+                                        // Drain stays within eight starts. All starts, including spare
+                                        // turns in larger queues, share the same cumulative time budget.
+                                        const auto tail = [&](int served, int64_t ms) {
+                                            if (!finish_mixed || !mixed_batch ||
+                                                !drain(1, yield_round, prior, waiting, served, ms))
+                                                return false;
+                                            const int queued = st.night_short_waiting.load(std::memory_order_acquire);
+                                            const int priority = st.night_priority_waiting.load(std::memory_order_acquire);
+                                            if (!drain_ready(waiting - served, queued, priority)) return false;
+                                            drain_left = waiting - served;
+                                            return true;
+                                        };
+                                        const int served = extend
+                                            ? bounded_handoffs(waiting, prefill_aborted, check_prefill_cancel,
+                                                handoff, [&] {
+                                                    return std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                        SteadyClock::now() - start).count();
+                                                }, tail)
+                                            : short3_handoffs(waiting, prefill_aborted, check_prefill_cancel, handoff);
+                                        handed = served > 0;
+                                        if (trace) std::fprintf(stderr,
+                                            "[night-short3] waiting=%d served=%d\n", waiting, served);
+                                    } else if (late8) {
+                                        // Like SHORT3, recheck the connection after saving the snapshot.
+                                        handed = short3_handoffs(1, prefill_aborted, check_prefill_cancel, handoff) > 0;
+                                    } else {
+                                        handed = handoff();
+                                    }
                                     // Never salvage from another request's live state.
-                                    if (check_prefill_cancel()) {
+                                    if (prefill_aborted || check_prefill_cancel()) {
                                         prefill_aborted = true;
                                     } else {
                                         // Cap the exact-token probe at checkpoint+1 so the next
@@ -1838,6 +2500,12 @@ bool GenerationRequest::run_locked() {
                                         st.model.set_prefill_cancel_check(check_prefill_cancel);
                                     }
                                 }
+                                if (late8) {
+                                    pause_us += std::chrono::duration_cast<std::chrono::microseconds>(
+                                        SteadyClock::now() - before).count();
+                                    if (trace) std::fprintf(stderr, "[late8] round=%d attempts=%d pause_us=%lld\n",
+                                        yield_round, attempts, static_cast<long long>(pause_us));
+                                }
                                 if (trace) {
                                     const double ms = std::chrono::duration<double, std::milli>(SteadyClock::now()-before).count();
                                     std::fprintf(stderr, "[night-yield] {\"prompt\":%zu,\"checkpoint\":%d,\"saved\":%d,"
@@ -1845,7 +2513,7 @@ bool GenerationRequest::run_locked() {
                                         prompt_ids.size(), checkpoint, int(saved), int(handed), int(prefill_aborted),
                                         prefill_aborted ? -1 : resume, prefill_aborted ? "aborted" : source, ms);
                                 }
-                                if (!prefill_aborted && both) {
+                                if (!prefill_aborted && both && checkpoint >= span_cut) {
                                     // A peer can be queued before the last 6144 tokens or
                                     // while our guest runs. Recheck once, under prefix_mtx.
                                     // A preselected cut remains valid even if its peer left.
@@ -1868,33 +2536,141 @@ bool GenerationRequest::run_locked() {
                                     }
                                 } else if (!prefill_aborted) {
                                     // Recompute any missing prefix if the snapshot was evicted.
-                                    // Only the ordinary cancellation callback is now active.
+                                    // Only re-arm after an exact restore. Never hand off from a
+                                    // callback: request cancellation at a committed model boundary,
+                                    // then re-enter the same save, lock and restore path above.
+                                    // If credit is exhausted now it may return at a later
+                                    // position. Look ahead only to arm the callback. Admission
+                                    // always uses actual work, including after snapshot capture.
+                                    // Saving may exhaust an ordinary grant and switch the same
+                                    // probe to a bonus grant. Count actual offers, not the prediction.
+                                    const bool skipped = window.retry(checkpoint, resume, saved && mixed_batch,
+                                                                      opened, attempts);
+                                    if (skipped) {
+                                        --yield_round; // no permit was issued at this checkpoint
+                                        // If a small queue changed while saving, use only
+                                        // ordinary earned progress for the rest of this host.
+                                        window.advance_mode = 0;
+                                    }
+                                    const bool again = (handed || skipped) && resume == checkpoint &&
+                                        (progress ? window.recheck(yield_round, attempts, pause_us, mixed_batch,
+                                                                  checkpoint, end - 512, std::max(1, backlog - attempts))
+                                         : late8 ? (yield_round < 8 && allowance(checkpoint, pause_us) > 0)
+                                                 : (yield_round < 3 && night_enabled("LUNAMICA_REPEAT_YIELD")));
+                                    if (again) {
+                                        st.model.set_prefill_cancel_check([&, checkpoint, end, yield_round, late8]() {
+                                            if (check_prefill_cancel()) return true;
+                                            const int queued = st.night_short_waiting.load(std::memory_order_relaxed);
+                                            if (window.advance_mode && queued > 0) {
+                                                // Decide and freeze the upper ticket under the same
+                                                // gate, before yielding or saving a snapshot.
+                                                const int pos = st.model.position();
+                                                if (window.sweep_due(std::max(checkpoint, last_sweep), pos, attempts,
+                                                        pause_us, mixed_batch, queued,
+                                                        st.night_priority_waiting.load(std::memory_order_acquire))) {
+                                                    NightShortWait::prune(st);
+                                                    last_sweep = pos;
+                                                }
+                                                yield_now = st.night_timed_order.sample([&](uint64_t last) {
+                                                    if (!window.recheck(yield_round, attempts, pause_us, mixed_batch,
+                                                        checkpoint, pos, st.night_short_waiting.load(std::memory_order_acquire),
+                                                        st.night_priority_waiting.load(std::memory_order_acquire)))
+                                                        return false;
+                                                    round_cutoff = last;
+                                                    return true;
+                                                });
+                                                return yield_now;
+                                            }
+                                            yield_now = progress
+                                                ? window.recheck(yield_round, attempts, pause_us, mixed_batch,
+                                                                 checkpoint, st.model.position(), queued,
+                                                                 backlog ? st.night_priority_waiting.load(
+                                                                     std::memory_order_acquire) : 0,
+                                                                 through ? st.night_timed_waiting.load(
+                                                                     std::memory_order_acquire) : 0)
+                                                : mi::server_detail::recheck_short(
+                                                    yield_round, checkpoint, st.model.position(), end, queued, late8);
+                                            return yield_now;
+                                        });
+                                    }
                                     StepStats step{};
-                                    run_prefill_segment(st.model, prompt_ids.data() + resume, end - resume,
-                                                        new_images, 0, 0, nullptr, &step);
+                                    try {
+                                        run_span(resume, end, step, 0, 0);
+                                    } catch (...) {
+                                        if (again) st.model.set_prefill_cancel_check({});
+                                        throw;
+                                    }
+                                    if (again) st.model.set_prefill_cancel_check(check_prefill_cancel);
                                     pf_stats.gpu_ms += step.gpu_ms;
-                                    if (!st.model.was_prefill_cancelled() && st.model.position() != end)
+                                    if (!prefill_aborted && !st.model.was_prefill_cancelled() && st.model.position() != end)
                                         throw std::runtime_error("night: incomplete yield resumption");
                                 }
-                            } else if (!yield_now && branch && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
+                            }
+                            if (!first_yield && branch && st.model.was_prefill_cancelled() && !check_prefill_cancel()) {
                                 const int checkpoint = st.model.position();
+                                // Only at a committed, callback-selected chat boundary. No extra
+                                // interruption, no disk or multimodal state, no borrowed slots.
+                                if (late_history && night_enabled("LUNAMICA_EDIT_PREFIX") &&
+                                    merged_cuts.empty() && !shared_cut && !span_cut && !yield_prefix &&
+                                    req_image_hashes.empty() && cache_breakpoints.empty() &&
+                                    mi::edit_checkpoint(cur_pos, checkpoint, branch, history_cut, prompt_ids.size(),
+                                        st.urgent_requests.load(std::memory_order_acquire) > 0 ||
+                                        st.night_short_waiting.load(std::memory_order_acquire) > 0)) {
+                                    std::vector<int> edit;
+                                    try {
+                                        edit.assign(prompt_ids.begin(), prompt_ids.begin() + checkpoint);
+                                    } catch (const std::bad_alloc&) {
+                                        edit.clear();  // a spare checkpoint is never required to finish prefill
+                                    }
+                                    const bool kept = !edit.empty() && st.model.save_edit_snapshot(edit);
+                                    if (night_enabled("MM_NIGHT_TRACE"))
+                                        std::fprintf(stderr, "[edit-prefix] checkpoint=%d branch=%d saved=%d\n",
+                                                     checkpoint, branch, int(kept));
+                                }
                                 finish_branch(checkpoint, checkpoint);
+                            }
+                            if (yield_prefix && !prefill_aborted &&
+                                (st.model.was_prefill_cancelled() || check_prefill_cancel())) {
+                                salvage_prefill_prefix(st.model.position());
+                                prefill_aborted = true;
+                            }
+                            // Keep the original short tail's single forward and N / end-of-turn snapshots.
+                            const bool short_suffix = yield_prefix && int(prompt_ids.size()) - scheduled_end < 256;
+                            if (yield_prefix && !prefill_aborted) {
+                                if (st.model.position() != scheduled_end)
+                                    throw std::runtime_error("night: incomplete tool prefix");
+                                std::vector<int> prefix(prompt_ids.begin(), prompt_ids.begin() + scheduled_end);
+                                const bool system_saved = st.model.save_ram_snapshot(prefix, req_image_hashes, 2);
+                                if (night_enabled("MM_NIGHT_TRACE"))
+                                    std::fprintf(stderr, "[tool-prefix] cut=%d prompt=%zu saved=%d\n",
+                                                 scheduled_end, prompt_ids.size(), int(system_saved));
+                                StepStats suffix{};
+                                const int end = int(prompt_ids.size()) - (short_suffix ? 0 : 1);
+                                logits = run_prefill_segment(st.model, prompt_ids.data() + scheduled_end,
+                                    end - scheduled_end, new_images, 0, 0,
+                                    short_suffix && fast_argmax ? &argmax_tok : nullptr, &suffix);
+                                pf_stats.gpu_ms += suffix.gpu_ms;
+                                if (!st.model.was_prefill_cancelled() && st.model.position() != end)
+                                    throw std::runtime_error("night: incomplete tool suffix");
                             }
                             if (prefill_aborted) {
                                 // Already salvaged above.
                             } else if (st.model.was_prefill_cancelled() || check_prefill_cancel()) {
                                 salvage_prefill_prefix(st.model.position());
                                 prefill_aborted = true;
-                            } else {
+                            } else if (!short_suffix) {
                                 if (static_cast<int>(prompt_ids.size() - 1) == st.model.position()) {
                                     std::vector<int> pre_toks(prompt_ids.begin(), prompt_ids.end() - 1);
-                                    (void)st.model.save_ram_snapshot(pre_toks, req_image_hashes,
+                                    const bool stored = st.model.save_ram_snapshot(pre_toks, req_image_hashes,
                                         night_replay && !shared_cut && !late_saved ? 2 : 1);
                                     if (st.disk_cache.enabled() && tail_len >= st.cfg.min_disk_cache_tokens) {
                                         (void)st.disk_cache.save(st.model, pre_toks, req_image_hashes,
                                                                  /*min_advance_tokens=*/512, /*skip_if_busy=*/true);
                                     }
-                                    saved_n_minus_1 = true;
+                                    // A parked guest can veto this ordinary RAM write.
+                                    // Keep the N fallback available in the diskless lab.
+                                    saved_n_minus_1 = stored || (!keep_replay &&
+                                        (!can_yield || !night_enabled("LUNAMICA_HOLD_PARKED")));
                                 }
                                 StepStats last_stats{};
                                 logits = run_prefill_segment(
@@ -1903,7 +2679,7 @@ bool GenerationRequest::run_locked() {
                                     1,
                                     new_images,
                                     new_images.size(), 0,
-                                    sampler.is_greedy() ? &argmax_tok : nullptr,
+                                    fast_argmax ? &argmax_tok : nullptr,
                                     &last_stats
                                 );
                                 pf_stats.gpu_ms += last_stats.gpu_ms;
@@ -1920,11 +2696,11 @@ bool GenerationRequest::run_locked() {
                                 tail_len,
                                 new_images,
                                 img_cursor, rem_imgs,
-                                sampler.is_greedy() ? &argmax_tok : nullptr,
+                                fast_argmax ? &argmax_tok : nullptr,
                                 &tail_stats
                             );
                             pf_stats.gpu_ms += tail_stats.gpu_ms;
-                            if (st.model.was_prefill_cancelled()) {
+                            if (st.model.was_prefill_cancelled() || (join_guest && check_prefill_cancel())) {
                                 salvage_prefill_prefix(st.model.position());
                                 prefill_aborted = true;
                             }
@@ -1940,23 +2716,33 @@ bool GenerationRequest::run_locked() {
                         // (c) RAM snapshot after prefill and before generation (pin_priority=1): a follow-up whose
                         // assistant turn tokenizes differently from what was generated can roll back to here.
                         // Skipped when the N-1 snapshot was saved above, to save a slot.
+                        bool stored_prompt = false;
                         if (!saved_n_minus_1 && st.state_tokens.size() >= 32 &&
                             static_cast<int>(st.state_tokens.size()) == st.model.position()) {
-                            st.model.save_ram_snapshot(st.state_tokens, st.state_image_hashes, /*pin_priority=*/1);
+                            stored_prompt = st.model.save_ram_snapshot(
+                                st.state_tokens, st.state_image_hashes, /*pin_priority=*/1);
                         }
 
                         // Clamp max_tokens to the context left, so decode cannot run past max_seq_len.
                         const int remaining_ctx = std::max(0, st.model.info().max_seq_len - st.model.position());
                         const int eff_max_tokens = std::min(max_tokens, remaining_ctx);
 
+                        // Select exactly once, after any reasoning and before emit,
+                        // observe and KV advance. Keep the ordinary sampler's RNG
+                        // schedule, including when the model chose this token itself.
+                        auto constrain_start = [&](int token, bool in_text) {
+                            if (!in_text || tool_open_id < 0) return token;
+                            return std::exchange(tool_open_id, -1);
+                        };
                         int next_tok = 0;
                         if (eff_max_tokens > 0) {
-                            next_tok = sampler.is_greedy() ? argmax_tok : sampler.sample(logits, st.model.info().vocab_size);
+                            next_tok = constrain_start(fast_argmax ? argmax_tok : sample(logits), !thinking_enabled);
                         }
                         auto t_first = std::chrono::steady_clock::now();
                         double ttft_ms = std::chrono::duration<double, std::milli>(t_first - t_req).count() + restore_ms + vis_ms;
 
                         const uint64_t rseq = st.req_seq.fetch_add(1, std::memory_order_relaxed) + 1;
+                        if (trace_turn) receipt.request = rseq;
                         std::string req_id = (is_anthropic ? "msg_" : "chatcmpl-") +
                                              std::to_string(st.server_epoch) + "_" + std::to_string(rseq);
                         int64_t created = std::chrono::duration_cast<std::chrono::seconds>(
@@ -1993,6 +2779,7 @@ bool GenerationRequest::run_locked() {
                         std::vector<mi::text::OutputEvent> fsm_events;
                         fsm_events.reserve(8);
                         std::string tool_buf;
+                        bool malformed_block = false;
                         std::string full_reasoning;
                         std::string full_content;
                         std::vector<ToolCall> emitted_tools;
@@ -2034,6 +2821,13 @@ bool GenerationRequest::run_locked() {
                             if (!conn_ok) {
                                 sse_buf.clear();
                                 return false;
+                            }
+                            // A forced turn either returns a complete call or an explicit error.
+                            // Don't leak provisional calls or a fabricated answer to streaming clients.
+                            if (q4_tools.required || (!q4_tools.parallel && !emitted_tools.empty())) {
+                                if (sse_buf.size() > AsyncSseWriter::MAX_QUEUED_BYTES)
+                                    throw std::runtime_error("Forced tool stream exceeds buffer limit");
+                                return true;
                             }
                             // Hand the frames to AsyncSseWriter; send() is not called while infer_mtx is held.
                             std::string payload;
@@ -2301,6 +3095,14 @@ bool GenerationRequest::run_locked() {
                             }
                         };
 
+                        const auto parse_call = [&](bool closed, std::string& name, std::string& arguments) {
+                            const bool guarded = !q4_tools.selected.empty();
+                            if (!allow_tool_parsing || (guarded && !closed)) return false;
+                            if (!parse_qwen_tool_call(tool_buf, tool_schemas, name, arguments, guarded)) return false;
+                            return !guarded || (name == sanitize_utf8(name) && arguments == sanitize_utf8(arguments)
+                                                && q4_tools.accepts(name, arguments));
+                        };
+
                         auto dispatch_literal_events = [&](const std::vector<mi::text::OutputEvent>& evs) {
                             for (const auto& ev : evs) {
                                 if (!conn_ok || hit_stop) break;
@@ -2331,12 +3133,14 @@ bool GenerationRequest::run_locked() {
                                         tool_buf += ev.text;
                                         break;
                                     case mi::text::OutputEventKind::TOOL_CALL_END: {
+                                        if (tool_buf.empty()) malformed_block = true;
                                         if (!tool_buf.empty()) {
                                             std::string fn_name, args_json;
-                                            if (allow_tool_parsing &&
-                                                parse_qwen_tool_call(tool_buf, tool_schemas, fn_name, args_json)) {
+                                            if (parse_call(true, fn_name, args_json)) {
                                                 emit_tool_call(fn_name, args_json);
                                             } else {
+                                                // Stop sequences may hide the literal fallback from full_content.
+                                                malformed_block = true;
                                                 std::string raw_fb = is_inkling
                                                     ? tool_buf
                                                     : ("<tool_call>" + tool_buf + "</tool_call>");
@@ -2461,12 +3265,18 @@ bool GenerationRequest::run_locked() {
 
                             // Chat keeps added tokens (</think>, <tool_call>, ...): OutputFsm parses them incrementally.
                             std::string piece = st.tok.decode_token(tok_id, !is_chat);
+                            const bool digits_done = digits.enabled() && digits.consume(piece);
                             if (!piece.empty()) {
                                 if (is_chat && (piece == "<|im_start|>" || piece == "<|im_end|>" || piece == "<|endoftext|>")) {
                                     return conn_ok && !hit_stop && (gen_count < eff_max_tokens);
                                 }
+                                if (prose.enabled()) prose.observe(piece);
                                 fsm.feed(piece, fsm_events);
                                 dispatch_fsm_events();
+                            }
+                            if (digits_done) {
+                                finish_reason = "stop";
+                                return false;
                             }
                             if (think_loop_break_armed) {
                                 if (fsm.state() == mi::text::OutputFsm::State::REASONING) {
@@ -2510,8 +3320,86 @@ bool GenerationRequest::run_locked() {
                                 conn_ok = false;
                                 break;
                             }
-                            // While output is held back, a keep-alive every second detects a dead client.
-                            if (stream && fsm.has_buffered_output()) {
+                            if (turn.interactive && park_guest(true, gen_count,
+                                    std::chrono::duration_cast<std::chrono::microseconds>(
+                                        SteadyClock::now() - turn.started).count(), turn.loan_us)) {
+                                // Non-speculative decode is exactly one sampled token ahead of KV.
+                                // Leave next_tok, the sampler, UTF-8/tool parser, and writer on this
+                                // request's stack. Never replay a byte or resample a committed token.
+                                const auto expected = st.state_tokens;
+                                if (expected.size() != prompt_ids.size() + size_t(gen_count - 1) ||
+                                    !std::equal(prompt_ids.begin(), prompt_ids.end(), expected.begin()) ||
+                                    !st.state_image_hashes.empty() || int(expected.size()) != st.model.position())
+                                    throw std::runtime_error("interactive: inconsistent decode boundary");
+                                st.model.set_prefill_cancel_check({});
+                                st.model.set_max_spec_tokens(0);
+                                const bool saved = st.model.save_ram_snapshot(expected, {}, 1);
+                                st.cached_position.store(st.model.position(), std::memory_order_relaxed);
+                                if (night_enabled("MM_NIGHT_TRACE"))
+                                    std::fprintf(stderr, "[interactive] park gen=%d pos=%zu saved=%d\n",
+                                                 gen_count, expected.size(), int(saved));
+                                model_dirty = false;
+                                {
+                                    mi::ScopedSnapshotHold hold(st.model,
+                                        saved && night_enabled("LUNAMICA_HOLD_PARKED"));
+                                    UrgentWaitGuard resume_guard(st.urgent_requests);
+                                    if (stream) sse_writer.set_parked(true);
+                                    const auto parked_at = trace_turn ? SteadyClock::now() : SteadyClock::time_point{};
+                                    turn.park(infer_lk);
+                                    if (trace_turn) {
+                                        receipt.parked_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                            SteadyClock::now() - parked_at).count();
+                                    }
+                                    if (stream) sse_writer.set_parked(false);
+                                }
+                                // The host or another request may now own the live prefix. Do not
+                                // flush the guest's buffers or save the host's KV as guest state.
+                                if (is_client_disconnected(fd, detect_fin) || (stream && !sse_writer.ok()))
+                                    return false;
+                                if (g_shutdown_requested.load(std::memory_order_relaxed)) {
+                                    has_deferred_error = true;
+                                    deferred_err_status = 503;
+                                    deferred_err_status_text = "Service Unavailable";
+                                    deferred_err_anth_type = "overloaded_error";
+                                    deferred_err_msg = "Server shutting down";
+                                    return true;
+                                }
+                                model_dirty = true;
+                                const auto p = restore_prefix_state(st, expected, {}, true, model_dirty);
+                                if (p.start_idx < 0 || size_t(p.start_idx) > expected.size() ||
+                                    st.model.position() != p.start_idx || !st.state_image_hashes.empty() ||
+                                    st.state_tokens.size() != size_t(p.start_idx) ||
+                                    !std::equal(st.state_tokens.begin(), st.state_tokens.end(), expected.begin()))
+                                    throw std::runtime_error("interactive: restore mismatch");
+                                // RAM capture is best-effort. Rebuild a missing prompt in bulk,
+                                // then feed only the missing committed decode IDs one at a time.
+                                size_t i = size_t(p.start_idx);
+                                if (i < prompt_ids.size()) {
+                                    st.model.forward(expected.data() + i, int(prompt_ids.size() - i));
+                                    i = prompt_ids.size();
+                                }
+                                for (; i < expected.size(); ++i) {
+                                    if (check_prefill_cancel()) break;
+                                    st.model.forward(expected.data() + i, 1);
+                                }
+                                if (st.model.position() != int(i))
+                                    throw std::runtime_error("interactive: replay mismatch");
+                                st.state_tokens.assign(expected.begin(), expected.begin() + i);
+                                st.cached_position.store(st.model.position(), std::memory_order_relaxed);
+                                if (i != expected.size()) {
+                                    model_dirty = false;
+                                    if (!conn_ok) return false;
+                                    aborted_by_shutdown = true;
+                                    break;
+                                }
+                                if (night_enabled("MM_NIGHT_TRACE"))
+                                    std::fprintf(stderr, "[interactive] resume gen=%d pos=%zu restored=%d via=%s\n",
+                                                 gen_count, expected.size(), p.start_idx, p.src);
+                                continue;
+                            }
+                            // A forced tool turn can hold complete SSE frames after the
+                            // parser has drained. Probe with a comment, never those frames.
+                            if (stream && (fsm.has_buffered_output() || !sse_buf.empty())) {
                                 auto now = SteadyClock::now();
                                 if (now - last_sse_send >= std::chrono::seconds(1)) {
                                     if (!sse_writer.enqueue(": keep-alive\n\n")) {
@@ -2557,6 +3445,7 @@ bool GenerationRequest::run_locked() {
                                     next_tok = sampler.is_greedy()
                                         ? next_argmax
                                         : sampler.sample(lg, st.model.info().vocab_size);
+                                    next_tok = constrain_start(next_tok, fsm.state() == mi::text::OutputFsm::State::TEXT);
                                     bool emitted_after = false;
                                     keep_going = emit_tok(next_tok, emitted_after);
                                     continue;
@@ -2566,7 +3455,9 @@ bool GenerationRequest::run_locked() {
                             const int rem_toks = eff_max_tokens - gen_count;
                             // Limit a speculative step to the tokens left, so it does not advance model.position()
                             // past max_tokens and leave the model state out of step with state_tokens.
-                            const bool allow_spec = !automatic.bypass && (is_inkling ? (rem_toks >= spec_max_batch) : (rem_toks >= 2));
+                            // A multi-token step must not jump across the end of reasoning.
+                            const bool allow_spec = tool_open_id < 0 && !prose.enabled() && !digits.enabled() && !automatic.bypass &&
+                                (is_inkling ? (rem_toks >= spec_max_batch) : (rem_toks >= 2));
                             if (allow_spec && sampler.is_greedy() && st.model.has_mtp()) {
                                 st.model.set_max_spec_tokens(rem_toks);
                                 mtp_batch.clear();
@@ -2636,11 +3527,12 @@ bool GenerationRequest::run_locked() {
                                     automatic.observe(ms.mtp_drafted, ms.mtp_accepted,
                                         int(mtp_batch.size()), elapsed_us, eff_max_tokens-gen_count))
                                     st.model.set_max_spec_tokens(0);
-                            } else if (sampler.is_greedy()) {
+                            } else if (fast_argmax) {
                                 st.state_tokens.push_back(next_tok);
                                 const auto single_tick = automatic.bypass ?
                                     SteadyClock::now() : SteadyClock::time_point{};
-                                next_tok = st.model.forward_greedy(next_tok);
+                                next_tok = constrain_start(st.model.forward_greedy(next_tok),
+                                                           fsm.state() == mi::text::OutputFsm::State::TEXT);
                                 if (automatic.bypass) {
                                     ++automatic.plain_steps;
                                     automatic.plain_us += std::chrono::duration_cast<std::chrono::microseconds>(
@@ -2653,7 +3545,7 @@ bool GenerationRequest::run_locked() {
                                 const auto single_tick = automatic.bypass ?
                                     SteadyClock::now() : SteadyClock::time_point{};
                                 const float* lg = st.model.forward(&next_tok, 1);
-                                next_tok = sampler.sample(lg, st.model.info().vocab_size);
+                                next_tok = constrain_start(sample(lg), fsm.state() == mi::text::OutputFsm::State::TEXT);
                                 if (automatic.bypass) {
                                     ++automatic.plain_steps;
                                     automatic.plain_us += std::chrono::duration_cast<std::chrono::microseconds>(
@@ -2686,7 +3578,7 @@ bool GenerationRequest::run_locked() {
                             if (!hit_stop && conn_ok &&
                                 fsm.state() == mi::text::OutputFsm::State::TOOL_CALL && !tool_buf.empty()) {
                                 std::string fn_name, args_json;
-                                if (allow_tool_parsing && parse_qwen_tool_call(tool_buf, tool_schemas, fn_name, args_json)) {
+                                if (parse_call(false, fn_name, args_json)) {
                                     emit_tool_call(fn_name, args_json);
                                 } else {
                                     std::string raw_fb = is_inkling ? tool_buf : ("<tool_call>" + tool_buf);
@@ -2718,7 +3610,26 @@ bool GenerationRequest::run_locked() {
                         // (d) RAM snapshot of the end-of-turn state (pin_priority=1), before infer_mtx is released
                         if (conn_ok && static_cast<int>(st.state_tokens.size()) == st.model.position()) {
                             // Shared branch + N-1 replace the usual pair N-1 + end of turn.
-                            if (!late_saved && st.state_tokens.size() >= 32) {
+                            // A parked request clears turn.interactive before releasing the lock.
+                            // Only skip the extra save when the full input was actually captured.
+                            bool keep_prompt = false;
+                            if (turn.interactive && extended_tool) {
+                                const bool plain = !shared_cut && !use_late && !history_cut &&
+                                    cache_breakpoints.empty() && tool_breakpoint_indices.empty() &&
+                                    std::none_of(msgs.begin(), msgs.end(),
+                                        [](const auto& m) { return m.cache_breakpoint; });
+                                const bool clean = !aborted_by_shutdown && !malformed_block &&
+                                    fsm.state() != mi::text::OutputFsm::State::TOOL_CALL &&
+                                    (finish_reason == "stop" || finish_reason == "tool_calls") &&
+                                    q4_tools.valid_finish(emitted_tools.size(), finish_reason, full_content, false);
+                                keep_prompt = prompt_only(night_enabled("LUNAMICA_PROMPT_ONLY"),
+                                    turn.interactive, extended_tool, stored_prompt, plain, clean);
+                                if (trace_turn)
+                                    std::fprintf(stderr, "[prompt-save] n=%zu cached=%d stored=%d plain=%d clean=%d skip=%d\n",
+                                        prompt_ids.size(), start_idx, int(stored_prompt), int(plain),
+                                        int(clean), int(keep_prompt));
+                            }
+                            if (!late_saved && !keep_prompt && st.state_tokens.size() >= 32) {
                                 st.model.save_ram_snapshot(st.state_tokens, st.state_image_hashes, /*pin_priority=*/1);
                             }
                             want_disk_save = st.disk_cache.enabled() &&
@@ -2733,6 +3644,13 @@ bool GenerationRequest::run_locked() {
                             deferred_err_status_text = "Service Unavailable";
                             deferred_err_anth_type = "overloaded_error";
                             deferred_err_msg = "Server shutting down";
+                        } else if (!q4_tools.valid_finish(emitted_tools.size(), finish_reason, full_content,
+                                   malformed_block || fsm.state() == mi::text::OutputFsm::State::TOOL_CALL)) {
+                            has_deferred_error = true;
+                            deferred_err_status = 502;
+                            deferred_err_status_text = "Bad Gateway";
+                            deferred_err_anth_type = "api_error";
+                            deferred_err_msg = "Model did not generate a valid tool call for the requested tool_choice";
                         } else {
                             completed_ok = true;
                             prompt_len_out = prompt_ids.size();
