@@ -1,5 +1,9 @@
 # 更新紀錄
 
+## 未發布
+
+- 實驗開關 `LUNAMICA_MICACHE_INDEX=1`：SSD 快取在記憶體保留目錄清單和每個檔案的 token 雜湊，不必每題都掃目錄、逐檔讀標頭（#11）。預設關閉，尚未在 Mac 實測。
+
 ## 0.2.0-alpha.1
 
 - 加入 Apple Silicon 桌面 App 和 `lunamica local`。可選模型與輸出層補丁、調整 32K～192K 上下文、串流對話、取消、查表和重啟回退。
