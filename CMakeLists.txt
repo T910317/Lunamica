@@ -409,6 +409,13 @@ if(BUILD_TESTING)
     target_compile_options(test_v2_invariants PRIVATE -Werror)
     add_test(NAME test_v2_invariants COMMAND test_v2_invariants)
 
+    # Issue #11: in-memory .micache index restores exactly what the directory scan restores. Model-free.
+    add_executable(test_micache_index tests/test_micache_index.cpp)
+    target_link_libraries(test_micache_index PRIVATE mometal_host)
+    mometal_target_defaults(test_micache_index)
+    target_compile_options(test_micache_index PRIVATE -Werror)
+    add_test(NAME lunamica_micache_index COMMAND test_micache_index)
+
     # Phase 0 v2 GPU & hardware gates: archive stress, AGX occupancy, SIP fallback, zero-swap guard.
     add_executable(test_v2_gpu_gates tests/test_v2_gpu_gates.mm)
     target_link_libraries(test_v2_gpu_gates PRIVATE mometal_core)

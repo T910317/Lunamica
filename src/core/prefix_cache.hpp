@@ -1,12 +1,14 @@
 #pragma once
 
 #include "memory_governor.hpp"
+#include "micache_index.hpp"
 #include "model.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -388,12 +390,22 @@ inline std::string token_prefix_filename(uint64_t model_hash, const std::vector<
     return std::string(buf);
 }
 
+// LUNAMICA_MICACHE_INDEX=1 keeps the cache directory listing and per-file probes in memory between
+// requests (issue #11). Off by default until it is measured on a Mac.
+inline bool micache_index_enabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("LUNAMICA_MICACHE_INDEX");
+        return v != nullptr && v[0] == '1' && v[1] == '\0';
+    }();
+    return on;
+}
+
 class PrefixCacheManager {
 public:
     static constexpr uint64_t kDefaultMaxBytes = 6ull * 1024 * 1024 * 1024;
 
     explicit PrefixCacheManager(std::string dir, uint64_t max_bytes = kDefaultMaxBytes)
-        : dir_(std::move(dir)), max_bytes_(max_bytes) {
+        : dir_(std::move(dir)), max_bytes_(max_bytes), use_index_(micache_index_enabled()) {
         if (!dir_.empty()) {
             std::filesystem::create_directories(dir_);
             reap_stale_tmp(std::chrono::seconds(60));
@@ -401,6 +413,9 @@ public:
     }
 
     bool enabled() const { return !dir_.empty(); }
+    // Tests compare restores with and without the in-memory index in one process.
+    void set_index_enabled(bool on) { use_index_ = on; }
+    MicacheDirIndex::Stats index_stats() const { return index_.stats(); }
     uint64_t max_bytes() const { return max_bytes_; }
 
     // Restores the longest cached prefix, text or multimodal, that is shorter than prompt_ids. Returns its length or 0.
@@ -421,28 +436,54 @@ public:
             size_t hint_len; // from the "_<len>.micache" file name; 0 if has_hint is false (the file is still checked)
             bool has_hint;
             std::filesystem::path path;
+            MicacheDirIndex::File idx; // name, size and inode; only filled when the index is on
         };
         std::vector<FileEntry> files;
 
-        std::error_code ec;
-        for (const auto& entry : std::filesystem::directory_iterator(dir_, ec)) {
-            if (ec) break;
-            std::error_code fec;
-            if (entry.is_symlink(fec) || fec) continue;
-            if (!entry.is_regular_file(fec) || fec || entry.path().extension() != ".micache") continue;
-            uint64_t fsz = entry.file_size(fec);
-            if (fec || fsz < sizeof(PrefixCacheHeader)) continue;
-
-            // The token count in "<hash>_<len>.micache" rules out a checkpoint that is not shorter than
-            // the prompt without opening it, and later orders the rest longest first.
+        // The token count in "<hash>_<len>.micache" rules out a checkpoint that is not shorter than
+        // the prompt without opening it, and later orders the rest longest first.
+        auto add_file = [&](const std::filesystem::path& path, MicacheDirIndex::File idx) {
             size_t hint_len = 0;
-            bool has_hint = parse_filename_len_hint(entry.path().filename().string(), hint_len);
+            bool has_hint = parse_filename_len_hint(path.filename().string(), hint_len);
             if (has_hint && (hint_len == 0 || hint_len >= prompt_ids.size() || hint_len > max_seq)) {
-                continue;
+                return;
             }
-            files.push_back(FileEntry{hint_len, has_hint, entry.path()});
+            files.push_back(FileEntry{hint_len, has_hint, path, std::move(idx)});
+        };
+
+        const bool use_index = use_index_;
+        if (use_index) {
+            for (auto& f : index_.list(dir_, sizeof(PrefixCacheHeader))) {
+                const std::filesystem::path path = f.path;
+                add_file(path, std::move(f));
+            }
+        } else {
+            std::error_code ec;
+            for (const auto& entry : std::filesystem::directory_iterator(dir_, ec)) {
+                if (ec) break;
+                std::error_code fec;
+                if (entry.is_symlink(fec) || fec) continue;
+                if (!entry.is_regular_file(fec) || fec || entry.path().extension() != ".micache") continue;
+                uint64_t fsz = entry.file_size(fec);
+                if (fec || fsz < sizeof(PrefixCacheHeader)) continue;
+                add_file(entry.path(), {});
+            }
         }
         if (files.empty()) return 0;
+
+        // Hashes of the prompt prefixes that remembered probes need, in one pass over the prompt.
+        std::unordered_map<uint32_t, uint64_t> prefix_hash;
+        if (use_index) {
+            std::vector<uint32_t> lens;
+            MicacheDirIndex::Probe pr;
+            for (const auto& fe : files) {
+                if (index_.probe(fe.idx, pr) && pr.model_hash == want_hash && pr.pos > 0 &&
+                    pr.pos < prompt_ids.size() && pr.pos <= max_seq) {
+                    lens.push_back(pr.pos);
+                }
+            }
+            prefix_hash = micache_prefix_hashes(prompt_ids, std::move(lens));
+        }
 
         // Files without a length hint come first, so their `hdr.pos` is known. Hinted files follow in
         // descending `hint_len` order, which lets the loop return as soon as the longest match loads.
@@ -498,6 +539,16 @@ public:
                 }
             }
 
+            // A remembered probe for the same inode and size can only skip a file. A file it does not rule
+            // out is still opened and compared token by token below.
+            MicacheDirIndex::Probe pr;
+            if (use_index && index_.probe(fe.idx, pr)) {
+                if (pr.model_hash != want_hash) continue;
+                if (pr.pos == 0 || pr.pos >= prompt_ids.size() || pr.pos > max_seq) continue;
+                auto ph = prefix_hash.find(pr.pos);
+                if (ph == prefix_hash.end() || ph->second != pr.tok_hash) continue;
+            }
+
             std::ifstream ifs(fe.path, std::ios::binary);
             if (!ifs) continue;
             ifs.seekg(0, std::ios::end);
@@ -511,7 +562,10 @@ public:
             bool is_v2_meta = false, is_aligned16 = false;
             if (!parse_micache_header(hdr, is_v2_meta, is_aligned16)) continue;
             const bool is_v3 = is_micache_v3(hdr);
-            if (hdr.model_hash != want_hash) continue;
+            if (hdr.model_hash != want_hash) {
+                if (use_index) index_.record(fe.idx, hdr.model_hash, 0u, nullptr);
+                continue;
+            }
             if (hdr.pos == 0 || hdr.pos >= prompt_ids.size() || hdr.pos > max_seq) continue;
 
             uint64_t tok_bytes = static_cast<uint64_t>(hdr.pos) * sizeof(int);
@@ -521,6 +575,7 @@ public:
             cached_ids.resize(hdr.pos);
             ifs.read(reinterpret_cast<char*>(cached_ids.data()), static_cast<std::streamsize>(tok_bytes));
             if (!ifs) continue;
+            if (use_index) index_.record(fe.idx, hdr.model_hash, hdr.pos, cached_ids.data());
             if (std::memcmp(cached_ids.data(), prompt_ids.data(), static_cast<size_t>(tok_bytes)) != 0) continue;
 
             uint32_t cached_num_imgs = 0u;
@@ -631,6 +686,7 @@ public:
             evict_lru(max_bytes_, est_new);
         }
         bool ok = model.save_state_to_file(path, tokens, image_hashes);
+        index_.invalidate();
         if (ok) {
             record_saved_ckpt(mhash, tokens, image_hashes, path);
             // If save completed synchronously (no pending background writer), prune now using actual size.
@@ -999,6 +1055,7 @@ private:
         std::sort(items.begin(), items.end(), [](const Entry& a, const Entry& b) { return a.mtime < b.mtime; });
         for (size_t i = 0; i + min_keep < items.size() && total > budget; ++i) {
             std::filesystem::remove(items[i].p, ec);
+            index_.invalidate();
             if (!ec) {
                 total = (total >= items[i].sz) ? (total - items[i].sz) : 0;
             } else {
@@ -1011,6 +1068,8 @@ private:
     uint64_t max_bytes_ = kDefaultMaxBytes;
     mutable std::mutex ckpt_mtx_;
     mutable std::vector<SavedBranchCkpt> saved_ckpts_;
+    bool use_index_ = false;
+    mutable MicacheDirIndex index_;
 };
 
 } // namespace mi
