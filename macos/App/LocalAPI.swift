@@ -79,6 +79,25 @@ struct LocalAPI: Sendable {
         ])
     }
 
+    // The client has no tokenizer. Count at most one token per two UTF-8 bytes (CJK is about
+    // three bytes a token, English about four) and drop the oldest turns so the system prompt,
+    // the kept history and the reply all fit. The newest message is always sent.
+    static func recentHistory(_ lines: [ChatLine], context: Int, reply: Int) -> (lines: [ChatLine], dropped: Int) {
+        guard !lines.isEmpty else { return (lines, 0) }
+        let budget = context - reply - 256
+        var used = 0
+        var start = lines.count
+        while start > 0 {
+            let cost = lines[start - 1].text.utf8.count / 2 + 8
+            if start < lines.count && used + cost > budget { break }
+            used += cost
+            start -= 1
+        }
+        // Never open the history with an orphan reply.
+        while start < lines.count - 1 && !lines[start].isUser { start += 1 }
+        return (Array(lines[start...]), start)
+    }
+
     func model(until deadline: ContinuousClock.Instant) throws -> LocalModel {
         struct Models: Decodable { let data: [LocalModel] }
         var body = Data()
@@ -276,7 +295,10 @@ struct ReplyStream {
             let delta: Delta?
             let finish_reason: String?
         }
+        // A stream that already sent headers reports a late failure as {"error":{"message":…}}.
+        struct Problem: Decodable { let message: String? }
         let choices: [Choice]?
+        let error: Problem?
     }
 
     private var pending = Data()
@@ -295,6 +317,11 @@ struct ReplyStream {
             guard !done else { throw LocalFailure.malformed }
             if payload == Data("[DONE]".utf8) { done = true; continue }
             let frame = try JSONDecoder().decode(Frame.self, from: payload)
+            if let problem = frame.error {
+                let reason = problem.message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !reason.isEmpty else { throw LocalFailure.malformed }
+                throw LocalFailure.message("引擎中途停止 · \(reason.prefix(240))")
+            }
             guard let choices = frame.choices else { throw LocalFailure.malformed }
             for choice in choices {
                 if let delta = choice.delta?.content, !delta.isEmpty {

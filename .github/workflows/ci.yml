@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
-    branches: [main]
+    branches: [main, develop]
 
 jobs:
   build-and-test:
@@ -23,3 +23,6 @@ jobs:
 
       - name: Run pure-C++20 host & invariant tests
         run: ctest --test-dir build -R '^(test_host_core|test_host_speculation|test_v2_invariants|python_syntax)$' --output-on-failure
+
+      - name: App offline tests (Swift 6, no model)
+        run: bash scripts/check-macos.sh "$RUNNER_TEMP/client-tests"
