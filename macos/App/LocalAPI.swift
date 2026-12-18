@@ -79,6 +79,25 @@ struct LocalAPI: Sendable {
         ])
     }
 
+    // The client has no tokenizer. Count at most one token per two UTF-8 bytes (CJK is about
+    // three bytes a token, English about four) and drop the oldest turns so the system prompt,
+    // the kept history and the reply all fit. The newest message is always sent.
+    static func recentHistory(_ lines: [ChatLine], context: Int, reply: Int) -> (lines: [ChatLine], dropped: Int) {
+        guard !lines.isEmpty else { return (lines, 0) }
+        let budget = context - reply - 256
+        var used = 0
+        var start = lines.count
+        while start > 0 {
+            let cost = lines[start - 1].text.utf8.count / 2 + 8
+            if start < lines.count && used + cost > budget { break }
+            used += cost
+            start -= 1
+        }
+        // Never open the history with an orphan reply.
+        while start < lines.count - 1 && !lines[start].isUser { start += 1 }
+        return (Array(lines[start...]), start)
+    }
+
     func model(until deadline: ContinuousClock.Instant) throws -> LocalModel {
         struct Models: Decodable { let data: [LocalModel] }
         var body = Data()
