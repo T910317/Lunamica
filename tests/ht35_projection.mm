@@ -44,6 +44,9 @@ int main(int argc, char** argv) {
             const uint32_t channels[A::PLANES] = {16, 16, 16, 16, 16};
             A a(dev, argv[1], "f16", {false}, channels, 96, true, 32, 0, true);
             check(a.subs() == 3 && a.rows() == 32 && a.has_sh() && a.has_out(), "fixture shape");
+            const auto configured = std::getenv("LUNAMICA_HT35_PROJ_WORKERS");
+            const auto serial = a.routed_queue();
+            check(bool(serial) == bool(configured), "missing or unexpected worker queue");
             auto send = [&](int slot, A::PackKind kind, bool ready = true) {
                 const auto in = a.next_gpu_value(slot), out = a.next_ane_value(slot);
                 a.submit(0, slot, 3, in, out, kind);
@@ -94,11 +97,20 @@ int main(int argc, char** argv) {
             fault = Fault::Hold;
             const auto at = send(0, A::PACK_IN);
             wait_for(entered);
+            // A 1-worker run puts routed work on the very same queue.
+            // A queued marker must not pass the held projection.
+            dispatch_semaphore_t marker = dispatch_semaphore_create(0);
+            if (*configured == '1') {
+                dispatch_async(serial, ^{ dispatch_semaphore_signal(marker); });
+                check(dispatch_semaphore_wait(marker, dispatch_time(DISPATCH_TIME_NOW, 30*NSEC_PER_MSEC)) != 0,
+                      "routed task overlapped the only worker");
+            }
             send(1, A::PACK_IN, false);
             a.release_waits();
             check(!a.usable() && [(id<MTLSharedEvent>)a.ane_event(0) signaledValue] < at, "early publication");
             dispatch_semaphore_signal(resume);
             a.abandon();
+            if (*configured == '1') wait_for(marker);
             check(a.usable(), "failed to drain cancelled work");
             wait(0, at);
             batch(false);

@@ -21,7 +21,8 @@ const HELP: &str = "lunamica local --model DIR [--adapter PEFT_DIR] [--mode gpu|
                 [--ht35-down-tg 64|128|256] [--ht35-tail] [--ht35-wide] [--ht35-proj-workers 1|2|3]
 --ht35-tail specializes small GPU tiles. --ht35-wide specializes BM64 GPU work.
 Both require mixed weights and the original adapter.
---ht35-proj-workers requires --ht35 and limits projection queues.
+--ht35-proj-workers sets a shared Core ML queue limit and requires --ht35.
+Specify it when selecting more than one routed layer. Start with 1.
 --ht35 requires --mode ane. Modes: shadow, cpu (shadow only), split.\nAdd -sg to shadow or split for an explicit sigmoid graph.
 Format: mode/rows/min/layer:expert[,layer:expert][@gain].
 Rows: 64..512 by 16 or 1024/1536/2048. Optional power-of-two gain exponent: 3,5,7.
@@ -142,6 +143,11 @@ impl Local {
             .is_some_and(|n| ht35.is_none() || !matches!(n, "1" | "2" | "3"))
         {
             return Err(invalid("請搭配 --ht35 並指定 1 至 3 條投影佇列。"));
+        }
+        if workers.is_none() && ht35.as_deref().is_some_and(|s| s.contains(',')) {
+            return Err(invalid(
+                "多層專家實驗請明確限制 Core ML 佇列，建議先用 --ht35-proj-workers 1。",
+            ));
         }
         let context = match text("--context")?.unwrap_or("32768") {
             "32768" => 32768,
@@ -443,6 +449,29 @@ mod tests {
             "--ht35-tail"
         ])
         .is_err());
+    }
+
+    #[test]
+    fn several_routed_packs_require_explicit_bounded_execution() {
+        for plan in ["shadow/256/32/0:104,8:67", "split/512/32/14:128,0:30"] {
+            let base = [
+                "--model",
+                "x",
+                "--adapter",
+                "b",
+                "--mode",
+                "ane",
+                "--ht35",
+                plan,
+            ];
+            assert!(read(&base).is_err());
+            for width in ["1", "2", "3"] {
+                let mut args = base.to_vec();
+                args.extend(["--ht35-proj-workers", width]);
+                let (_, values) = options(&args);
+                assert_eq!(values["LUNAMICA_HT35_PROJ_WORKERS"], width);
+            }
+        }
     }
 
     #[test]

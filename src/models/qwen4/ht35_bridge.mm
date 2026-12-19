@@ -206,13 +206,20 @@ struct Ht35Bridge::Impl {
 };
 
 Ht35Bridge::Ht35Bridge(id<MTLDevice> dev,const std::string& model,const std::string& cache,
-                       const char* spec,unsigned layers):impl_(std::make_unique<Impl>()) {
+                       const char* spec,unsigned layers,dispatch_queue_t worker):impl_(std::make_unique<Impl>()) {
     auto& state=*impl_;
     auto& p=state.plan;
     p=Ht35Plan::parse(spec,layers);
     state.lanes.resize(layers*Slots);
     if (!p.census) {
-        state.queue=dispatch_queue_create("lunamica.ht35.routed",
+        // All models in this bridge share one serial listener. Reuse the last
+        // projection worker when explicitly bounded. This caps simultaneous
+        // prediction calls across the two paths without any semaphore wait
+        // from the Metal completion handler. Other blocks on this queue never
+        // wait for this callback. Their inputs are ready before admission.
+        const auto selected=std::count_if(p.expert.begin(),p.expert.end(),[](int e){return e>=0;});
+        require35(selected<=1 || worker!=nil, "multi-layer routing needs bounded Core ML workers");
+        state.queue=worker ? worker : dispatch_queue_create("lunamica.ht35.routed",
             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INITIATED,0));
         state.listener=[[MTLSharedEventListener alloc] initWithDispatchQueue:state.queue];
         require35(state.listener!=nil,"cannot create shared event listener");
@@ -226,8 +233,8 @@ Ht35Bridge::Ht35Bridge(id<MTLDevice> dev,const std::string& model,const std::str
             lane->allocate(dev,p,l,pack);
         }
     }
-    std::fprintf(stderr,"[ht35] ready mode=%s rows=%u min=%u layers=%u gain=%u explicit_sigmoid=%u\n",
-        p.census?"census":(p.split?"split":(p.cpu?"cpu":"shadow")),p.rows,p.min_rows,layers,p.gain,unsigned(p.sg));
+    std::fprintf(stderr,"[ht35] ready mode=%s rows=%u min=%u layers=%u gain=%u explicit_sigmoid=%u bound_queue=%u\n",
+        p.census?"census":(p.split?"split":(p.cpu?"cpu":"shadow")),p.rows,p.min_rows,layers,p.gain,unsigned(p.sg),unsigned(!p.census && worker!=nil));
 }
 Ht35Bridge::~Ht35Bridge()=default;
 void Ht35Bridge::abandon() noexcept {
@@ -319,8 +326,8 @@ void Ht35Bridge::finish() {
             }
             const unsigned height=r.rows/r.blocks();
             const auto* work=stats+Experts+r.rows;
-            const uint32_t removed=selected&&r.skip?n:0,tail=removed%64;
-            require35(work[0]==removed/64+unsigned(tail>32) && work[1]==unsigned(tail && tail<=32),
+            const uint32_t removed=selected&&r.skip?n:0;
+            require35(Ht35Plan::valid_work(stats,work,removed),
                       "routed work list mismatch");
             double sq=0,ref=0,maxdiff=0,weighted=0,total_norm=0,peak=0,max_weight=0;
             const auto* norms=static_cast<const float*>([(id<MTLBuffer>)r.norm contents]);
@@ -329,18 +336,17 @@ void Ht35Bridge::finish() {
                 total_norm+=norms[t];
             }
             if (selected) {
-                for (unsigned j=0;j<n;++j) require35(stats[Experts+j]<m*8,"invalid routed slot index");
+                require35(Ht35Plan::valid_slots(stats+Experts,n,m),"duplicate or invalid routed slot");
                 if (!r.skip) {
                     const auto* truth=static_cast<const __fp16*>([(id<MTLBuffer>)r.reference contents]);
                     const auto* prob=static_cast<const float*>([(id<MTLBuffer>)r.weights contents]);
                     // For a single routed expert each selected token occurs once.
                     // The metric is for this layer only, before the subsequent residual.
-                    bool visited[2048]={};
                     for (unsigned j=0;j<n;++j) {
                       const unsigned token=stats[Experts+j]/8;
                       const double w=prob[j];
-                      require35(!visited[token] && w>=0 && w<=1.00001,"bad or duplicate routing weight");
-                      visited[token]=true; max_weight=std::max(w,max_weight);
+                      require35(w>=0 && w<=1.00001,"bad routing weight");
+                      max_weight=std::max(w,max_weight);
                       double row_error=0;
                       const auto* got=static_cast<const __fp16*>([(id<MTLBuffer>)r.out_plane(j/height) contents]);
                       for (unsigned k=0;k<Channels;++k) {

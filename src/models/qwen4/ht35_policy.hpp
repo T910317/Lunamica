@@ -14,6 +14,31 @@ struct Ht35Plan {
     unsigned blocks() const { return rows > 512 ? rows/512 : 1; }
     std::vector<int> expert;
     bool eligible(uint32_t count) const { return count >= min_rows && count <= rows; }
+    static bool valid_slots(const uint32_t* slots, unsigned n, unsigned tokens) {
+        if (!slots || n>tokens || tokens>2048) return false;
+        bool used[2048]={};
+        for (unsigned j=0;j<n;++j) {
+            const unsigned t=slots[j]/8;
+            if (t>=tokens || used[t]) return false;
+            used[t]=true;
+        }
+        return true;
+    }
+    // The two GPU work lists and the removed items must partition the
+    // unmodified BM64 sort. Its shared expert has a separate table.
+    static bool valid_work(const uint32_t* counts, const uint32_t* work, unsigned removed) {
+        if (!counts || !work || removed>2048) return false;
+        unsigned big=0,small=0;
+        for (unsigned i=0;i<256;++i) {
+            if (counts[i]>2048) return false;
+            const unsigned tail=counts[i]%64;
+            big+=counts[i]/64+unsigned(tail>32);
+            small+=unsigned(tail && tail<=32);
+        }
+        const unsigned tail=removed%64;
+        return work[0]==removed/64+unsigned(tail>32) && work[1]==unsigned(tail && tail<=32)
+            && work[0]<=big && work[1]<=small && work[2]==big-work[0] && work[3]==small-work[1];
+    }
     static Ht35Plan parse(std::string_view s, unsigned layers) {
         auto fail = [] { throw std::invalid_argument("HT35 expects census or {shadow,split}/rows/min/layer:expert[,...]"); };
         if (!layers || layers > 40 || s.size() > 128) fail();

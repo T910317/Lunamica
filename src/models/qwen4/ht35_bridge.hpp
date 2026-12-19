@@ -12,7 +12,7 @@ struct MoeWeights;
 class Ht35Bridge {
 public:
     Ht35Bridge(id<MTLDevice> dev, const std::string& model, const std::string& cache,
-               const char* spec, unsigned layers);
+               const char* spec, unsigned layers, dispatch_queue_t worker);
     ~Ht35Bridge();
     Ht35Bridge(const Ht35Bridge&) = delete;
     Ht35Bridge& operator=(const Ht35Bridge&) = delete;

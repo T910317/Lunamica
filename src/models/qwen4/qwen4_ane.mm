@@ -431,6 +431,10 @@ std::vector<id> AneProj::all_buffers() const {
 id AneProj::gpu_event(int slot) const { return impl_->gpu_ev[slot]; }
 id AneProj::ane_event(int slot) const { return impl_->ane_ev[slot]; }
 
+dispatch_queue_t AneProj::routed_queue() const {
+    return impl_->width ? impl_->workers[impl_->width-1].queue : nil;
+}
+
 uint64_t AneProj::completed() const { return impl_->completed.load(std::memory_order_relaxed); }
 bool AneProj::usable() const { return !impl_->cancelled.load(std::memory_order_acquire); }
 

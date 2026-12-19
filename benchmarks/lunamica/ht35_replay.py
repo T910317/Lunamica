@@ -172,11 +172,15 @@ def run(args):
     if proc.returncode:
         phase = re.search(r"^REPLAY_ERROR ([a-z-]+)$", stderr, re.M)
         raise RuntimeError(phase[1] if phase else "native-process")
+    for key, message in (("LUNAMICA_HT35_TAIL", "[qwen4] HT35 mixed BM32 routed tiles"),
+                         ("LUNAMICA_HT35_WIDE", "[qwen4] HT35 routed BM64 wide ready")):
+        check((env.get(key) == "1") == (message in stderr))
     result = report(proc.stdout.decode("utf-8", "replace"), stderr, args, raw)
     result["source"] = "synthetic" if args.synthetic is not None else args.format
     keys = ("LUNAMICA_MIXED_TILE", "LUNAMICA_FAST_MOE", "LUNAMICA_MIXED_ANE_SHARED",
             "LUNAMICA_MIXED_ANE_LONG", "LUNAMICA_Q8_PREFILL", "LUNAMICA_Q8_REG",
-            "LUNAMICA_FAST_HEAD", "LUNAMICA_HT35_DOWN_TG", "LUNAMICA_HT35_TAIL")
+            "LUNAMICA_FAST_HEAD", "LUNAMICA_HT35_DOWN_TG", "LUNAMICA_HT35_TAIL",
+            "LUNAMICA_HT35_WIDE", "LUNAMICA_HT35_PROJ_WORKERS")
     result["flags"] = {k: env[k] if re.fullmatch("[0-9]{1,4}", env[k]) else "other"
                        for k in keys if k in env}
     result["binary_sha256"] = hashlib.sha256(Path(cmd[0]).read_bytes()).hexdigest()

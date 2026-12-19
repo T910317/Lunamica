@@ -5,6 +5,22 @@
 int main() {
     using q4m::Ht35Plan;
     auto test = [](bool ok) { if (!ok) throw std::runtime_error("bad HT35 policy"); };
+    uint32_t slots[]={0,8,23};
+    test(Ht35Plan::valid_slots(slots,3,3));
+    slots[1]=7;  // same token, different position among its top eight
+    test(!Ht35Plan::valid_slots(slots,3,3));
+    slots[1]=24;
+    test(!Ht35Plan::valid_slots(slots,3,3));
+    test(!Ht35Plan::valid_slots(nullptr,1,1));
+    test(!Ht35Plan::valid_slots(slots,4,3));
+    uint32_t counts[256]={0};
+    counts[0]=32; counts[1]=33; counts[2]=64; counts[3]=65;
+    uint32_t items[]={1,1,2,1};
+    test(Ht35Plan::valid_work(counts,items,65));
+    items[2]=3;
+    test(!Ht35Plan::valid_work(counts,items,65));
+    items[2]=2; items[3]=0;
+    test(!Ht35Plan::valid_work(counts,items,65));
     auto census = Ht35Plan::parse("census", 40);
     test(census.census && !census.split && census.rows == 0);
     auto s = Ht35Plan::parse("split/128/33/0:255,39:0", 40);
