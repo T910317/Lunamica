@@ -18,8 +18,9 @@ use std::{
 const HELP: &str = "lunamica local --model DIR [--adapter PEFT_DIR] [--mode gpu|ane|baseline]
                 [--context 32768|65536|131072|196608] [--port 8089] [--documents]
                 [--ht35 census|shadow/128/32/0:7|split/128/32/0:7]
-                [--ht35-down-tg 64|128|256] [--ht35-tail] [--ht35-proj-workers 1|2|3]
---ht35-tail specializes sparse GPU tails and requires mixed weights + adapter.
+                [--ht35-down-tg 64|128|256] [--ht35-tail] [--ht35-wide] [--ht35-proj-workers 1|2|3]
+--ht35-tail specializes small GPU tiles. --ht35-wide specializes BM64 GPU work.
+Both require mixed weights and the original adapter.
 --ht35-proj-workers requires --ht35 and limits projection queues.
 --ht35 requires --mode ane. Modes: shadow, cpu (shadow only), split.\nAdd -sg to shadow or split for an explicit sigmoid graph.
 Format: mode/rows/min/layer:expert[,layer:expert][@gain].
@@ -50,6 +51,7 @@ struct Local {
     ht35: Option<String>,
     down: Option<String>,
     tail: bool,
+    wide: bool,
     workers: Option<String>,
 }
 
@@ -58,10 +60,15 @@ impl Local {
         let mut values = BTreeMap::new();
         let mut documents = false;
         let mut tail = false;
+        let mut wide = false;
         while let Some(flag) = args.next() {
             let key = flag.to_str().ok_or_else(|| invalid(HELP))?;
             if key == "--ht35-tail" && !tail {
                 tail = true;
+                continue;
+            }
+            if key == "--ht35-wide" && !wide {
+                wide = true;
                 continue;
             }
             if key == "--documents" && !documents {
@@ -126,7 +133,7 @@ impl Local {
                 ));
             }
         }
-        if tail && (mode == Mode::Baseline || adapter.is_none()) {
+        if (tail || wide) && (mode == Mode::Baseline || adapter.is_none()) {
             return Err(invalid("HT35 尾段需要混合精度權重和補丁，基準模式不啟用。"));
         }
         let workers = text("--ht35-proj-workers")?.map(str::to_owned);
@@ -159,6 +166,7 @@ impl Local {
             ht35,
             down,
             tail,
+            wide,
             workers,
         })
     }
@@ -205,6 +213,9 @@ impl Local {
             .env("MOMETAL_NO_TILE_CACHE", "1");
         if self.tail {
             cmd.env("LUNAMICA_HT35_TAIL", "1");
+        }
+        if self.wide {
+            cmd.env("LUNAMICA_HT35_WIDE", "1");
         }
         if let Some(w) = &self.workers {
             cmd.env("LUNAMICA_HT35_PROJ_WORKERS", w);
@@ -369,6 +380,7 @@ mod tests {
     fn options(input: &[&str]) -> (Vec<String>, BTreeMap<String, String>) {
         let mut cmd = Command::new("mometal");
         cmd.env("LUNAMICA_HT35_TAIL", "1")
+            .env("LUNAMICA_HT35_WIDE", "1")
             .env("LUNAMICA_HT35_PROJ_WORKERS", "2")
             .env("LUNAMICA_HT35_DOWN_TG", "stale")
             .env("LUNAMICA_HT35", "stale")
@@ -395,6 +407,16 @@ mod tests {
     #[test]
     fn opt_in_projection_limits_and_exact_tail() {
         let basic = ["--model", "x", "--adapter", "b", "--mode", "ane"];
+        let mut conf = basic.to_vec();
+        let (_, env) = options(&basic);
+        assert!(!env.contains_key("LUNAMICA_HT35_WIDE"));
+        conf.push("--ht35-wide");
+        let (_, env) = options(&conf);
+        assert_eq!(env["LUNAMICA_HT35_WIDE"], "1");
+        assert!(!env.contains_key("LUNAMICA_HT35_TAIL"));
+        conf.push("--ht35-wide");
+        assert!(read(&conf).is_err());
+        assert!(read(&["--model", "x", "--ht35-wide"]).is_err());
         let mut conf = basic.to_vec();
         let (_, v) = options(&conf);
         assert!(
