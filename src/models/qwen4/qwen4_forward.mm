@@ -696,8 +696,10 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
                 if (ht35) ht35->encode(moe, cb, open, L.moe, xs[c], Mc[c], unsigned(li), unsigned(c));
                 else moe.encode_routed(enc, L.moe, xs[c], Mc[c]);
                 end_enc();
+                if (ht35) ht35->wait(cb, unsigned(li), unsigned(c));
                 [cb encodeWaitForEvent:(id<MTLSharedEvent>)A.ane_event(c) value:ane_wait[c]];
                 enc = new_enc(cb);
+                if (ht35) ht35->scatter(moe, enc, Mc[c], unsigned(li), unsigned(c));
                 from_plane_h(enc, c, q4m::AneProj::OUT_D, 0, D, moe.shared_slot_buf(), moe.shared_slot_offset(Mc[c]));
                 q4m::barrier(enc);
                 moe.encode_reduce(enc, ys[c], Mc[c]);
@@ -1081,8 +1083,10 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
             end_enc();
             commit(cb, 2);
             cb = (id<MTLCommandBuffer>)ctx.new_command_buffer();
+            if (ht35) ht35->wait(cb, unsigned(li), unsigned(c));
             [cb encodeWaitForEvent:(id<MTLSharedEvent>)A.ane_event(c) value:ane_wait[c]];
             enc = new_enc(cb);
+            if (ht35) ht35->scatter(moe, enc, Mc[c], unsigned(li), unsigned(c));
             from_plane_h(enc, c, q4m::AneProj::OUT_D, 0, D, moe.shared_slot_buf(), moe.shared_slot_offset(Mc[c]));
             q4m::barrier(enc);
             moe.encode_reduce(enc, ys[c], Mc[c]);

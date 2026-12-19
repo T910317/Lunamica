@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <mutex>
 #include <numeric>
+#include <mach/mach_time.h>
 #include <stdexcept>
 
 namespace q4m {
@@ -22,6 +23,14 @@ using Clock = std::chrono::steady_clock;
 void require35(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(std::string("HT35: ") + message);
 }
+double host_time() {
+    static const double factor=[] {
+        mach_timebase_info_data_t info{};
+        mach_timebase_info(&info);
+        return 1e-9*double(info.numer)/double(info.denom);
+    }();
+    return double(mach_absolute_time())*factor;
+}
 struct Lane {
     Ht35Route route;
     mi::AneIoPlane in[4], out[4];
@@ -29,6 +38,8 @@ struct Lane {
     id<MLFeatureProvider> features[4]={};
     MLPredictionOptions* options[4]={};
     id<MTLSharedEvent> ready=nil, done=nil;
+    id<MTLCommandBuffer> producer=nil, joiner=nil;
+    double encoded=0,callback=0,published=0;
     uint64_t ticket=0;
     uint32_t tokens=0;
     std::mutex signals, publication;
@@ -103,6 +114,7 @@ struct Lane {
         std::lock_guard<std::mutex> lock(publication);
         require35(!pending && !terminal.load(),"retired lane");
         pending=true;
+        encoded=host_time(); callback=published=0;
         if (route.publish) std::fill_n(status(),3,0u);
         outcome.store(0); nanos.store(0);
         return ++ticket;
@@ -110,6 +122,7 @@ struct Lane {
     // 1 = full GPU for an empty, small or overflowing bucket, 2 = Core ML completed.
     // No host read of the gather buffers until the corresponding GPU signal.
     void evaluate(uint64_t seq) {
+        const double entered=host_time();
         int result=-1;
         @autoreleasepool {
             @try {
@@ -135,6 +148,8 @@ struct Lane {
         std::lock_guard<std::mutex> lock(publication);
         if (terminal.load() || !pending || ticket!=seq) return;
         if (route.publish && result==2) status()[0]=1;
+        callback=entered;
+        published=host_time();
         outcome.store(result, std::memory_order_release);
         pending=false;
         mi::monotonic_signal_shared_event(done,seq,signals);
@@ -234,6 +249,7 @@ void Ht35Bridge::encode(Moe& moe,id<MTLCommandBuffer> cb,id<MTLComputeCommandEnc
         return;
     }
     [active endEncoding]; active=nil;
+    lane->producer=cb;
     const uint64_t seq=lane->arm();
     // This timeout is armed before further command buffers are obtained.
     // Waiting only on the tail would miss a saturated Metal submission queue.
@@ -252,11 +268,18 @@ void Ht35Bridge::encode(Moe& moe,id<MTLCommandBuffer> cb,id<MTLComputeCommandEnc
     require35(active!=nil,"no projection encoder");
     Ht35Route::project(moe,active,w,input,count,true);
     if (!r.skip) Ht35Route::capture(moe,active,count,r);
-    [active endEncoding];active=nil;
-    [cb encodeWaitForEvent:lane->done value:seq];
-    active=[cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
-    require35(active!=nil,"no scatter encoder");
-    if (r.skip) Ht35Route::scatter(moe,active,count,r);
+}
+
+void Ht35Bridge::wait(id<MTLCommandBuffer> cb,unsigned layer,unsigned slot) {
+    const auto& lane=impl_->lanes.at(layer*Slots+slot);
+    if (!lane || impl_->plan.census) return;
+    lane->joiner=cb;
+    [cb encodeWaitForEvent:lane->done value:lane->ticket];
+}
+
+void Ht35Bridge::scatter(Moe& moe, id<MTLComputeCommandEncoder> enc, unsigned count, unsigned layer, unsigned slot) {
+    const auto& lane=impl_->lanes.at(layer*Slots+slot);
+    if (lane && lane->route.skip) Ht35Route::scatter(moe,enc,count,lane->route);
 }
 
 // Called only after all command buffers for this pair/triple are terminal.
@@ -322,6 +345,19 @@ void Ht35Bridge::finish() {
                 " blocks=%u gain=%u gpu_rows=%u drop64=%u drop32=%u keep64=%u keep32=%u",
                 selected ? (n+height-1)/height : 0, r.gain, m*8-removed,work[0],work[1],work[2],work[3]);
             records+=summary;
+            // Host enqueue-to-callback includes GPU queueing and gathering.
+            // Publish lag is only a potential exposed tail: the shared expert
+            // may also be pending. Never sum it with concurrent GPU time.
+            const double g0=lane->producer.GPUStartTime, g1=lane->producer.GPUEndTime;
+            const bool timed=lane->producer!=lane->joiner && g1>=g0 && g0>0 &&
+                std::abs(lane->callback-g1)<2 && std::abs(lane->published-g1)<2;
+            std::snprintf(summary,sizeof(summary),
+                " enqueue_ns=%lld host_ns=%lld tail_ns=%lld projection_ns=%lld",
+                std::llround(1e9*(lane->callback-lane->encoded)), std::llround(1e9*(lane->published-lane->callback)),
+                timed ? std::llround(1e9*(lane->published-g1)) : -1LL,
+                timed ? std::llround(1e9*(g1-g0)) : -1LL);
+            records+=summary;
+            lane->producer=nil; lane->joiner=nil;
             if (!r.skip && selected) {
                 std::snprintf(summary,sizeof(summary)," sq=%.12g ref=%.12g max=%.9g",sq,ref,maxdiff);
                 records+=summary;

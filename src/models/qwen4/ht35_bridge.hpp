@@ -18,6 +18,10 @@ public:
     Ht35Bridge& operator=(const Ht35Bridge&) = delete;
     void encode(Moe& moe, id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> __strong& active,
                 const MoeWeights& w, id input, unsigned count, unsigned layer, unsigned slot);
+    // Call before and after creating the existing shared-expert reduction
+    // encoder. Both expert paths must finish before reduction.
+    void wait(id<MTLCommandBuffer> cb, unsigned layer, unsigned slot);
+    void scatter(Moe& moe, id<MTLComputeCommandEncoder> enc, unsigned count, unsigned layer, unsigned slot);
     void finish();
     void abandon() noexcept;
 private:
