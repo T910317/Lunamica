@@ -28,6 +28,10 @@ struct Ht35Route {
     bool item_stats = false;       // append four u32 values to stats (see below)
 
     uint32_t gain = 0;            // inverse power-of-two exponent for routed up
+    // Optional shadow-only pair. Capture weights in selected-slot order.
+    // Unused or ineligible rows receive zero. Norms cover every token in M.
+    id weights = nil, norm = nil;  // FP32 [rows] and [M], respectively
+
     uint32_t blocks() const { return block_rows ? rows / block_rows : 1u; }
     id in_plane(uint32_t b) const { return b ? extra_input[b-1] : input; }
     id out_plane(uint32_t b) const { return b ? extra_output[b-1] : output; }
@@ -52,6 +56,9 @@ struct Ht35Route {
     // the unused rows, including all rows if the expert exceeded capacity.
     // Below min_rows the reference is untouched. Check stats before reading.
     static void capture(Moe&, id<MTLComputeCommandEncoder>, uint32_t M, const Ht35Route&);
+    // After encode_reduce and its buffer barrier, read FP32 y[M,2048]
+    // without modification. norm[m] receives sum_i y[m,i]^2, not its root.
+    static void reference_norm(Moe&, id<MTLComputeCommandEncoder>, id y, uint32_t M, const Ht35Route&);
     // Call after project and the external completion event when skip=true.
     // Writes raw FP16 results only. Moe::encode_reduce applies weights once.
     static void scatter(Moe&, id<MTLComputeCommandEncoder>, uint32_t M, const Ht35Route&);

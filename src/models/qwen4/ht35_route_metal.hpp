@@ -9,6 +9,52 @@ namespace q4m::moe_detail {
 // remain untouched. Never map or modify a queue-visible buffer on the CPU.
 struct Ht35Metal {
     id<MTLComputePipelineState> select = nil, copy = nil;
+    id<MTLComputePipelineState> weights = nil, norm = nil;
+
+    // Compile the optional measurement code independently so the default
+    // route, census and split pipelines remain unchanged.
+    void init_shadow(id<MTLDevice> dev) {
+        if (weights && norm) return;
+        const char* src = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+constant uint E = 256, D = 2048;
+
+kernel void ht35_shadow_weights(
+    const device uint* counts [[buffer(0)]], const device uint* sorted [[buffer(1)]],
+    const device float* wt [[buffer(2)]], device float* out [[buffer(3)]],
+    constant uint4& p [[buffer(4)]], uint j [[thread_position_in_grid]]) {
+    if (j >= p.y) return;
+    const uint count = counts[p.x], offset = counts[E+1+p.x];
+    const bool selected = count >= p.z && count <= p.y && j < count;
+    out[j] = selected ? wt[sorted[offset+j]] : 0.f;
+}
+
+// A single SIMD owns the entire 2,048-channel post-reduction token.
+kernel void ht35_reference_norm(
+    const device float4* y [[buffer(0)]], device float* out [[buffer(1)]],
+    uint m [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+    float4 sums = 0.f;
+    for (uint i=lane; i<D/4; i+=32) {
+        const float4 v = y[m*(D/4)+i];
+        sums = fma(v,v,sums);
+    }
+    const float squared = simd_sum((sums.x+sums.y)+(sums.z+sums.w));
+    if (!lane) out[m] = squared;
+}
+)MSL";
+        const std::string tag = "ht35_shadow";
+        id lib = mi::MetalContext::compile_source_cached(dev, tag, src);
+        auto pipeline = [&](const char* name, unsigned threads) {
+            id<MTLComputePipelineState> p = mi::MetalContext::pipeline_cached(dev, tag, lib, name);
+            if (!p || p.threadExecutionWidth != 32 || p.maxTotalThreadsPerThreadgroup < threads)
+                throw std::runtime_error(std::string("qwen4 moe: invalid shadow pipeline ") + name);
+            return p;
+        };
+        weights = pipeline("ht35_shadow_weights", 128);
+        norm = pipeline("ht35_reference_norm", 32);
+    }
+
     void init(id<MTLDevice> dev) {
         if (select && copy) return;
         const char* src = R"MSL(

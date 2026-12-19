@@ -170,6 +170,55 @@ void run_split() {
     bad=blocks; bad.extra_output[1]=make_buf(dev,size_t(out_stride)*D*2-1); reject(bad);
     bad=blocks; bad.extra_input[2]=make_buf(dev,size_t(in_stride)*D*2-1); reject(bad);
 
+    auto weights=make_buf(dev,(4*B+1)*sizeof(float));
+    auto norms=make_buf(dev,(d.max_rows+1)*sizeof(float));
+    auto weighted=blocks;
+    weighted.skip=false;
+    weighted.publish=nil;
+    weighted.reference=all_ref;
+    weighted.weights=weights;
+    weighted.norm=norms;
+    bad=weighted; bad.norm=nil; reject(bad);
+    bad=weighted; bad.weights=nil; reject(bad);
+    bad=weighted; bad.reference=nil; reject(bad);
+    bad=weighted; bad.norm=weights; reject(bad);
+    bad=weighted; bad.weights=all_ref; reject(bad);
+    bad=weighted; bad.weights=make_buf(dev,4*B*sizeof(float)-1); reject(bad);
+    bad=weighted; bad.norm=make_buf(dev,M*sizeof(float)-1); reject(bad);
+    bad=blocks; bad.weights=weights; bad.norm=norms; reject(bad);
+    auto* captured=static_cast<float*>(weights.contents);
+    auto* norm=static_cast<float*>(norms.contents);
+    const auto* ref_weights=static_cast<const float*>(ref.wt.contents);
+    auto clear_metrics=[&]() {
+        std::memset(weights.contents,0xff,weights.length);
+        std::memset(norms.contents,0xff,norms.length);
+    };
+    auto check_weight=[&](uint32_t j,uint32_t slot) {
+        const float expected_weight=slot==UINT32_MAX ? 0.f : ref_weights[slot];
+        require(captured[j]==expected_weight,"weight differs from original top-k slot");
+    };
+    double max_relative=0;
+    auto check_norm=[&](id<MTLBuffer> buffer,uint32_t rows,bool integer) {
+        const auto* values=static_cast<const float*>(buffer.contents);
+        for (uint32_t m=0; m<rows; ++m) {
+            double sum=0;
+            for (uint32_t i=0; i<D; ++i) {
+                const double value=values[m*D+i];
+                sum+=value*value;
+            }
+            const double error=std::abs(norm[m]-sum);
+            require(std::isfinite(norm[m]) && error<=(integer ? 0. : 2e-6*sum),"incorrect row norm");
+            if (sum>0) max_relative=std::max(max_relative,error/sum);
+        }
+        require(static_cast<uint32_t*>(norms.contents)[rows]==UINT32_MAX,"norm overflow");
+    };
+    auto reduce_and_measure=[&](auto enc,id<MTLBuffer> out,uint32_t rows) {
+        split.encode_reduce(enc,out,rows);
+        if (!route.norm) return;
+        if (enc.dispatchType==MTLDispatchTypeConcurrent) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+        Ht35Route::reference_norm(split,enc,out,rows,route);
+    };
+
     submit(MTLDispatchTypeSerial,[&](auto enc){ ref.encode(enc,w,xb,y_ref,M); });
     const auto* reference = static_cast<const uint16_t*>(ref.slots.contents);
     const auto* actual = static_cast<const uint16_t*>(slots.contents);
@@ -200,6 +249,11 @@ void run_split() {
         route = {expert,counts_only ? 0u : capacity,is,os,counts_only ? nil : input,
                  dry_run ? nil : output,stats,!dry_run};
         if (dry_run && !counts_only) route.reference = shadow;
+        if (test==5 || test==10) {
+            route.weights=weights;
+            route.norm=norms;
+            clear_metrics();
+        }
         if (test >= 8) route.min_rows = test == 8 ? 32u : 33u;
         std::memset(mid.contents,0xff,mid.length);
         std::memset(shadow.contents,0xff,shadow.length);
@@ -221,6 +275,15 @@ void run_split() {
             const bool valid = fits && j<selected.size();
             const uint32_t slot = valid ? selected[j] : UINT32_MAX;
             require(meta[E+j]==slot,"wrong original slot");
+            if (route.weights) {
+                check_weight(j,slot);
+                if (valid) {
+                    double sum=0;
+                    for (unsigned k=0; k<K; ++k) sum+=std::exp(-double(k)/32.);
+                    require(std::abs(captured[j]-std::exp(-double(slot%K)/32.)/sum)<2e-6,
+                            "weight differs from independent softmax");
+                }
+            }
             for (uint32_t i=0; i<D; ++i) {
                 const auto value = valid ? static_cast<uint16_t*>(xb.contents)[slot/K*D+i] : 0;
                 require(plane[i*is+j]==value,"wrong gather or nonzero padding");
@@ -241,8 +304,12 @@ void run_split() {
         }
         submit(type,[&](auto enc) {
             if (!dry_run) Ht35Route::scatter(split,enc,M,route);
-            split.encode_reduce(enc,y,M);
+            reduce_and_measure(enc,y,M);
         });
+        if (route.weights) {
+            require(static_cast<uint32_t*>(weights.contents)[route.rows]==UINT32_MAX,"weight overflow");
+            check_norm(y_ref,M,false);
+        }
         compare();
         if (!dry_run && fits && !selected.empty()) {
             auto gated=route;
@@ -360,7 +427,11 @@ void run_split() {
         route.rows=test.blocks*B;
         route.min_rows=test.minimum;
         route.expert=e;
-        if (test.capture) { route.skip=false; route.publish=nil; route.reference=all_ref; }
+        if (test.capture) {
+            route.skip=false; route.publish=nil; route.reference=all_ref;
+            route.weights=weights; route.norm=norms;
+            clear_metrics();
+        }
         const bool fits=n>=test.minimum && n<=route.rows;
         const bool skipped=fits && route.skip;
         std::memset(mid.contents,0xff,mid.length);
@@ -389,6 +460,7 @@ void run_split() {
             const bool valid=fits && j<n;
             const uint32_t slot=valid ? chosen[j] : UINT32_MAX;
             require(hist[E+j]==slot,"bad cross-plane coordinate");
+            if (test.capture) check_weight(j,slot);
             auto* src=static_cast<uint16_t*>(bins[j/B].contents);
             auto* dst=static_cast<uint16_t*>(bouts[j/B].contents);
             for (uint32_t i=0; i<D; ++i) {
@@ -409,7 +481,11 @@ void run_split() {
             submit(type,[&](auto enc){ Ht35Route::scatter(split,enc,T,route); });
             require(!state[1] && state[2]==unsigned(skipped),"unexpected publication");
         }
-        submit(type,[&](auto enc){ split.encode_reduce(enc,by,T); });
+        submit(type,[&](auto enc){ reduce_and_measure(enc,by,T); });
+        if (test.capture) {
+            require(static_cast<uint32_t*>(weights.contents)[route.rows]==UINT32_MAX,"block weight overflow");
+            check_norm(baseline,T,false);
+        }
         require(!std::memcmp(actual,reference,size_t(T)*(K+1)*D*2),"multi-block slot restore");
         require(!std::memcmp(by.contents,baseline.contents,by.length),"multi-block reduction");
         if (skipped && n==1950) {
@@ -450,6 +526,30 @@ void run_split() {
         std::printf("HT35 n=%u blocks=%u min=%u capture=%u removed=%u/%u kept=%u/%u exact\n",
                     n,test.blocks,test.minimum,unsigned(test.capture),items[0],items[1],items[2],items[3]);
     }
+
+    // Exact CPU oracle for integer-valued inputs, including an all-zero
+    // token and the very last channel. Keep row totals below 2^24.
+    auto* known=static_cast<float*>(y.contents);
+    for (uint32_t m=0; m<M; ++m)
+        for (uint32_t i=0; i<D; ++i)
+            known[m*D+i]=m ? float(int((m*47+i*367)%13)-6) : 0.f;
+    known[M*D-1]=-31.f;
+    for (auto type : {MTLDispatchTypeSerial,MTLDispatchTypeConcurrent}) {
+        clear_metrics();
+        submit(type,[&](auto enc){Ht35Route::reference_norm(split,enc,y,M,weighted);});
+        check_norm(y,M,true);
+    }
+    auto reject_norm=[&](id out,Ht35Route r) {
+        bool refused=false;
+        try { Ht35Route::reference_norm(split,nil,out,M,r); }
+        catch (const std::runtime_error&) { refused=true; }
+        require(refused,"invalid norm source or mode accepted");
+    };
+    reject_norm(nil,weighted);
+    reject_norm(make_buf(dev,size_t(M)*D*4-1),weighted);
+    reject_norm(y,blocks);
+    bad=weighted; bad.norm=y; reject_norm(y,bad);
+    std::printf("HT35 shadow weights exact, integer norms exact, max relative norm error %.8g\n",max_relative);
 }
 }
 int main() {
