@@ -18,9 +18,12 @@ use std::{
 const HELP: &str = "lunamica local --model DIR [--adapter PEFT_DIR] [--mode gpu|ane|baseline]
                 [--context 32768|65536|131072|196608] [--port 8089] [--documents]
                 [--ht35 census|shadow/128/32/0:7|split/128/32/0:7]
-                [--ht35-down-tg 64|128|256] [--ht35-tail] [--ht35-wide] [--ht35-proj-workers 1|2|3]
+                [--ht35-down-tg 64|128|256] [--ht35-tail] [--ht35-wide] [--ht35-skip-unused]
+                [--ht35-proj-workers 1|2|3]
 --ht35-tail specializes small GPU tiles. --ht35-wide specializes BM64 GPU work.
 Both require mixed weights and the original adapter.
+--ht35-skip-unused omits only unused terminal FFNs during eligible text
+prefill. It requires --mode ane without --ht35 routing.
 --ht35-proj-workers sets a shared Core ML queue limit and requires --ht35.
 Specify it when selecting more than one routed layer. Start with 1.
 With bounded workers, an isolated CLI server that cannot drain an already
@@ -55,6 +58,7 @@ struct Local {
     down: Option<String>,
     tail: bool,
     wide: bool,
+    skip_unused: bool,
     workers: Option<String>,
 }
 
@@ -64,6 +68,7 @@ impl Local {
         let mut documents = false;
         let mut tail = false;
         let mut wide = false;
+        let mut skip_unused = false;
         while let Some(flag) = args.next() {
             let key = flag.to_str().ok_or_else(|| invalid(HELP))?;
             if key == "--ht35-tail" && !tail {
@@ -72,6 +77,10 @@ impl Local {
             }
             if key == "--ht35-wide" && !wide {
                 wide = true;
+                continue;
+            }
+            if key == "--ht35-skip-unused" && !skip_unused {
+                skip_unused = true;
                 continue;
             }
             if key == "--documents" && !documents {
@@ -139,6 +148,11 @@ impl Local {
         if (tail || wide) && (mode == Mode::Baseline || adapter.is_none()) {
             return Err(invalid("HT35 尾段需要混合精度權重和補丁，基準模式不啟用。"));
         }
+        if skip_unused && (mode != Mode::Ane || ht35.is_some()) {
+            return Err(invalid(
+                "--ht35-skip-unused 僅供原有 ANE 長文預填使用，無法搭配 --ht35。",
+            ));
+        }
         let workers = text("--ht35-proj-workers")?.map(str::to_owned);
         if workers
             .as_deref()
@@ -175,6 +189,7 @@ impl Local {
             down,
             tail,
             wide,
+            skip_unused,
             workers,
         })
     }
@@ -224,6 +239,9 @@ impl Local {
         }
         if self.wide {
             cmd.env("LUNAMICA_HT35_WIDE", "1");
+        }
+        if self.skip_unused {
+            cmd.env("LUNAMICA_HT35_FINAL", "1");
         }
         if let Some(w) = &self.workers {
             cmd.env("LUNAMICA_HT35_PROJ_WORKERS", w);
@@ -404,6 +422,7 @@ mod tests {
         let mut cmd = Command::new("mometal");
         cmd.env("LUNAMICA_HT35_TAIL", "1")
             .env("LUNAMICA_HT35_WIDE", "1")
+            .env("LUNAMICA_HT35_FINAL", "1")
             .env("LUNAMICA_HT35_PROJ_WORKERS", "2")
             .env("LUNAMICA_HT35_DOWN_TG", "stale")
             .env("LUNAMICA_HT35", "stale")
@@ -466,6 +485,20 @@ mod tests {
             "--ht35-tail"
         ])
         .is_err());
+    }
+
+    #[test]
+    fn never_implicitly_omit_terminal_ffns() {
+        let base = ["--model", "x", "--adapter", "b", "--mode", "ane"];
+        assert!(!options(&base).1.contains_key("LUNAMICA_HT35_FINAL"));
+        let mut args = base.to_vec();
+        args.push("--ht35-skip-unused");
+        assert_eq!(options(&args).1["LUNAMICA_HT35_FINAL"], "1");
+        args.extend(["--ht35", "census"]);
+        assert!(read(&args).is_err());
+        args.truncate(7);
+        args[5] = "gpu";
+        assert!(read(&args).is_err());
     }
 
     #[test]
