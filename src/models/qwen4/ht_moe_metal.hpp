@@ -18,6 +18,13 @@ struct HtMoe {
     id<MTLComputePipelineState> tile_gu = nil, tile_down = nil;
     id<MTLComputePipelineState> tile64_gu = nil, tile64_down = nil;
     bool tail_enabled = false;
+    bool wide_enabled = false;
+#ifdef HT_MOE_DISPATCH_TEST
+    // The synthetic harness can isolate row tiling and down input reuse.
+    static inline unsigned wide_features = 3;
+#else
+    static constexpr unsigned wide_features = 3;
+#endif
 
     static bool tail_requested(const Dims& d, const char* value) {
         return value && !std::strcmp(value,"1") && d.mixed_moe && d.D==2048 && d.I==512 &&
@@ -278,6 +285,24 @@ kernel void ht_decode(
                 } catch (const std::runtime_error& e) {
                     tile64_gu = tile64_down = nil;
                     std::fprintf(stderr, "[qwen4] mixed BM64 unavailable, retaining BM32: %s\n", e.what());
+                }
+                if (tile64_gu && tile64_down && tail_requested(d,std::getenv("LUNAMICA_HT35_WIDE"))) {
+                    try {
+                        const std::string wide_tag = "ht35_moe_wide_" + std::to_string(wide_features);
+                        std::string defs = "#define HT_BM64 1\n";
+                        if (wide_features & 1u) defs += "#define HT35_WIDE 1\n";
+                        if (wide_features & 2u) defs += "#define HT35_PAIR 1\n";
+                        id wide_lib = mi::MetalContext::compile_source_cached(dev, wide_tag, defs + src);
+                        auto wg = (wide_features & 1u) ? pipeline(wide_tag,wide_lib,"ht_tile_gu") : tile64_gu;
+                        auto wd = pipeline(wide_tag,wide_lib,"ht_tile_down");
+                        tile64_gu = wg;
+                        tile64_down = wd;
+                        wide_enabled = true;
+                        std::fprintf(stderr,"[qwen4] HT35 routed BM64 wide ready rows=%u paired_down=%u\n",
+                                     wide_features & 1u,(wide_features >> 1u) & 1u);
+                    } catch (const std::runtime_error& e) {
+                        std::fprintf(stderr,"[qwen4] HT35 wide unavailable, retaining BM64: %s\n",e.what());
+                    }
                 }
             }
         }
