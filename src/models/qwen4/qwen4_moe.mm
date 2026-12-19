@@ -109,7 +109,8 @@ struct Core {
     HtMoe native;
     Ht35Metal ht35;
 #ifdef HT_MOE_DISPATCH_TEST
-    id<MTLComputePipelineState> observed_gu = nil;
+    id<MTLComputePipelineState> observed_gu = nil, observed_decode = nil;
+    uint32_t observed_decode_threads = 0;
 #endif
     bool tile_reported = false;
     bool tile64_reported = false;
@@ -415,24 +416,37 @@ struct Core {
         [enc setBytes:&M length:4 atIndex:18];
         project(true);
         barrier();
+        if (dec) return encode_native_decode_down(enc, w, y, M, h, inject);
         id<MTLComputePipelineState> down = large ? native.tile64_down : (tile ? native.tile_down : native.down);
-        [enc setComputePipelineState:dec ? native.decode : down];
+        [enc setComputePipelineState:down];
         bind_buffers(enc, {w.down.w, w.down.s, w.down.b, w.sh_down.w, w.sh_down.s, w.sh_down.b, mid});
-        if (dec) {
-            const uint32_t rt[2] = {M, h ? 1u : 0u};
-            bind_buffers(enc, {idx, wt, sg, y}, 7);
-            [enc setBytes:rt length:sizeof(rt) atIndex:11];
-            // Unused HC arguments must still name valid buffers for Metal validation.
-            bind_buffers(enc, {h ? h : slots, inject ? inject : counts}, 12);
-            [enc dispatchThreadgroups:MTLSizeMake(d.D / 4, M, 1) threadsPerThreadgroup:tg];
-        } else {
-            bind_buffers(enc, {sorted, items, nitems, slots}, 7);
-            project(false);
-            // A split caller fills the external slots before reducing.
-            if (finish != NativeFinish::Reduce) return;
-            barrier();
-            encode_reduce(enc, y, M);
-        }
+        bind_buffers(enc, {sorted, items, nitems, slots}, 7);
+        project(false);
+        // A split caller fills the external slots before reducing.
+        if (finish != NativeFinish::Reduce) return;
+        barrier();
+        encode_reduce(enc, y, M);
+    }
+
+    void encode_native_decode_down(id<MTLComputeCommandEncoder> enc, const MoeWeights& w,
+                                   id y, uint32_t M, id h, id inject) {
+        const bool single = M == 1 && native.decode1;
+        const uint32_t threads = single ? native.decode1_threads : 128u;
+        id<MTLComputePipelineState> p = single ? native.decode1 : native.decode;
+#ifdef HT_MOE_DISPATCH_TEST
+        observed_decode = p;
+        observed_decode_threads = threads;
+#endif
+        [enc setComputePipelineState:p];
+        bind_buffers(enc, {w.down.w, w.down.s, w.down.b, w.sh_down.w, w.sh_down.s, w.sh_down.b, mid});
+        const uint32_t rt[2] = {M, h ? 1u : 0u};
+        bind_buffers(enc, {idx, wt, sg, y}, 7);
+        [enc setBytes:rt length:sizeof(rt) atIndex:11];
+        // Unused HC arguments must still name valid buffers for Metal validation.
+        bind_buffers(enc, {h ? h : slots, inject ? inject : counts}, 12);
+        const uint32_t groups = single ? d.D / (threads / 32u) : d.D / 4u;
+        [enc dispatchThreadgroups:MTLSizeMake(groups, M, 1)
+            threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
     }
 
     void encode(id<MTLComputeCommandEncoder> enc, const MoeWeights& w, id x, id y, uint32_t M) {
