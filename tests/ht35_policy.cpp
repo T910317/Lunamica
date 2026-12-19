@@ -12,6 +12,10 @@ int main() {
     test(!s.eligible(0) && !s.eligible(32) && s.eligible(33) && s.eligible(128) && !s.eligible(129));
     auto p = Ht35Plan::parse("shadow/64/1/2:9", 40);
     test(!p.split && !p.census && p.expert[2] == 9 && p.eligible(1));
+    auto sg=Ht35Plan::parse("split-sg/128/1/1:3@3",40);
+    test(sg.split && sg.sg && !sg.cpu && sg.gain==3);
+    sg=Ht35Plan::parse("shadow-sg/256/32/6:35",40);
+    test(!sg.split && sg.sg && !sg.cpu && sg.gain==0);
     auto cpu=Ht35Plan::parse("cpu/128/1/0:7",40);
     test(cpu.cpu && !cpu.census && !cpu.split);
     auto h=Ht35Plan::parse("split/2048/512/6:35@5",40);

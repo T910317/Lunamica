@@ -152,11 +152,11 @@ struct Lane {
 };
 
 MLModel* load_expert(id<MTLDevice>,const std::string& model,const std::string& cache,
-                     unsigned layer,unsigned e,unsigned rows,unsigned gain,bool cpu) {
+                     unsigned layer,unsigned e,unsigned rows,unsigned gain,bool cpu,bool sg) {
     mi::AneLinearBuildOptions opt;
     opt.model_dir=model;
     opt.format="f16"; opt.rows=int(rows); opt.workers=1;
-    opt.packs={mi::qwen4_ane_routed_pack(layer,e,gain)};
+    opt.packs={mi::qwen4_ane_routed_pack(layer,e,gain,sg)};
     const std::string stem=opt.packs.front().name;
     opt.out_dir=cache+"/ht35/"+stem+"-r"+std::to_string(rows);
     std::string why;
@@ -202,15 +202,15 @@ Ht35Bridge::Ht35Bridge(id<MTLDevice> dev,const std::string& model,const std::str
     }
     for (unsigned l=0;l<layers;++l) {
         if (!p.census && p.expert[l]<0) continue;
-        MLModel* pack=p.census ? nil : load_expert(dev,model,cache,l,unsigned(p.expert[l]),p.rows/p.blocks(),p.gain,p.cpu);
+        MLModel* pack=p.census ? nil : load_expert(dev,model,cache,l,unsigned(p.expert[l]),p.rows/p.blocks(),p.gain,p.cpu,p.sg);
         for (unsigned i=0;i<Slots;++i) {
             auto& lane=state.lanes[l*Slots+i];
             lane=std::make_shared<Lane>();
             lane->allocate(dev,p,l,pack);
         }
     }
-    std::fprintf(stderr,"[ht35] ready mode=%s rows=%u min=%u layers=%u gain=%u\n",
-        p.census?"census":(p.split?"split":(p.cpu?"cpu":"shadow")),p.rows,p.min_rows,layers,p.gain);
+    std::fprintf(stderr,"[ht35] ready mode=%s rows=%u min=%u layers=%u gain=%u explicit_sigmoid=%u\n",
+        p.census?"census":(p.split?"split":(p.cpu?"cpu":"shadow")),p.rows,p.min_rows,layers,p.gain,unsigned(p.sg));
 }
 Ht35Bridge::~Ht35Bridge()=default;
 void Ht35Bridge::abandon() noexcept {

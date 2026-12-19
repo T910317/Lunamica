@@ -8,7 +8,7 @@
 namespace q4m {
 // Immutable per loaded model. No prediction, re-routing or change to top-k.
 struct Ht35Plan {
-    bool census = false, split = false, cpu = false;
+    bool census = false, split = false, cpu = false, sg = false;
     uint32_t rows = 0, min_rows = 1;
     uint32_t gain = 0;
     unsigned blocks() const { return rows > 512 ? rows/512 : 1; }
@@ -41,6 +41,8 @@ struct Ht35Plan {
             return n;
         };
         auto op = cut('/');
+        p.sg = (op == "shadow-sg" || op == "split-sg");
+        if (p.sg) op.remove_suffix(3);
         p.cpu = (op == "cpu");
         if (op != "shadow" && op != "split" && !p.cpu) fail();
         p.split = (op == "split");

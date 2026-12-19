@@ -19,12 +19,18 @@ pub(super) fn valid(value: &str) -> bool {
         }
     };
     let mut fields = value.splitn(4, '/');
-    let (Some("shadow" | "cpu" | "split"), Some(rows), Some(min), Some(pairs)) = (
+    let (
+        Some("shadow" | "cpu" | "split" | "shadow-sg" | "split-sg"),
+        Some(rows),
+        Some(min),
+        Some(pairs),
+    ) = (
         fields.next(),
         fields.next().and_then(number),
         fields.next().and_then(number),
         fields.next(),
-    ) else {
+    )
+    else {
         return false;
     };
     if (!(64..=512).contains(&rows) && !matches!(rows, 1024 | 1536 | 2048))
