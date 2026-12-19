@@ -172,6 +172,7 @@ struct MoeWeights {
 MoeWeights load_moe(const mi::SafetensorsStore& st, const std::string& prefix);   // e.g. "model.layers.3.mlp"
 
 class Moe {
+    friend struct Ht35Route;
 public:
     static constexpr uint32_t kRoutedMinRows = 128;
     Moe();

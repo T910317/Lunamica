@@ -525,9 +525,13 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
             while (cbs[i].status != MTLCommandBufferStatusCompleted && cbs[i].status != MTLCommandBufferStatusError &&
                    std::chrono::steady_clock::now() < deadline)
                 std::this_thread::sleep_for(std::chrono::microseconds(200));
-            if (cbs[i].status != MTLCommandBufferStatusCompleted && cbs[i].status != MTLCommandBufferStatusError) A.release_waits();
+            if (cbs[i].status != MTLCommandBufferStatusCompleted && cbs[i].status != MTLCommandBufferStatusError) {
+                if (ht35) ht35->abandon();
+                A.release_waits();
+            }
             [cbs[i] waitUntilCompleted];
         }
+        if (ht35) ht35->abandon();
         A.abandon();
     });
     const int throw_at = test_throw_layer();
@@ -685,7 +689,8 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
             if (has_sh && (dims.mixed_moe ? moe.can_route_only(Mc[c]) : Mc[c] >= q4m::Moe::kRoutedMinRows)) {
                 to_ane(cb, enc, c, xs[c], D, q4m::AneProj::IN_X, static_cast<int>(li), q4m::AneProj::PACK_SH);
                 enc = new_enc(cb);
-                moe.encode_routed(enc, L.moe, xs[c], Mc[c]);
+                if (ht35) ht35->encode(moe, cb, open, L.moe, xs[c], Mc[c], unsigned(li), unsigned(c));
+                else moe.encode_routed(enc, L.moe, xs[c], Mc[c]);
                 end_enc();
                 [cb encodeWaitForEvent:(id<MTLSharedEvent>)A.ane_event(c) value:ane_wait[c]];
                 enc = new_enc(cb);
@@ -775,6 +780,7 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
     while (tail.status != MTLCommandBufferStatusCompleted && tail.status != MTLCommandBufferStatusError) {
         if (std::chrono::steady_clock::now() > deadline) {
+            if (ht35) ht35->abandon();
             A.release_waits();
             [tail waitUntilCompleted];
             throw std::runtime_error("qwen4: ANE prefill timed out (an ANE completion never arrived)");
@@ -798,6 +804,7 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
         std::fprintf(stderr, "[qwen4 ane profile] %u+%u tok: span %.1f ms | gpu_active %.1f ms | pos_gaps %.1f ms\n",
                      MA, MB, wall_ms, active, gap_sum);
     }
+    if (ht35) ht35->finish();
     if (const std::string err = A.take_error(); !err.empty()) throw std::runtime_error("qwen4: ANE prefill failed: " + err);
     const uint64_t completed = A.completed() - completed0;
     if (dims.mixed_moe && !completed)
@@ -908,9 +915,13 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
             while (cbs[i].status != MTLCommandBufferStatusCompleted && cbs[i].status != MTLCommandBufferStatusError &&
                    std::chrono::steady_clock::now() < deadline)
                 std::this_thread::sleep_for(std::chrono::microseconds(200));
-            if (cbs[i].status != MTLCommandBufferStatusCompleted && cbs[i].status != MTLCommandBufferStatusError) A.release_waits();
+            if (cbs[i].status != MTLCommandBufferStatusCompleted && cbs[i].status != MTLCommandBufferStatusError) {
+                if (ht35) ht35->abandon();
+                A.release_waits();
+            }
             [cbs[i] waitUntilCompleted];
         }
+        if (ht35) ht35->abandon();
         A.abandon();
     });
     const int throw_at = test_throw_layer();
@@ -1057,7 +1068,8 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
         if (has_sh && (dims.mixed_moe ? moe.can_route_only(Mc[c]) : Mc[c] >= q4m::Moe::kRoutedMinRows)) {
             to_ane(cb, enc, c, xs[c], D, q4m::AneProj::IN_X, static_cast<int>(li), q4m::AneProj::PACK_SH);
             enc = new_enc(cb);
-            moe.encode_routed(enc, L.moe, xs[c], Mc[c]);
+            if (ht35) ht35->encode(moe, cb, open, L.moe, xs[c], Mc[c], unsigned(li), unsigned(c));
+            else moe.encode_routed(enc, L.moe, xs[c], Mc[c]);
             end_enc();
             commit(cb, 2);
             cb = (id<MTLCommandBuffer>)ctx.new_command_buffer();
@@ -1178,6 +1190,7 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
     while (tail.status != MTLCommandBufferStatusCompleted && tail.status != MTLCommandBufferStatusError) {
         if (std::chrono::steady_clock::now() > deadline) {
+            if (ht35) ht35->abandon();
             A.release_waits();
             [tail waitUntilCompleted];
             throw std::runtime_error("qwen4: ANE prefill timed out (an ANE completion never arrived)");
@@ -1216,6 +1229,7 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
                      "[qwen4 ane profile] %u+%u+%u tok: span %.1f ms | gpu_active %.1f (A %.1f B %.1f) | gaps %.1f (A %.1f B %.1f)\n",
                      M0, M1, M2, wall_ms, active, a_ms, b_ms, gap_sum, a_gap, b_gap);
     }
+    if (ht35) ht35->finish();
     if (const std::string err = A.take_error(); !err.empty()) throw std::runtime_error("qwen4: ANE prefill failed: " + err);
     const uint64_t completed = A.completed() - completed0;
     if (dims.mixed_moe && !completed)

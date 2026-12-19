@@ -90,6 +90,7 @@ add_library(mometal_models STATIC
     src/models/qwen4/qwen4_ple.mm
     src/models/qwen4/qwen4_qsa.mm
     src/models/qwen4/qwen4_ane.mm
+    src/models/qwen4/ht35_bridge.mm
     src/models/qwen38/qwen38_load.mm
     src/models/qwen38/qwen38_forward.mm
     src/models/qwen38/qwen38_spec.mm
