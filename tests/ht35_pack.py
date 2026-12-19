@@ -52,12 +52,14 @@ int main(int argc, char** argv) {
     opts.out_dir = argv[2];
     opts.format = argv[3];
     opts.workers = 2;
-    for (int i = 4; i < argc; i += 3) {
+    for (int i = 4; i < argc; i += 4) {
         const unsigned l = std::stoul(argv[i]), e = std::stoul(argv[i+1]);
-        const std::string gain = argv[i+2];
+        const std::string gain = argv[i+2], graph = argv[i+3];
         try {
             auto p = gain == "default" ? mi::qwen4_ane_routed_pack(l, e)
-                : mi::qwen4_ane_routed_pack(l, e, std::stoul(gain));
+                : graph == "default" ? mi::qwen4_ane_routed_pack(l, e, std::stoul(gain))
+                : mi::qwen4_ane_routed_pack(l, e, std::stoul(gain), graph == "True");
+            if (graph == "mutate") p.routed->explicit_sigmoid = true;
             if (gain == "3mutate") p.routed->gain_exponent = 5;
             if (gain == "3bad") p.routed->gain_exponent = 2;
             opts.packs.push_back(std::move(p));
@@ -172,7 +174,7 @@ class RoutedTest(unittest.TestCase):
         (self.model / "model.safetensors.index.json").write_text(json.dumps({"weight_map": index}))
 
     def run_plan(self, plan=((0, 1),), flag="1", fmt="f16"):
-        selections = [(*pair, "default") if len(pair) == 2 else pair for pair in plan]
+        selections = [(*entry, *(("default",) * (4 - len(entry)))) for entry in plan]
         result = subprocess.run(
             [self.driver, self.model, self.out, fmt, *(str(n) for entry in selections for n in entry)],
             env=dict(os.environ, LUNAMICA_MIXED_ANE=flag),
@@ -225,22 +227,54 @@ class RoutedTest(unittest.TestCase):
 
     def test_coreml_cpu_only(self):
         self.save()
-        plan = tuple((0, 1, exponent) for exponent in (0, 3, 5, 7))
-        self.assertEqual(self.run_plan(plan), (0, 1, 4, 0, 1), self.error)
+        plan = tuple((0, 1, exp, sg) for exp in (0, 3, 5, 7) for sg in (False, True))
+        self.assertEqual(self.run_plan(plan), (0, 1, len(plan), 0, 1), self.error)
         gate, up, down = (struct.unpack("<8192e", w) for w in self.expected[0, 1])
         act = []
         for i in range(64):
             g, u = gate[128 * i] / 16, up[128 * i] / 16
             act.append((g / (1 + math.exp(-g))) * u)
         expected = [sum(down[i * 64 + j] * act[j] for j in range(64)) for i in range(128)]
-        for _, _, exponent in plan:
-            suffix = f"_x{exponent}" if exponent else ""
+        for _, _, exponent, sg in plan:
+            suffix = (f"_x{exponent}" if exponent else "") + ("_sg" if sg else "")
             result = subprocess.check_output([self.driver, self.out / f"L0_e1{suffix}_f16.mlmodelc"], text=True)
             observed = [math.ldexp(float(line), -exponent) for line in result.splitlines()]
             self.assertEqual(len(observed), len(expected))
             rel = math.dist(observed, expected) / math.hypot(*expected)
-            print(f"Core ML CPUOnly routed SwiGLU gain 2^{exponent} relative L2 error {rel:.8g}")
+            print(f"Core ML CPUOnly routed SwiGLU gain 2^{exponent} explicit sigmoid {sg} relative L2 error {rel:.8g}")
             self.assertLess(rel, 2e-3)
+
+    def test_explicit_sigmoid_graph_and_cache(self):
+        self.save()
+        plan = ((0, 1), (0, 1, 0, True), (0, 1, 3), (0, 1, 3, True))
+        self.assertEqual(self.run_plan(plan), (0, 1, 4, 0, 1), self.error)
+        meta = self.out / ".ane_linear_meta_f16"
+        self.assertTrue(meta.read_bytes().startswith(b"v=6|kind=linear|input=ht35-routed-g64-sigmoid|"))
+        for suffix in ("", "_x3"):
+            normal = self.out / f"L0_e1{suffix}_f16.mlmodelc"
+            explicit = self.out / f"L0_e1{suffix}_sg_f16.mlmodelc"
+            for file in ("weights/weight.bin", "coremldata.bin"):
+                self.assertTrue((normal / file).read_bytes() == (explicit / file).read_bytes(), file)
+            self.assertIn("silu(x = g)", (normal / "model.mil").read_text())
+            mil = (explicit / "model.mil").read_text()
+            self.assertNotIn("silu(", mil)
+            self.assertIn("sg = sigmoid(x = g)", mil)
+            self.assertIn("s = mul(x = g, y = sg)", mil)
+            self.assertIn("act = mul(x = s, y = u)", mil)
+        self.assertEqual(self.run_plan(plan), (1, 1, 0, 4, 1))
+        tmp = self.out / "swap"
+        normal.rename(tmp)
+        explicit.rename(normal)
+        tmp.rename(explicit)
+        self.assertEqual(self.run_plan(plan), (0, 1, 2, 2, 1))
+        self.assertEqual(self.run_plan(((0, 1, 0, True),)), (0, 1, 1, 0, 1))
+        self.assertEqual(self.run_plan(((0, 1, 0, "mutate"),)), (0,) * 5)
+        self.assertIn("inconsistent routed pack", self.error)
+        self.assertEqual(self.run_plan(((0, 1, 0, True),), fmt="i8"), (0,) * 5)
+        self.assertEqual(self.run_plan(((0, 1, 0, True),), flag="0"), (0,) * 5)
+        self.assertEqual(self.run_plan(((0, 1, 2, True),)), (0,) * 5)
+        self.assertEqual(self.run_plan(((0, 1, 0, False),)), (0, 1, 1, 0, 1))
+        self.assertEqual(self.run_plan(), (1, 1, 0, 1, 1))
 
     def test_native_dimensions_last_expert(self):
         # Like Qwen4Model, use D=2048, I=512, E=256 when optional dimensions are absent.

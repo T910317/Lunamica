@@ -66,6 +66,7 @@ struct AneRoutedExpert {
     uint32_t layer;
     uint32_t expert;
     unsigned gain_exponent = 0;
+    bool explicit_sigmoid = false;
 };
 
 struct AneLinearPack {
@@ -104,8 +105,10 @@ std::vector<AneLinearPack> qwen4_ane_linear_packs(const std::string& model_dir);
 // Opt-in exponents 3, 5 or 7 append "_x<exponent>" and scale only the dequantized up projection
 // by 2^exponent before FP16 rounding. The caller must undo that gain on the expert's output.
 // Zero preserves the original unscaled pack. Other values throw std::invalid_argument.
+// explicit_sigmoid appends "_sg" and emits (g * sigmoid(g)) * u with FP16 intermediates.
 // Use a separate output directory for the complete selection.
-AneLinearPack qwen4_ane_routed_pack(uint32_t layer, uint32_t expert, unsigned gain_exponent = 0);
+AneLinearPack qwen4_ane_routed_pack(uint32_t layer, uint32_t expert, unsigned gain_exponent = 0,
+                                    bool explicit_sigmoid = false);
 
 // Bytes of the weights in qwen4_ane_linear_packs(model_dir) at `format` (0 when they cannot be read).
 uint64_t qwen4_ane_linear_pack_bytes(const std::string& model_dir, const std::string& format);

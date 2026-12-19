@@ -3155,9 +3155,11 @@ bool has_routed_pack(const std::vector<AneLinearPack>& packs) {
 std::string linear_meta_string(const std::string& canon_model_dir, const std::string& model_fp, const std::string& fmt,
                                int rows, const std::vector<AneLinearPack>& packs, bool mixed) {
     uint64_t h = 14695981039346656037ull;
-    bool gained = false;
+    bool gained = false, explicit_sigmoid = false;
     for (const auto& p : packs) {
         h = fnv1a_update(h, p.name.data(), p.name.size());
+        // The canonical stem and slice keys also bind the activation to its plan slot.
+        if (p.routed && p.routed->explicit_sigmoid) explicit_sigmoid = true;
         if (p.routed && p.routed->gain_exponent) {
             gained = true;
             h = fnv1a_update(h, &p.routed->gain_exponent, sizeof(p.routed->gain_exponent));
@@ -3174,10 +3176,12 @@ std::string linear_meta_string(const std::string& canon_model_dir, const std::st
     char hb[24];
     std::snprintf(hb, sizeof(hb), "%016llx", static_cast<unsigned long long>(h));
     std::ostringstream oss;
-    oss << (gained ? "v=5|kind=linear|input=ht35-routed-g64-up-gain|model=" :
-            has_routed_pack(packs) ? "v=4|kind=linear|input=ht35-routed-g64|model=" :
-            mixed ? "v=3|kind=linear|input=ht01-q8-g64|model=" : "v=1|kind=linear|model=")
-        << canon_model_dir << "|fp=" << model_fp << "|fmt=" << fmt << "|rows=" << rows
+    if (explicit_sigmoid) oss << "v=6|kind=linear|input=ht35-routed-g64-sigmoid|model=";
+    else if (gained) oss << "v=5|kind=linear|input=ht35-routed-g64-up-gain|model=";
+    else if (has_routed_pack(packs)) oss << "v=4|kind=linear|input=ht35-routed-g64|model=";
+    else if (mixed) oss << "v=3|kind=linear|input=ht01-q8-g64|model=";
+    else oss << "v=1|kind=linear|model=";
+    oss << canon_model_dir << "|fp=" << model_fp << "|fmt=" << fmt << "|rows=" << rows
         << "|packs=" << packs.size() << "|plan=" << hb << "\n";
     return oss.str();
 }
@@ -3319,9 +3323,15 @@ bool build_one_linear_pack(const LinearWeights& weights,
         mil << "            tensor<fp16, " << m_sh << "> g = conv(dilations = conv_dilations, groups = conv_groups, pad = conv_pad, "
             << "pad_type = conv_pad_type, strides = conv_strides, weight = w_gate, x = x)[name = string(\"g\")];\n"
             << "            tensor<fp16, " << m_sh << "> u = conv(dilations = conv_dilations, groups = conv_groups, pad = conv_pad, "
-            << "pad_type = conv_pad_type, strides = conv_strides, weight = w_up, x = x)[name = string(\"u\")];\n"
-            << "            tensor<fp16, " << m_sh << "> s = silu(x = g)[name = string(\"s\")];\n"
-            << "            tensor<fp16, " << m_sh << "> act = mul(x = s, y = u)[name = string(\"act\")];\n"
+            << "pad_type = conv_pad_type, strides = conv_strides, weight = w_up, x = x)[name = string(\"u\")];\n";
+        if (pk.routed && pk.routed->explicit_sigmoid) {
+            // Multiplying sigmoid(g) by u first can underflow before g is applied.
+            mil << "            tensor<fp16, " << m_sh << "> sg = sigmoid(x = g)[name = string(\"sg\")];\n"
+                << "            tensor<fp16, " << m_sh << "> s = mul(x = g, y = sg)[name = string(\"s\")];\n";
+        } else {
+            mil << "            tensor<fp16, " << m_sh << "> s = silu(x = g)[name = string(\"s\")];\n";
+        }
+        mil << "            tensor<fp16, " << m_sh << "> act = mul(x = s, y = u)[name = string(\"act\")];\n"
             << "            tensor<fp16, " << sh4(1, O, 1, uint32_t(rows)) << "> y = conv(dilations = conv_dilations, groups = conv_groups, "
             << "pad = conv_pad, pad_type = conv_pad_type, strides = conv_strides, weight = w_down, x = act)[name = string(\"y\")];\n"
             << "        } -> (y);\n"
@@ -3454,12 +3464,12 @@ bool prepare_routed_packs(const Json& cfg, const Json& tc, std::vector<AneLinear
     for (auto& p : packs) {
         if (!names.insert(p.name).second) { err = "duplicate pack " + p.name; return false; }
         if (!p.routed) continue;
-        const auto [layer, expert, gain_exponent] = *p.routed;
+        const auto [layer, expert, gain_exponent, explicit_sigmoid] = *p.routed;
         if (layer >= layers || expert >= dims.experts) {
             err = "pack " + p.name + ": layer or expert out of range";
             return false;
         }
-        const auto canonical = qwen4_ane_routed_pack(layer, expert, gain_exponent);
+        const auto canonical = qwen4_ane_routed_pack(layer, expert, gain_exponent, explicit_sigmoid);
         if (p.kind != canonical.kind || p.name != canonical.name || p.tensors != canonical.tensors) {
             err = "inconsistent routed pack " + p.name;
             return false;
@@ -3516,6 +3526,7 @@ bool resolve_pack_shapes(const std::string& model_dir, std::vector<AneLinearPack
             // Multiple packs can share a source tensor, but each expert has its own mmap slice.
             std::string key = p.routed ? t + "[" + std::to_string(p.routed->expert) + "]" : t;
             if (p.routed && p.routed->gain_exponent) key += "_x" + std::to_string(p.routed->gain_exponent);
+            if (p.routed && p.routed->explicit_sigmoid) key += "_sg";
             auto [it, inserted] = weights.refs.try_emplace(key);
             if (!inserted && (p.routed || it->second.is_q6)) { err = "duplicate slice " + key; return false; }
             if (inserted && !resolve_linear_ref(weights, wmap, t, q4_group, it->second,
@@ -3574,14 +3585,15 @@ bool resolve_pack_shapes(const std::string& model_dir, std::vector<AneLinearPack
 
 bool is_ane_linear_format(const std::string& f) { return f == "f16" || f == "i8"; }
 
-AneLinearPack qwen4_ane_routed_pack(uint32_t layer, uint32_t expert, unsigned gain_exponent) {
+AneLinearPack qwen4_ane_routed_pack(uint32_t layer, uint32_t expert, unsigned gain_exponent, bool explicit_sigmoid) {
     if (gain_exponent != 0 && gain_exponent != 3 && gain_exponent != 5 && gain_exponent != 7)
         throw std::invalid_argument("HT35 up gain exponent must be 0, 3, 5 or 7");
     AneLinearPack p;
     p.name = "L" + std::to_string(layer) + "_e" + std::to_string(expert);
     if (gain_exponent) p.name += "_x" + std::to_string(gain_exponent);
+    if (explicit_sigmoid) p.name += "_sg";
     p.kind = AnePackKind::SwigluMlp;
-    p.routed = AneRoutedExpert{layer, expert, gain_exponent};
+    p.routed = AneRoutedExpert{layer, expert, gain_exponent, explicit_sigmoid};
     const auto prefix = "model.layers." + std::to_string(layer) + ".mlp.switch_mlp.";
     p.tensors = {prefix + "gate_proj", prefix + "up_proj", prefix + "down_proj"};
     return p;
