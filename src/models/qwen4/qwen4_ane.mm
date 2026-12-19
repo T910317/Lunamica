@@ -6,6 +6,7 @@
 #import <Metal/Metal.h>
 
 #include "qwen4_ane.hpp"
+#include "ht35_projection_deadline.hpp"
 
 #include "ane_builder.hpp"
 #include "ane_runtime.hpp"
@@ -74,6 +75,7 @@ struct AneProj::Impl {
     std::mutex admission;
     bool writing[kSlots] = {};
     uint64_t deferred[kSlots] = {};
+    Ht35ProjectionDeadline deadline;
 
     void configure_workers() {
         const char* n = std::getenv("LUNAMICA_HT35_PROJ_WORKERS");
@@ -82,6 +84,7 @@ struct AneProj::Impl {
         if (!route || !*route || n[0] < '1' || n[0] > '3' || n[1])
             throw std::invalid_argument("LUNAMICA_HT35_PROJ_WORKERS requires HT35 and 1, 2 or 3");
         width = unsigned(n[0] - '0');
+        deadline.configure(width);
         for (unsigned i = 0; i < width; ++i) {
             workers[i].queue = dispatch_queue_create("lunamica.ht35.projection",
                 dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
@@ -450,7 +453,7 @@ void AneProj::release_waits() {
     // A timeout can wake Metal producers before abandon() begins. Close
     // admission first so their notifications cannot start new predictions
     // on the same per-slot IOSurfaces. Only a successful drain reopens it.
-    impl_->cancelled.store(true, std::memory_order_release);
+    impl_->deadline.cancel(impl_);
     for (int s = 0; s < kSlots; ++s) {
         if (impl_->width) impl_->publish(s, ane_val_[s], false);
         else impl_->raise(impl_->ane_ev[s], ane_val_[s]);
@@ -461,7 +464,7 @@ void AneProj::abandon() {
     Impl& I = *impl_;
     // Set cancelled BEFORE raising gpu_ev so queued listeners short-circuit instead of firing
     // concurrent CoreML predictions against the same per-slot IOSurfaces.
-    I.cancelled.store(true, std::memory_order_release);
+    I.deadline.cancel(impl_);
     for (int s = 0; s < kSlots; ++s) I.raise(I.gpu_ev[s], gpu_val_[s]);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (I.in_flight.load(std::memory_order_acquire) > 0 && std::chrono::steady_clock::now() < deadline)
@@ -472,10 +475,8 @@ void AneProj::abandon() {
     release_waits();
     const auto err = take_error();
     if (I.width && !err.empty()) std::fprintf(stderr, "[ht35-proj-error] during drain: %s\n", err.c_str());
-    if (I.in_flight.load(std::memory_order_acquire) == 0) {
-        I.batch_failed.store(false);
-        I.cancelled.store(false, std::memory_order_release);
-    }
+    std::lock_guard<std::mutex> lk(I.admission);
+    I.deadline.finish_locked(I);
 }
 
 void AneProj::ping() {

@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include <string>
+#include <unistd.h>
 
 namespace {
 using A = q4m::AneProj;
@@ -38,11 +40,14 @@ void projection_test_call(id<MLFeatureProvider> __strong& provider, MLPrediction
 int main(int argc, char** argv) {
     @autoreleasepool {
         try {
-            check(argc == 2, "expected synthetic pack directory");
+            const bool timeout = argc == 9 && std::string(argv[1]) == "serve";
+            check(argc == 2 || timeout, "expected synthetic pack directory");
+            if (timeout)
+                setenv("LUNAMICA_HT35_LOCAL_DEADLINE_PID", std::to_string(getpid()).c_str(), 1);
             id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
             check(dev != nil, "Metal required");
             const uint32_t channels[A::PLANES] = {16, 16, 16, 16, 16};
-            A a(dev, argv[1], "f16", {false}, channels, 96, true, 32, 0, true);
+            A a(dev, argv[timeout ? 2 : 1], "f16", {false}, channels, 96, true, 32, 0, true);
             check(a.subs() == 3 && a.rows() == 32 && a.has_sh() && a.has_out(), "fixture shape");
             const auto configured = std::getenv("LUNAMICA_HT35_PROJ_WORKERS");
             const auto serial = a.routed_queue();
@@ -57,6 +62,18 @@ int main(int argc, char** argv) {
                 check([(id<MTLSharedEvent>)a.ane_event(slot) waitUntilSignaledValue:value timeoutMS:5000],
                       "projection never published");
             };
+            if (timeout) {
+                // The dedicated child is expected to exit 124 while the worker
+                // owns this plane. Returning from this wait is always a failure.
+                fault = Fault::Hold;
+                const auto at = send(0, A::PACK_IN);
+                wait_for(entered);
+                a.release_waits();
+                const bool released = [(id<MTLSharedEvent>)a.ane_event(0) waitUntilSignaledValue:at timeoutMS:2000];
+                dispatch_semaphore_signal(resume);
+                check(!released, "published a plane still owned by a cancelled worker");
+                throw std::runtime_error("cancelled worker exceeded the test deadline");
+            }
             auto batch = [&](bool same) {
                 const auto before = a.completed();
                 uint64_t ends[3];

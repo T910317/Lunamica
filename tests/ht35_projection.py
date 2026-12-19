@@ -1,15 +1,58 @@
 #!/usr/bin/env python3
-"""Opt-in macOS 15+ synthetic integration test. Run python3 -B tests/ht35_projection.py."""
+"""Synthetic macOS 15+ projection checks. Use --offline for CPU-only deadline checks."""
+import argparse
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmarks/lunamica"))
 from ht35_compute_check import fixture
+
+
+def offline(root):
+    # Use a standalone test binary with the local launcher's argument shape.
+    # It neither opens a port nor creates a Metal device.
+    cli = root / "mometal"
+    other = root / "embedded"
+    subprocess.run([
+        "clang++", "-std=c++20", "-mmacosx-version-min=15.0", "-fblocks", "-Wall", "-Wextra", "-Werror",
+        "-DHT35_PROJECTION_TEST", "-Isrc/models/qwen4", "tests/ht35_projection.cpp", "-o", cli
+    ], check=True, cwd=ROOT)
+    shutil.copy2(cli, other)
+    base = {k: v for k, v in os.environ.items() if not k.startswith("LUNAMICA_")}
+    base.update(LUNAMICA_LOCAL="1", LUNAMICA_HT35="census", LUNAMICA_HT35_LOCAL_DEADLINE_PID="self",
+                LUNAMICA_HT35_PROJ_WORKERS="1", LUNAMICA_HT35_LOCAL_DEADLINE="1")
+
+    def run(case, executable=cli, verb="serve", host="127.0.0.1", **changes):
+        env = {k: v for k, v in (base | changes).items() if v is not None}
+        env["PROJECTION_CASE"] = case
+        before = time.monotonic()
+        p = subprocess.run([executable, verb, "fixture", "--model-name", "lunamica-qwen4",
+                            "--host", host, "--port", "8089"], cwd=root, env=env, timeout=4)
+        expected = 124 if case == "hang" else 0
+        assert p.returncode == expected, (case, changes, p.returncode)
+        if expected:
+            assert time.monotonic() - before >= 0.19, "deadline fired before grace"
+
+    for case in ("hang", "active", "idle", "no-writer", "gone", "reuse", "again",
+                 "published", "revoked", "late-enable", "unbounded"):
+        run(case)
+    for key, value in [
+        ("LUNAMICA_LOCAL", "0"), ("LUNAMICA_APP_PARENT", ""), ("LUNAMICA_HT35", ""),
+        ("LUNAMICA_HT35_LOCAL_DEADLINE", "01"), ("LUNAMICA_HT35_LOCAL_DEADLINE_PID", "0"),
+        ("LUNAMICA_HT35_LOCAL_DEADLINE", None), ("LUNAMICA_HT35_LOCAL_DEADLINE_PID", None),
+        ("LUNAMICA_HT35_PROJ_WORKERS", "2"),
+    ]:
+        run("disabled", **{key: value})
+    run("disabled", executable=other)
+    run("disabled", verb="run")
+    run("disabled", host="0.0.0.0")
+    print("PASS local projection deadline, stale generation, drain, scope and PID guards")
 
 
 def build(probe):
@@ -59,10 +102,30 @@ def check(probe, root):
         print(f"PASS workers={width} peak={batches[0]['peak']} same_model_peak={batches[1]['peak']} "
               f"failures=4 skipped_on_cancel={batches[6]['cancelled']}")
 
+    # Mimic only the local launcher's command shape in a disposable child.
+    # This executable runs the fixture above. It never starts a server.
+    isolated = root / "deadline"
+    isolated.mkdir()
+    cli = isolated / "mometal"
+    shutil.copy2(probe, cli)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LUNAMICA_", "MOMETAL_", "MM_NIGHT_"))}
+    env.update(LUNAMICA_LOCAL="1", LUNAMICA_HT35="census", LUNAMICA_HT35_PROJ_WORKERS="1",
+               LUNAMICA_HT35_LOCAL_DEADLINE="1")
+    proc = subprocess.run([cli, "serve", root, "--model-name", "lunamica-qwen4",
+                           "--host", "127.0.0.1", "--port", "8089"], cwd=root, env=env,
+                          text=True, timeout=15, capture_output=True)
+    assert proc.returncode == 124, proc
+    print("PASS cancelled held projection exits 124 without publishing unfinished output")
+
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--offline", action="store_true")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        probe = root / "projection"
-        build(probe)
-        check(probe, root)
+        offline(root)
+        if not args.offline:
+            probe = root / "projection"
+            build(probe)
+            check(probe, root)
