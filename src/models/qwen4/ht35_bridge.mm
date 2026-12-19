@@ -94,7 +94,9 @@ struct Lane {
         }
         if (!p.split) {
             route.reference=[dev newBufferWithLength:size_t(Channels)*p.rows*2 options:MTLResourceStorageModeShared];
-            require35(route.reference!=nil, "no shadow buffer");
+            route.weights=[dev newBufferWithLength:size_t(p.rows)*sizeof(float) options:MTLResourceStorageModeShared];
+            route.norm=[dev newBufferWithLength:2048*sizeof(float) options:MTLResourceStorageModeShared];
+            require35(route.reference && route.weights && route.norm, "no shadow buffer");
         }
         ready=[dev newSharedEvent]; done=[dev newSharedEvent];
         for(unsigned b=0;b<p.blocks();++b) {
@@ -282,6 +284,11 @@ void Ht35Bridge::scatter(Moe& moe, id<MTLComputeCommandEncoder> enc, unsigned co
     if (lane && lane->route.skip) Ht35Route::scatter(moe,enc,count,lane->route);
 }
 
+void Ht35Bridge::reference_norm(Moe& moe,id<MTLComputeCommandEncoder> enc,id y,unsigned count,unsigned layer,unsigned slot) {
+    const auto& lane=impl_->lanes.at(layer*Slots+slot);
+    if (lane && lane->route.norm) Ht35Route::reference_norm(moe,enc,y,count,lane->route);
+}
+
 // Called only after all command buffers for this pair/triple are terminal.
 // Emit aggregate counts and norm checks. No hidden states or inputs are logged.
 void Ht35Bridge::finish() {
@@ -315,21 +322,39 @@ void Ht35Bridge::finish() {
             const uint32_t removed=selected&&r.skip?n:0,tail=removed%64;
             require35(work[0]==removed/64+unsigned(tail>32) && work[1]==unsigned(tail && tail<=32),
                       "routed work list mismatch");
-            double sq=0,ref=0,maxdiff=0;
+            double sq=0,ref=0,maxdiff=0,weighted=0,total_norm=0,peak=0,max_weight=0;
+            const auto* norms=static_cast<const float*>([(id<MTLBuffer>)r.norm contents]);
+            if (norms) for (unsigned t=0;t<m;++t) {
+                require35(std::isfinite(norms[t]) && norms[t]>=0,"invalid layer norm");
+                total_norm+=norms[t];
+            }
             if (selected) {
                 for (unsigned j=0;j<n;++j) require35(stats[Experts+j]<m*8,"invalid routed slot index");
                 if (!r.skip) {
                     const auto* truth=static_cast<const __fp16*>([(id<MTLBuffer>)r.reference contents]);
+                    const auto* prob=static_cast<const float*>([(id<MTLBuffer>)r.weights contents]);
+                    // For a single routed expert each selected token occurs once.
+                    // The metric is for this layer only, before the subsequent residual.
+                    bool visited[2048]={};
                     for (unsigned j=0;j<n;++j) {
+                      const unsigned token=stats[Experts+j]/8;
+                      const double w=prob[j];
+                      require35(!visited[token] && w>=0 && w<=1.00001,"bad or duplicate routing weight");
+                      visited[token]=true; max_weight=std::max(w,max_weight);
+                      double row_error=0;
                       const auto* got=static_cast<const __fp16*>([(id<MTLBuffer>)r.out_plane(j/height) contents]);
                       for (unsigned k=0;k<Channels;++k) {
                         const double a=truth[size_t(j)*Channels+k];
                         const double b=double(__fp16(double(got[size_t(k)*r.out_stride+j%height])/double(1u<<r.gain)));
                         const double diff=a-b;
                         ref+=a*a;
-                        sq+=diff*diff;
+                        row_error+=diff*diff;
                         maxdiff=std::max(maxdiff,std::abs(diff));
                       }
+                      sq+=row_error;
+                      weighted+=row_error*w*w;
+                      if (norms[token]>0) peak=std::max(peak,std::sqrt(row_error*w*w/norms[token]));
+                      else require35(row_error*w*w==0,"undefined weighted relative error");
                     }
                     require35(std::isfinite(ref) && std::isfinite(sq),"nonfinite shadow output");
                 }
@@ -359,7 +384,9 @@ void Ht35Bridge::finish() {
             records+=summary;
             lane->producer=nil; lane->joiner=nil;
             if (!r.skip && selected) {
-                std::snprintf(summary,sizeof(summary)," sq=%.12g ref=%.12g max=%.9g",sq,ref,maxdiff);
+                std::snprintf(summary,sizeof(summary),
+                    " sq=%.12g ref=%.12g max=%.9g weighted=%.12g total_norm=%.12g peak=%.9g max_weight=%.9g",
+                    sq,ref,maxdiff,weighted,total_norm,peak,max_weight);
                 records+=summary;
             }
             records+="\n";

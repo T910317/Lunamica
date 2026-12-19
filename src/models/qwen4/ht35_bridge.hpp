@@ -22,6 +22,7 @@ public:
     // encoder. Both expert paths must finish before reduction.
     void wait(id<MTLCommandBuffer> cb, unsigned layer, unsigned slot);
     void scatter(Moe& moe, id<MTLComputeCommandEncoder> enc, unsigned count, unsigned layer, unsigned slot);
+    void reference_norm(Moe& moe, id<MTLComputeCommandEncoder> enc, id y, unsigned count, unsigned layer, unsigned slot);
     void finish();
     void abandon() noexcept;
 private:

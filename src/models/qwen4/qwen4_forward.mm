@@ -704,6 +704,7 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
                 q4m::barrier(enc);
                 moe.encode_reduce(enc, ys[c], Mc[c]);
                 q4m::barrier(enc);
+                if (ht35) ht35->reference_norm(moe, enc, ys[c], Mc[c], unsigned(li), unsigned(c));
             } else {
                 moe.encode(enc, L.moe, xs[c], ys[c], Mc[c]);
                 q4m::barrier(enc);
@@ -1091,6 +1092,7 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
             q4m::barrier(enc);
             moe.encode_reduce(enc, ys[c], Mc[c]);
             q4m::barrier(enc);
+            if (ht35) ht35->reference_norm(moe, enc, ys[c], Mc[c], unsigned(li), unsigned(c));
         } else {
             moe.encode(enc, L.moe, xs[c], ys[c], Mc[c]);
             q4m::barrier(enc);
