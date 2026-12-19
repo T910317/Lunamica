@@ -1,4 +1,6 @@
 //! The Finder app and terminal share a single local-only launch policy.
+#[path = "ht35.rs"]
+mod ht35;
 use super::{configure, Profile};
 use std::{
     collections::BTreeMap,
@@ -15,6 +17,8 @@ use std::{
 
 const HELP: &str = "lunamica local --model DIR [--adapter PEFT_DIR] [--mode gpu|ane|baseline]
                 [--context 32768|65536|131072|196608] [--port 8089] [--documents]
+                [--ht35 census|shadow/128/32/0:7|split/128/32/0:7]
+--ht35 requires --mode ane. Format: mode/rows/min/layer:expert[,layer:expert].
 --documents enables up to four in-memory checkpoints for single-turn lookups.
 Qwen4 MoE, loopback only. Default: GPU, 32K, KV16. ANE needs mixed
 6/8-bit weights and an output PEFT. No model download or external service.";
@@ -38,6 +42,7 @@ struct Local {
     context: u32,
     port: u16,
     documents: bool,
+    ht35: Option<String>,
 }
 
 impl Local {
@@ -52,7 +57,7 @@ impl Local {
             }
             if !matches!(
                 key,
-                "--model" | "--adapter" | "--mode" | "--port" | "--context"
+                "--model" | "--adapter" | "--mode" | "--port" | "--context" | "--ht35"
             ) {
                 return Err(invalid(HELP));
             }
@@ -86,6 +91,14 @@ impl Local {
                 "使用 NPU 需要 6/8-bit 模型和輸出層補丁，請選擇補丁或改用 GPU。",
             ));
         }
+        let ht35 = text("--ht35")?.map(str::to_owned);
+        if let Some(plan) = &ht35 {
+            if mode != Mode::Ane || !ht35::valid(plan) {
+                return Err(invalid(
+                    "HT35 需要 --mode ane，請核對模式、容量、門檻與專家編號。",
+                ));
+            }
+        }
         let context = match text("--context")?.unwrap_or("32768") {
             "32768" => 32768,
             "65536" => 65536,
@@ -106,6 +119,7 @@ impl Local {
             context,
             port,
             documents,
+            ht35,
         })
     }
 
@@ -210,6 +224,9 @@ impl Local {
             "--no-ane-share",
         ]);
         if self.mode == Mode::Ane {
+            if let Some(plan) = &self.ht35 {
+                cmd.env("LUNAMICA_HT35", plan);
+            }
             // A stable directory per canonical path. The backend separately checks
             // the model fingerprint, layout, pack slots and digests before reuse.
             let id = self
@@ -302,7 +319,8 @@ mod tests {
     }
     fn options(input: &[&str]) -> (Vec<String>, BTreeMap<String, String>) {
         let mut cmd = Command::new("mometal");
-        cmd.env("LUNAMICA_MIXED_ANE", "stale")
+        cmd.env("LUNAMICA_HT35", "stale")
+            .env("LUNAMICA_MIXED_ANE", "stale")
             .env("LUNAMICA_OUTPUT_PEFT", "other");
         read(input)
             .unwrap()
@@ -321,6 +339,40 @@ mod tests {
             })
             .collect();
         (args, vars)
+    }
+    #[test]
+    fn ht35_requires_explicit_ane_and_valid_routes() {
+        let flags = [
+            "--model",
+            "x",
+            "--adapter",
+            "a",
+            "--mode",
+            "ane",
+            "--ht35",
+            "split/128/32/3:41",
+        ];
+        let (_, vars) = options(&flags);
+        assert_eq!(vars["LUNAMICA_HT35"], "split/128/32/3:41");
+        assert!(read(&["--model", "x", "--ht35", "census"]).is_err());
+        for spec in [
+            "",
+            "split/32/2/2:3",
+            "split/128/0/3:4",
+            "split/128/1/1:256",
+            "shadow/128/1/1:3,1:6",
+            "split/128/1/40:0",
+            "split/128/1/1:1,",
+        ] {
+            let mut args = flags;
+            args[7] = spec;
+            assert!(read(&args).is_err(), "{spec}");
+        }
+        let mut args = flags;
+        args[7] = "census";
+        assert!(read(&args).is_ok());
+        let (_, off) = options(&flags[..6]);
+        assert!(!off.contains_key("LUNAMICA_HT35"));
     }
     #[test]
     fn local_only() {

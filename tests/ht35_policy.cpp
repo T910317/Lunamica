@@ -1,0 +1,24 @@
+#include "../src/models/qwen4/ht35_policy.hpp"
+#include <cstdio>
+#include <stdexcept>
+
+int main() {
+    using q4m::Ht35Plan;
+    auto test = [](bool ok) { if (!ok) throw std::runtime_error("bad HT35 policy"); };
+    auto census = Ht35Plan::parse("census", 40);
+    test(census.census && !census.split && census.rows == 0);
+    auto s = Ht35Plan::parse("split/128/33/0:255,39:0", 40);
+    test(s.split && s.expert[39] == 0 && s.expert[0] == 255 && s.expert[38] == -1);
+    test(!s.eligible(0) && !s.eligible(32) && s.eligible(33) && s.eligible(128) && !s.eligible(129));
+    auto p = Ht35Plan::parse("shadow/64/1/2:9", 40);
+    test(!p.split && !p.census && p.expert[2] == 9 && p.eligible(1));
+    for (auto bad : {"", "split", "shadow/64/0/0:0", "shadow/64/65/0:0", "shadow/128/1/40:5",
+                     "split/128/1/0:256", "split/128/1/1:0,1:1", "split/0/1/0:1", "split/33/1/2:3",
+                     "census/", "split/128/1/0:-1", "split/128/1/0:1,", "split/128/1/1:1/s",
+                     "split/128/1/1:1x", "split/128/1/1:2:3", "split/128/1/", "split/512/2/2:1,,1:3",
+                     "shadow/64/1/0:2,1:3,2:6,3:0,4:1,5:2,6:2,7:4,8:6"}) {
+        try { (void)Ht35Plan::parse(bad,40); } catch (const std::invalid_argument&) { continue; }
+        throw std::runtime_error(bad);
+    }
+    std::puts("PASS HT35 plan, overflow, threshold and expert isolation");
+}
