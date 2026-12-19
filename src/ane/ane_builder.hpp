@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -60,6 +62,11 @@ bool verify_ane_pack_matches_model(const std::string& model_dir,
 // order. It is written as <out_dir>/<name>_<format>.mlmodelc (input "x", output "y"), targeting iOS18 (macOS 15+).
 enum class AnePackKind : uint8_t { Linear = 0, SwigluMlp = 1 };
 
+struct AneRoutedExpert {
+    uint32_t layer;
+    uint32_t expert;
+};
+
 struct AneLinearPack {
     std::string name;                  // bundle stem, e.g. "L0_in", "L0_out", "L0_sh"
     std::vector<std::string> tensors;  // Linear: stacked output rows; SwigluMlp: {gate, up, down}
@@ -67,6 +74,7 @@ struct AneLinearPack {
     uint32_t out = 0;                  // output rows (filled in by the builder)
     uint32_t mid = 0;                  // SwigluMlp intermediate channels (filled in by the builder)
     AnePackKind kind = AnePackKind::Linear;
+    std::optional<AneRoutedExpert> routed; // Only qwen4_ane_routed_pack selects a 3-D expert slice.
 };
 
 struct AneLinearBuildOptions {
@@ -82,13 +90,18 @@ struct AneLinearBuildOptions {
 // True for the formats build_ane_linear_packs writes: f16, i8.
 bool is_ane_linear_format(const std::string& format);
 
-// Builds the packs from MLX 4-bit (or unquantized) safetensors. Bundles whose build metadata matches are kept.
+// Builds MLX 4-bit, unquantized or opt-in mixed Qwen4 packs. Bundles whose build metadata matches are kept.
 // res.total_layers counts packs.
 AneBuildResult build_ane_linear_packs(const AneLinearBuildOptions& opts);
 
 // The prefill projection packs of a Qwen4 (qwen4_moe) model per decoder layer i: "L<i>_in" (GDN in_proj_qkv+z or
 // attention q+k+v[+index_qk_proj]) and "L<i>_sh" (fused SwiGLU shared_expert). Empty for other models.
 std::vector<AneLinearPack> qwen4_ane_linear_packs(const std::string& model_dir);
+
+// One explicit Qwen4 switch_mlp slice (zero-based layer and expert), named L<layer>_e<expert>.
+// Build and verify validate the selection. Requires native MLX Q6 g64, LUNAMICA_MIXED_ANE=1 and f16.
+// Use a separate output directory for the complete selection. The default adds "-ht35-routed".
+AneLinearPack qwen4_ane_routed_pack(uint32_t layer, uint32_t expert);
 
 // Bytes of the weights in qwen4_ane_linear_packs(model_dir) at `format` (0 when they cannot be read).
 uint64_t qwen4_ane_linear_pack_bytes(const std::string& model_dir, const std::string& format);
