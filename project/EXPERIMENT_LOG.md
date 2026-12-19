@@ -1,5 +1,12 @@
 # 實驗日誌
 
+<!-- ht35 -->
+## HT35　2026-12-20
+
+[實驗條件、逐題證據及結論](../docs/research/ht35/README.md)。R2 六個順序比對實際分流、設了開關卻零分流及原有 GPU + ANE。R7 將小批次 GPU 工作和路由分開。R8 針對 BM64 加入兩項調整，R9 加入共同受控的 Core ML 佇列。R10 加入回填計數、取消期限和可選末層最佳化，重跑八份題本與四種條件。各組均以同版本基準為主，沒有合併不同機器的耗時。
+
+[量測規則](../docs/research/ht35/protocol.md) · [逐筆核對](../docs/research/ht35/verify.py) · [裝置與誤差](../docs/research/ht35/placement.json)
+
 ## 0.2.0-alpha.1
 
 在 M4 Max 使用相同混合精度權重、補丁、上下文與 KV 精度，分開衡量初次讀取、文件重用、改稿、工具、程式及繁中短句。公開[合成資料與核對程式](../docs/research/alpha1/README.md)。另以合成權重驗證 App 用戶端和封裝完整性，測試做法見[桌面文件](../docs/development/macos.md)。

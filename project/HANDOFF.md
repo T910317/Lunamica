@@ -1,5 +1,8 @@
 # 接手方式
 
+<!-- ht35 -->
+本機研究線以 HT35 為準。先讀 [實驗結果](../docs/research/ht35/README.md)，執行 `python3 -B docs/research/ht35/verify.py`。實機工作必須重新確認授權、空檔及回退。基準 GPU + ANE 已包含投影及共享專家。38K 分流比較必須把額外成本與 W 相比。
+
 讀取 [目前狀態](CURRENT_STATUS.md)、[前次實驗](EXPERIMENT_LOG.md)、[已知反例](FAILED_APPROACHES.md) 和 [下一步](NEXT_STEPS.md)。核對 git status、所在分支、完整 SHA 及本地工具鏈。先從 [來源核對](../UPSTREAM.md) 和免模型測試開始。
 
 實機實驗請從 [基準指引](../benchmarks/lunamica/README.md) 啟動獨立的本機服務，將原始日誌保留在受控位置。重跑前檢查機器當下工作、權重和設定。舊實驗不構成新環境的操作授權。公開資料只收錄篩選後的合成題結果。原生後端從 git 歷史可取得，無須重用之前的編譯資料夾。

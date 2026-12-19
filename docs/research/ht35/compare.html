@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';base-uri 'none';connect-src 'none'">
+<title>Lunamica HT35 · M4 Max 實測</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f7f7f2,#141a1a);--ink:light-dark(#172f32,#edf3ed);--shade:light-dark(#526569,#b2c4c7);--rule:light-dark(#ced7d3,#425457);--accent:light-dark(#056a5c,#7fe2bc);--warn:light-dark(#ad402c,#ff9987);--soft:color-mix(in srgb,var(--accent) 8%,var(--bg))}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,"PingFang TC",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:970px;padding:26px clamp(16px,5vw,54px) 56px;margin:auto}
+header,.row,.score,.controls{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:10px 20px}
+header{align-items:center;border-bottom:1px solid var(--rule);padding-bottom:17px}
+header b{font-size:19px;letter-spacing:-.02em}
+small,.quiet,footer{font-size:14px;color:var(--shade)}
+h1{font-size:clamp(28px,4.1vw,40px);line-height:1.27;letter-spacing:-.02em;margin:27px 0 6px}
+p{margin:0 0 12px}
+h2{font-size:19px;margin:26px 0 8px}
+code,header span{font:13px/1.5 ui-monospace,monospace}
+.controls{margin:22px 0 18px;padding:16px 0;border-block:1px solid var(--rule);gap:14px}
+label{color:var(--shade);font-size:14px;display:grid;gap:4px;min-width:0;flex:1 1 230px}
+select{width:100%;font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:6px;min-height:44px;padding:7px 9px}
+.score{justify-content:start;gap:16px 42px;padding:2px 0 18px}
+.score div{display:grid}
+.score b{font-size:clamp(23px,4.5vw,36px);line-height:1.28;letter-spacing:-.03em}
+.pos{color:var(--accent)}.neg{color:var(--warn)}
+#decision{padding:12px 16px;border-left:3px solid var(--accent);background:var(--soft);margin-bottom:10px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+td,th{text-align:right;font-weight:400;padding:9px 0 9px 16px;border-bottom:1px solid var(--rule)}
+th:first-child,td:first-child{padding-left:0;text-align:left}
+thead th{font-size:13px;color:var(--shade)}
+tbody th{white-space:nowrap}
+td.track{width:38%;padding-inline:20px 2px}
+.axis{position:relative;height:15px;background:linear-gradient(90deg,transparent calc(50% - .5px),var(--rule) calc(50% - .5px),var(--rule) calc(50% + .5px),transparent calc(50% + .5px))}
+.bar{position:absolute;top:3px;height:9px;border-radius:1px;background:currentColor}
+.axistext{display:flex;justify-content:space-between;font-size:12px}
+#readout{margin-top:8px}
+details{margin-top:24px;border-block:1px solid var(--rule);padding:12px 0}
+summary{font-weight:600;min-height:36px;line-height:36px}
+details p{font-size:14px;color:var(--shade);margin:7px 0}
+footer{margin-top:22px;overflow-wrap:anywhere}
+.tag{letter-spacing:.05em}
+@media(max-width:610px){table{font-size:13px}.nt{display:none}td,th{padding-left:7px}td.track{width:26%;padding-inline:9px 0}.axistext{font-size:11px;justify-content:center}.axistext span:first-child,.axistext span:last-child{display:none}.score{gap:10px 20px}.score small{font-size:12px}.score b{font-size:24px}header span{font-size:12px}}
+@media(max-width:380px){.score{gap:10px 16px}.score b{font-size:21px}td.track{width:17%}td,th{padding-left:4px}thead th{font-size:12px}body{font-size:15px}}
+@media print{main{padding:0}.bar{print-color-adjust:exact}.controls{margin:8px 0}h1{margin-top:12px}tr{break-inside:avoid}}
+</style>
+</head>
+<body>
+<main>
+<header><b>Lunamica <span class="pos">HT35</span></b><span>2026.12.20　/　939dcec　/　arm64</span></header>
+<h1>38K 冷讀，哪一步真的省時間？</h1>
+<p class="quiet">M4 Max · 128 GiB · Qwen4-35B-A3B Heretic · MLX 6/8-bit · v3.2 PEFT · KV16</p>
+<p>先調整 GPU 分塊，八輪首字都提早了。再分流一個專家，速度沒有穩定改善。</p>
+<div class="controls">
+<label>比較基準<select id="base" aria-label="比較基準"><option value="a">A　原有 GPU + ANE</option><option value="w">W　GPU 分塊優化</option></select></label>
+<label>候選版本<select id="candidate" aria-label="候選版本"><option value="w">W　GPU 分塊優化</option><option value="s">S　W 加專家分流</option><option value="u">U　W 略過未用末層輸出</option></select></label>
+</div>
+<section aria-live="polite">
+<div class="score">
+<div><small>配對速度提升</small><b id="gain">—</b></div>
+<div><small>首字省時中位數</small><b id="savings">—</b></div>
+<div><small>較快的輪次</small><b id="wins">—</b></div>
+</div>
+<p id="decision"></p>
+</section>
+<h2>同一輪、相同輸入、相同回覆</h2>
+<table aria-label="八輪首字秒數與節省秒數">
+<thead><tr><th>輪次</th><th class="nt">輸入 token</th><th id="baseHead"></th><th id="candHead"></th><th class="track"><div class="axistext"><span>變慢</span><span>0</span><span>變快</span></div></th><th>省下秒數</th></tr></thead>
+<tbody id="paired"></tbody>
+</table>
+<p id="readout" class="quiet"></p>
+<h2>同一模型開到 192K</h2>
+<table aria-label="196544 token 單次長文查表"><thead><tr><th>R10 條件</th><th>冷讀首字</th><th>改稿首字</th></tr></thead><tbody id="cap"></tbody></table>
+<p class="quiet">每種條件各一組。輸入 196,544 個 token，改稿重用 190,464 個。兩次查表皆正確。</p>
+<details><summary>怎麼量，如何判讀</summary>
+<p>每輪四種設定均以獨立程序啟動，先做無關的短題。八輪的執行順位均衡，原文快取命中為零。首字從送出請求算到第一段可見文字。圖中每列都有共同的零點，同一選擇下共用尺度。</p>
+<p>每輪速度提升為基準秒數除以候選秒數再減一，轉成百分比後取八輪中位數。首字省時為逐輪秒數相減後取中位數。2% 是事先訂的工程門檻。八份題本同屬查表，樣本不足以代表所有任務。</p>
+<p>十二題額外長文測試的四組回覆摘要逐題相同，嚴格通過 7/12，工具呼叫 4/4。這些一致性資料不能證明所有模型能力等價。S 在八輪實際交給 Core ML 14,855 筆，屬實驗選項。U 僅省去不再被後續步驟讀取的運算。</p>
+</details>
+<footer>離線實測資料　·　docs/research/ht35/trace.json<br>核心版本 939dcecd7906eba5c5a3dfef5dc164d87a2c9ce2</footer>
+<noscript>要切換基準，請啟用本機 JavaScript。原有分工中位 13.911 秒，GPU 優化為 12.956 秒。</noscript>
+</main>
+<script id="results" type="application/json">{"pairs":[{"n":37942,"a":13.922322,"w":12.87043,"u":12.808762,"s":12.903117},{"n":37921,"a":13.964899,"w":12.973355,"u":12.787503,"s":12.838662},{"n":37930,"a":13.886875,"w":12.954711,"u":12.733266,"s":13.006347},{"n":37920,"a":13.89387,"w":12.855337,"u":12.8165,"s":12.987936},{"n":37910,"a":13.861678,"w":12.89297,"u":12.82038,"s":12.909596},{"n":37955,"a":13.978666,"w":12.957746,"u":12.805919,"s":13.070198},{"n":37898,"a":13.899227,"w":12.972052,"u":12.716335,"s":12.891718},{"n":37919,"a":13.977831,"w":13.005182,"u":12.806221,"s":12.868789}],"caps":{"a":[76.742824,2.616337],"w":[72.236326,2.432984],"u":[71.419268,2.419066],"s":[72.598336,2.45258]}}</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const data=JSON.parse($("results").textContent);
+const med=v=>{const t=v.slice().sort((a,b)=>a-b);return (t[3]+t[4])/2};
+function signed(x,n){return (x>0?"+":x<0?"−":"")+Math.abs(x).toFixed(n)}
+const tone=x=>x>0?"pos":x<0?"neg":"";
+function render(){
+ const a=$("base").value;
+ $("candidate").options[0].disabled=a==="w";
+ if(a===$("candidate").value)$("candidate").value="s";
+ const b=$("candidate").value;
+ const rows=data.pairs;
+ const times=rows.map(r=>r[a]-r[b]);
+ const gain=rows.map(r=>100*(r[a]/r[b]-1));
+ const g=med(gain),s=med(times);
+ $("gain").textContent=signed(g,2)+"%";
+ $("gain").className=tone(g);
+ $("savings").textContent=signed(s,3)+" 秒";
+ $("wins").textContent=times.filter(v=>v>0).length+" / 8";
+ $("baseHead").textContent=a.toUpperCase()+" 秒";
+ $("candHead").textContent=b.toUpperCase()+" 秒";
+ const scale=Math.ceil(Math.max(...times.map(Math.abs))*10)/10;
+ $("paired").innerHTML=rows.map((r,i)=>{
+   const v=times[i],w=50*Math.abs(v)/scale,left=v<0?50-w:50;
+   return '<tr><th scope="row">0'+(i+1)+'</th><td class="nt">'+r.n.toLocaleString("en-US")+'</td><td>'+r[a].toFixed(3)+'</td><td>'+r[b].toFixed(3)+'</td><td class="track"><div class="axis" aria-hidden="true"><span class="bar '+tone(v)+'" style="width:'+w+'%;left:'+left+'%"></span></div></td><td class="'+tone(v)+'">'+signed(v,3)+'</td></tr>';
+ }).join("");
+ $("readout").textContent="每側刻度 "+scale.toFixed(1)+" 秒　·　配對提升範圍 "+signed(Math.min(...gain),2)+"% 至 "+signed(Math.max(...gain),2)+"%";
+ $("decision").textContent=a==="w"?(b==="s"?"分流有時更慢，未達額外 2% 的門檻。":"八輪都更快，單獨增幅仍小於 2%。"):(b==="w"?"建議先試這組。原有 ANE 投影與共享專家保持啟用。":"這是包含 GPU 改動的總收益。將比較基準改為 W，可單獨檢查額外效果。");
+}
+$("cap").innerHTML=["a","w","s","u"].map((k,i)=>'<tr><th scope="row">'+["A　原有分工","W　GPU 優化","S　另加分流","U　略過未用輸出"][i]+'</th><td>'+data.caps[k][0].toFixed(3)+' 秒</td><td>'+data.caps[k][1].toFixed(3)+' 秒</td></tr>').join("");
+$("base").addEventListener("change",render);
+$("candidate").addEventListener("change",render);
+render();
+</script>
+</body></html>

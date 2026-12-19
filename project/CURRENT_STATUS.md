@@ -1,4 +1,13 @@
-# v0.2.0-alpha.1
+# Lunamica HT35
+
+<!-- ht35 -->
+**目前目標為 HT35。** 在 M4 Max 以同一組原生 Heretic 6/8-bit、v3.2 PEFT、KV16、192K 上限，驗證哪些 MoE 工作分配給 GPU、Core ML 後能縮短實際等待，且不損及工具、程式、繁中與長文品質。38K 冷讀 4,000 token/s、首字 9.5 秒，滿窗測例 55 秒，解碼 120 token/s 為研究目標，尚未達成。
+
+[HT35 報告](../docs/research/ht35/README.md) · [驗算及回退](../docs/research/ht35/protocol.md)
+
+核心測試版本 `939dcecd7906eba5c5a3dfef5dc164d87a2c9ce2`。只建議隔離試用 `--ht35-tail --ht35-wide`。同版八輪 38K 配對中位提升 7.58%。獨立啟用路由專家分流的額外增速未達門檻。保留所有原有預設及 HT34 的獨立狀態，不在這次混入快照淘汰策略。
+
+## 公開基底 v0.2.0-alpha.1
 
 本版提供 [Mac App](../macos/QuickStart.txt)、[本機 CLI](../docs/development/local.md)、可關閉的長文 Core ML 分工與四份文件查表快照。程式、效能及品質的驗收範圍見[本版紀錄](../docs/research/alpha1/README.md)。正式路由、未完成的其他排程支線、網頁後台和重跑中段層均不在這次發版範圍。
 

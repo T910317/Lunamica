@@ -1,4 +1,9 @@
-# Lunamica · 月雲母
+# Lunamica
+
+<!-- ht35 -->
+**本機研究分支**　[HT35　M4 Max 混合 MoE 的效果及限制](docs/research/ht35/README.md) · [重現方法](docs/research/ht35/protocol.md)
+
+這條分支加入可關閉的 Metal 分塊和 Core ML 專家分流。原有下載連結指向公開版 v0.2.0-alpha.1。本機 HT35 實驗未發布。
 
 **讓每個人都玩得起 Local AI。**
 
