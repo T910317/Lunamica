@@ -18,7 +18,9 @@ use std::{
 const HELP: &str = "lunamica local --model DIR [--adapter PEFT_DIR] [--mode gpu|ane|baseline]
                 [--context 32768|65536|131072|196608] [--port 8089] [--documents]
                 [--ht35 census|shadow/128/32/0:7|split/128/32/0:7]
---ht35 requires --mode ane. Format: mode/rows/min/layer:expert[,layer:expert][@gain].
+                [--ht35-down-tg 64|128|256]
+--ht35 requires --mode ane. Modes: shadow, cpu (shadow only), split.
+Format: mode/rows/min/layer:expert[,layer:expert][@gain].
 Rows: 64..512 by 16 or 1024/1536/2048. Optional power-of-two gain exponent: 3,5,7.
 --documents enables up to four in-memory checkpoints for single-turn lookups.
 Qwen4 MoE, loopback only. Default: GPU, 32K, KV16. ANE needs mixed
@@ -44,6 +46,7 @@ struct Local {
     port: u16,
     documents: bool,
     ht35: Option<String>,
+    down: Option<String>,
 }
 
 impl Local {
@@ -58,7 +61,13 @@ impl Local {
             }
             if !matches!(
                 key,
-                "--model" | "--adapter" | "--mode" | "--port" | "--context" | "--ht35"
+                "--model"
+                    | "--adapter"
+                    | "--mode"
+                    | "--port"
+                    | "--context"
+                    | "--ht35"
+                    | "--ht35-down-tg"
             ) {
                 return Err(invalid(HELP));
             }
@@ -92,6 +101,13 @@ impl Local {
                 "使用 NPU 需要 6/8-bit 模型和輸出層補丁，請選擇補丁或改用 GPU。",
             ));
         }
+        let down = text("--ht35-down-tg")?.map(str::to_owned);
+        if down
+            .as_deref()
+            .is_some_and(|s| mode == Mode::Baseline || !matches!(s, "64" | "128" | "256"))
+        {
+            return Err(invalid("請選擇 64、128 或 256，基準模式不開啟這項實驗。"));
+        }
         let ht35 = text("--ht35")?.map(str::to_owned);
         if let Some(plan) = &ht35 {
             if mode != Mode::Ane || !ht35::valid(plan) {
@@ -121,6 +137,7 @@ impl Local {
             port,
             documents,
             ht35,
+            down,
         })
     }
 
@@ -164,6 +181,9 @@ impl Local {
             .env("LUNAMICA_REQUIRE_REPLY_ROOM", "1")
             .env("MOMETAL_NO_BINARCHIVE", "1")
             .env("MOMETAL_NO_TILE_CACHE", "1");
+        if let Some(tg) = &self.down {
+            cmd.env("LUNAMICA_HT35_DOWN_TG", tg);
+        }
         let baseline = self.mode == Mode::Baseline;
         configure(cmd, if baseline { Profile::Off } else { Profile::V5b });
         if !baseline {
@@ -320,7 +340,8 @@ mod tests {
     }
     fn options(input: &[&str]) -> (Vec<String>, BTreeMap<String, String>) {
         let mut cmd = Command::new("mometal");
-        cmd.env("LUNAMICA_HT35", "stale")
+        cmd.env("LUNAMICA_HT35_DOWN_TG", "stale")
+            .env("LUNAMICA_HT35", "stale")
             .env("LUNAMICA_MIXED_ANE", "stale")
             .env("LUNAMICA_OUTPUT_PEFT", "other");
         read(input)
@@ -340,6 +361,25 @@ mod tests {
             })
             .collect();
         (args, vars)
+    }
+    #[test]
+    fn decode_geometry_is_opt_in() {
+        let (_, v) = options(&["--model", "x", "--ht35-down-tg", "256"]);
+        assert_eq!(v["LUNAMICA_HT35_DOWN_TG"], "256");
+        let (_, v) = options(&["--model", "x"]);
+        assert!(!v.contains_key("LUNAMICA_HT35_DOWN_TG"));
+        for t in ["-1", "32", "192", "512"] {
+            assert!(read(&["--model", "x", "--ht35-down-tg", t]).is_err());
+        }
+        assert!(read(&[
+            "--model",
+            "x",
+            "--ht35-down-tg",
+            "128",
+            "--mode",
+            "baseline"
+        ])
+        .is_err());
     }
     #[test]
     fn ht35_requires_explicit_ane_and_valid_routes() {

@@ -12,6 +12,8 @@ int main() {
     test(!s.eligible(0) && !s.eligible(32) && s.eligible(33) && s.eligible(128) && !s.eligible(129));
     auto p = Ht35Plan::parse("shadow/64/1/2:9", 40);
     test(!p.split && !p.census && p.expert[2] == 9 && p.eligible(1));
+    auto cpu=Ht35Plan::parse("cpu/128/1/0:7",40);
+    test(cpu.cpu && !cpu.census && !cpu.split);
     auto h=Ht35Plan::parse("split/2048/512/6:35@5",40);
     test(h.blocks()==4 && h.gain==5 && h.eligible(1792) && !h.eligible(511));
     test(Ht35Plan::parse("shadow/1536/1/1:0",40).blocks()==3);

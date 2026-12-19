@@ -19,7 +19,7 @@ pub(super) fn valid(value: &str) -> bool {
         }
     };
     let mut fields = value.splitn(4, '/');
-    let (Some("shadow" | "split"), Some(rows), Some(min), Some(pairs)) = (
+    let (Some("shadow" | "cpu" | "split"), Some(rows), Some(min), Some(pairs)) = (
         fields.next(),
         fields.next().and_then(number),
         fields.next().and_then(number),
