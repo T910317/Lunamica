@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Opt-in integration check. Build the Swift probe first and pass its path as argv[1]."""
+import hashlib
 import json
 import math
 from collections import Counter
@@ -48,8 +49,12 @@ def main(binary):
     with tempfile.TemporaryDirectory() as tmp:
         path = fixture(Path(tmp))
         for options in (["--runs", "1"], ["--compare", "--runs", "0"],
-                        ["--compare", "--warmup", "-1"], ["--compare", "--compare"]):
+                        ["--compare", "--warmup", "-1"], ["--compare", "--compare"],
+                        ["--only", "gpu"], ["--compare", "--only", "cpu"],
+                        ["--only", "cpu", "--only", "ane"], ["--only", "ane", "--runs", "1001"]):
             assert invoke(64, path, *options)["status"] == "invalid_arguments"
+        plan_only = invoke(0, path)
+        assert "trial" not in plan_only and "comparison" not in plan_only
         result = invoke(0, path, "--compare", "--warmup", "1", "--runs", "2")
         assert path.is_dir() and result["status"] == "ok"
         assert result["hardware_utilization_measured"] is False
@@ -77,7 +82,31 @@ def main(binary):
         assert output["nonfinite_pairs"] == 0 and output["max_abs_error"] < 0.001
         # silu(x)*x for x in [-1/8, 1/8) is small and nonzero for this seed.
         assert 0.007 < output["max_abs_cpu"] < 0.009
-        print(json.dumps(result, sort_keys=True))
+        singles = {}
+        for flag, units in (("cpu", "cpuOnly"), ("ane", "cpuAndNeuralEngine")):
+            current = invoke(0, path, "--only", flag, "--runs", "3", "--warmup", "1")
+            assert current["status"] == "ok" and "comparison" not in current
+            run = current["trial"]
+            assert run["compute_units"] == current["plan"]["compute_units"] == units
+            assert run["inputs"] == compare["inputs"]
+            assert len(run["warmup_ms"]) == 1 and len(run["samples_ms"]) == 3
+            assert run["all_finite"] and run["distinct_outputs"] == 3
+            assert run["median_ms"] == sorted(run["samples_ms"])[1]
+            assert math.isclose(run["sum_ms"], sum(run["samples_ms"]))
+            assert run["wall_ms"] >= run["sum_ms"] > 0
+            assert math.isclose(run["wall_ms"], (run["end_uptime_ns"] - run["start_uptime_ns"]) / 1e6)
+            assert len(run["last_input_sha256"]) == len(run["last_output_sha256"]) == 64
+            assert run["outputs"][0]["count"] == 512 and run["outputs"][0]["max_abs"] > 0
+            singles[flag] = run
+        # Independently reconstruct pass index 3 for our contiguous 512-element fixture.
+        state = 35 + 3
+        values = [4 / 16384]
+        for _ in range(511):
+            state = (state * 1664525 + 1013904223) & 0xffffffff
+            values.append(((state >> 24) - 128) / 1024)
+        expected = hashlib.sha256(struct.pack("<512e", *values)).hexdigest()
+        assert singles["cpu"]["last_input_sha256"] == singles["ane"]["last_input_sha256"] == expected
+        print(json.dumps({"compare": result, "single": singles}, sort_keys=True))
 
 
 if __name__ == "__main__":

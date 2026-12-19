@@ -1,9 +1,10 @@
 // Standalone macOS 15+ probe. See ht35_compute.md for the measurement boundaries.
 import CoreML
+import CryptoKit
 import Foundation
 
 typealias JSON = [String: Any]
-private let usage = "ht35_compute MODEL.{mlmodel,mlpackage,mlmodelc} [--compare [--warmup N] [--runs N]]"
+private let usage = "ht35_compute MODEL.{mlmodel,mlpackage,mlmodelc} [--compare | --only cpu|ane] [--warmup N] [--runs N]"
 
 enum Failure: Error {
     case invalid(String), unsupported(String), mismatch(String)
@@ -12,6 +13,9 @@ enum Failure: Error {
 private struct Options {
     let url: URL
     let compare: Bool
+    var only: String?
+    var units: MLComputeUnits { only == "cpu" ? .cpuOnly : .cpuAndNeuralEngine }
+    var unitName: String { only == "cpu" ? "cpuOnly" : "cpuAndNeuralEngine" }
     var warmup = 2
     var runs = 5
 
@@ -24,13 +28,20 @@ private struct Options {
         while let flag = rest.popFirst() {
             guard seen.insert(flag).inserted else { throw Failure.invalid("Duplicate option: \(flag)") }
             if flag == "--compare" { continue }
-            guard compare, let value = rest.popFirst(), let n = Int(value) else { throw Failure.invalid(usage) }
+            guard let value = rest.popFirst() else { throw Failure.invalid(usage) }
+            if flag == "--only" {
+                guard !compare, value == "cpu" || value == "ane" else { throw Failure.invalid(usage) }
+                only = value
+                continue
+            }
+            guard let n = Int(value) else { throw Failure.invalid(usage) }
             switch flag {
             case "--warmup" where (0...1000).contains(n): warmup = n
             case "--runs" where (1...1000).contains(n): runs = n
             default: throw Failure.invalid(usage)
             }
         }
+        guard seen.isEmpty || compare || only != nil else { throw Failure.invalid(usage) }
         let ext = url.pathExtension.lowercased()
         guard ["mlmodel", "mlpackage", "mlmodelc"].contains(ext) else { throw Failure.invalid(usage) }
         var directory: ObjCBool = false
@@ -60,6 +71,7 @@ private func device(_ device: MLComputeDevice) -> String {
 // assignment (e.g. constants). Missing usage is never counted as CPU fallback.
 struct PlanSummary {
     let plan: MLComputePlan
+    let unitName: String
     var operations: [JSON] = []
     var counts: [String: Int] = [:]
     var costs: [String: Double] = [:]
@@ -127,7 +139,7 @@ struct PlanSummary {
     }
 
     var json: JSON {
-        ["compute_units": "cpuAndNeuralEngine", "scope": "all_reported_functions_and_blocks",
+        ["compute_units": unitName, "scope": "all_reported_functions_and_blocks",
          "placement": Self.placement(counts, incomplete: !unsupported.isEmpty),
          "cpu_preferred_despite_ane_support": cpuDespiteANESupport,
          "preferred_counts": counts, "estimated_cost_weight_by_preference": costs,
@@ -204,24 +216,140 @@ private func synthetic(_ description: MLModelDescription) throws -> (MLDictionar
     return (try MLDictionaryFeatureProvider(dictionary: features), specs)
 }
 
+// Vary the same input positions in both processes. The first scalar uniquely
+// identifies each prediction, including warm-up (up to 2000 exact FP16 values).
+func varyInput(_ x: MLMultiArray, pass: Int) throws {
+    guard x.count > 0 else { throw Failure.mismatch("Empty input") }
+    func change<T: BinaryFloatingPoint & MLShapedArrayScalar>(_ type: T.Type) {
+        x.withUnsafeMutableBufferPointer(ofType: type) { buffer, _ in
+            buffer[0] = T(pass + 1) / 16384
+            let updates = min(buffer.count - 1, 2048)
+            guard updates > 0 else { return }
+            let step = (buffer.count - 1) / updates
+            var state = UInt32(pass + 35)
+            for i in 0..<updates {
+                state = state &* 1_664_525 &+ 1_013_904_223
+                buffer[1 + i * step + pass % step] = T(Int(state >> 24) - 128) / 1024
+            }
+        }
+    }
+    switch x.dataType {
+    case .float16: change(Float16.self)
+    case .float32: change(Float.self)
+    case .double: change(Double.self)
+    default: throw Failure.unsupported("Expected floating-point input")
+    }
+}
+
+// Ignore any padding bytes. They could change even for a stale prediction.
+func inspectOutput(_ name: String, _ output: MLMultiArray, _ digest: inout SHA256) throws -> JSON {
+    guard output.count > 0 else { throw Failure.mismatch("Empty output \(name)") }
+    let type = try dtype(output.dataType)
+    var array = output
+    var step = 1
+    for (dim, stride) in zip(output.shape, output.strides).reversed() {
+        if dim.intValue > 1 && stride.intValue != step {
+            array = try MLMultiArray(shape: output.shape, dataType: output.dataType)
+            output.transfer(to: array)
+            break
+        }
+        step *= dim.intValue
+    }
+    func check<T: BinaryFloatingPoint & MLShapedArrayScalar>(_ scalar: T.Type) throws -> Double {
+        let count = array.count
+        return try array.withUnsafeBufferPointer(ofType: scalar) { buffer in
+            guard buffer.count >= count else { throw Failure.mismatch("Short output \(name)") }
+            let values = UnsafeBufferPointer(rebasing: buffer.prefix(count))
+            var peak = T.zero
+            for value in values {
+                guard value.isFinite else { throw Failure.mismatch("Non-finite output \(name)") }
+                peak = max(peak, abs(value))
+            }
+            digest.update(bufferPointer: UnsafeRawBufferPointer(values))
+            return Double(peak)
+        }
+    }
+    let peak: Double
+    switch output.dataType {
+    case .float16: peak = try check(Float16.self)
+    case .float32: peak = try check(Float.self)
+    case .double: peak = try check(Double.self)
+    default: throw Failure.unsupported("Expected floating-point output")
+    }
+    return ["name": name, "shape": output.shape, "dtype": type, "count": output.count, "max_abs": peak]
+}
+
 private func trial(_ model: MLModel, _ input: MLFeatureProvider, _ options: Options)
     throws -> (timing: JSON, outputs: MLFeatureProvider) {
     var warmup: [Double] = []
     var samples: [Double] = []
     var last: MLFeatureProvider?
+    var changing: MLMultiArray?
+    var distinct = Set<SHA256.Digest>()
+    var lastDigest: SHA256.Digest?
+    var outputs: [JSON] = []
+    var started: UInt64 = 0
+    let names = model.modelDescription.outputDescriptionsByName.keys.sorted()
+    if options.only != nil {
+        guard let first = input.featureNames.sorted().first,
+              let x = input.featureValue(for: first)?.multiArrayValue, x.count > 0 else {
+            throw Failure.unsupported("Missing synthetic input")
+        }
+        changing = x
+    }
     for i in 0..<(options.warmup + options.runs) {
+        if i == options.warmup { started = DispatchTime.now().uptimeNanoseconds }
         try autoreleasepool {
+            if let changing { try varyInput(changing, pass: i) }
             let start = DispatchTime.now().uptimeNanoseconds
             let result = try model.prediction(from: input)
             let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
             if i < options.warmup { warmup.append(ms) } else { samples.append(ms) }
+            if changing != nil {
+                var digest = SHA256()
+                outputs = try names.map { name in
+                    guard let a = result.featureValue(for: name)?.multiArrayValue else {
+                        throw Failure.mismatch("Missing output \(name) at pass \(i)")
+                    }
+                    return try inspectOutput(name, a, &digest)
+                }
+                guard outputs.contains(where: { ($0["max_abs"] as? Double ?? 0) > 0 }) else {
+                    throw Failure.mismatch("All-zero output at pass \(i)")
+                }
+                if i >= options.warmup {
+                    let key = digest.finalize()
+                    distinct.insert(key)
+                    lastDigest = key
+                }
+            }
             if samples.count == options.runs { last = result }
         }
     }
+    let ended = DispatchTime.now().uptimeNanoseconds
     guard let last else { throw Failure.mismatch("No prediction returned") }
     let sorted = samples.sorted()
     let median = (sorted[(sorted.count - 1) / 2] + sorted[sorted.count / 2]) / 2
-    return (["warmup_ms": warmup, "samples_ms": samples, "median_ms": median], last)
+    var timing: JSON = ["warmup_ms": warmup, "samples_ms": samples, "median_ms": median]
+    if let lastDigest {
+        var inputDigest = SHA256()
+        for name in input.featureNames.sorted() {
+            guard let array = input.featureValue(for: name)?.multiArrayValue else {
+                throw Failure.mismatch("Missing input \(name)")
+            }
+            _ = try inspectOutput(name, array, &inputDigest)
+        }
+        timing["last_input_sha256"] = inputDigest.finalize().map { String(format: "%02x", $0) }.joined()
+        timing["last_output_sha256"] = lastDigest.map { String(format: "%02x", $0) }.joined()
+        timing["compute_units"] = options.unitName
+        timing["start_uptime_ns"] = started
+        timing["end_uptime_ns"] = ended
+        timing["wall_ms"] = Double(ended - started) / 1e6
+        timing["sum_ms"] = samples.reduce(0, +)
+        timing["all_finite"] = true
+        timing["outputs"] = outputs
+        timing["distinct_outputs"] = distinct.count
+    }
+    return (timing, last)
 }
 
 func difference(_ name: String, _ a: MLMultiArray, _ b: MLMultiArray) throws -> JSON {
@@ -313,8 +441,8 @@ private func run() async -> Int32 {
             if !compiled { try? FileManager.default.removeItem(at: url) }
         }
         stage = "compute_plan"
-        let plan = try await MLComputePlan.load(contentsOf: url, configuration: configuration(.cpuAndNeuralEngine))
-        var summary = PlanSummary(plan: plan)
+        let plan = try await MLComputePlan.load(contentsOf: url, configuration: configuration(options.units))
+        var summary = PlanSummary(plan: plan, unitName: options.unitName)
         summary.visit(plan.modelStructure, "root")
         report["plan"] = summary.json
         guard summary.unsupported.isEmpty, !summary.operations.isEmpty else {
@@ -322,6 +450,18 @@ private func run() async -> Int32 {
         }
         if options.compare {
             try compare(url, options, &comparison, &stage)
+        } else if options.only != nil {
+            stage = "load_\(options.unitName)"
+            let model = try MLModel(contentsOf: url, configuration: configuration(options.units))
+            stage = "synthetic_inputs"
+            let (input, specs) = try synthetic(model.modelDescription)
+            stage = "predict_\(options.unitName)"
+            var timing = try trial(model, input, options).timing
+            timing["inputs"] = specs
+            report["trial"] = timing
+            guard timing["distinct_outputs"] as? Int == options.runs else {
+                throw Failure.mismatch("Repeated measured outputs despite varied inputs")
+            }
         }
     } catch Failure.invalid(let reason) {
         status = "invalid_arguments"

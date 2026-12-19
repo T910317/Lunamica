@@ -16,6 +16,22 @@ swiftc -O -parse-as-library -target arm64-apple-macosx15.0 \
 "$work/ht35_compute" "$MODEL" --compare --warmup 2 --runs 5 > "$work/compare.json"
 ```
 
+## 以獨立程序核對整機活動
+
+分兩次指定同一份本機 routed expert 套件、暖機次數及正式次數。每個程序的計算計畫和模型使用同一組設定。`--only cpu` 使用 `.cpuOnly`，`--only ane` 使用 `.cpuAndNeuralEngine`，後者仍允許 CPU。這兩種模式不能與 `--compare` 合用。
+
+```bash
+"$work/ht35_compute" "$MODEL" --only cpu --warmup 10 --runs 1000 > "$work/cpu.json"
+"$work/ht35_compute" "$MODEL" --only ane --warmup 10 --runs 1000 > "$work/ane.json"
+```
+
+每次預測都改動按名稱排序的第一個輸入。第一個純量從 1/16384 開始逐次累加 1/16384，其他最多 2048 個位置依固定序列更新。暖機也會推進序列。相同參數下，兩次執行應得到相同的 `trial.last_input_sha256`。單獨模式用於確認工作量及活動，固定輸入的數值誤差另用 `--compare`。
+
+- `trial.compute_units` 與 `plan.compute_units` 應一致。`warmup_ms` 列暖機樣本。`samples_ms`、`median_ms`、`sum_ms` 只計正式的同步預測。
+- `trial.start_uptime_ns` 到 `end_uptime_ns` 使用 `DispatchTime.now().uptimeNanoseconds`，對應正式區段的 `wall_ms`。可以按同一單調時鐘對齊外部量測。這段包含變更輸入、逐值檢查及輸出雜湊的 CPU 開銷，排除載入、暖機和最後一次的輸入雜湊。整機活動可能含其他工作，兩組都需另外記錄閒置背景。
+- 每輪核對非空、有限且至少有一個非零值。`trial.all_finite` 表示檢查通過。`trial.outputs` 列最後一次的形狀、型別、數量及最大絕對值。`last_output_sha256` 為最後一次的輸出摘要。輸入與輸出各依名稱順序串接有效元素的原始位元組，略過補齊空間。
+- `trial.distinct_outputs` 是正式樣本中相異的輸出摘要數。少於 `--runs` 時回傳結束碼 3，請檢查是否固定輸出或變動被捨入。這項檢查本身無法判定快取或硬體活動。若輸出本來就可能重複，改用 `--compare`。
+
 ## 如何讀結果
 
 - `available_devices` 列本機可用的裝置。`plan.operations` 逐項列出圖內位置、操作、輸出、支援裝置 `supported` 和偏好裝置 `preferred`。`cpu_preferred_despite_ane_support` 是支援 ANE 但偏好 CPU 的項目數。缺少裝置資訊時 `preferred` 為 `unknown`，`supported` 為 `null`。
@@ -36,12 +52,12 @@ swiftc -O -parse-as-library -target arm64-apple-macosx15.0 \
 | 0 | 成功取得計畫，若要求比對也已完成。仍可能只偏好 CPU |
 | 1 | 編譯、讀取、預測或 JSON 錯誤，參照 `failed_stage` 和 `error` |
 | 2 | 模型結構或所要求的合成比對不支援，參照 `reason` |
-| 3 | 輸出缺失、形狀或型別不合、數值或差值非有限 |
+| 3 | 輸出缺失、形狀或型別不合、數值或差值非有限，或單獨模式出現全零或重複輸出 |
 | 64 | 參數或檔案類型有誤 |
 
 ## 重現測試
 
-以下檢查不載入模型，涵蓋裝置偏好分類、不同步幅、非有限值、形狀與型別。
+以下檢查不載入模型，涵蓋裝置偏好分類、不同步幅、非有限值、形狀、型別及 2000 個不同的 FP16 序號。
 
 ```bash
 swiftc -parse-as-library -target arm64-apple-macosx15.0 -D HT35_OFFLINE_TEST \
@@ -49,7 +65,7 @@ swiftc -parse-as-library -target arm64-apple-macosx15.0 -D HT35_OFFLINE_TEST \
 "$work/offline"
 ```
 
-下列選用整合測試以 Python 3 標準函式庫在暫存目錄產生一份微型 FP16 套件，執行兩組各 1 次暖機及 2 次預測。它會檢查計畫、計時、非零輸出與誤差，裝置偏好依當下系統回報。
+下列選用整合測試以 Python 3 標準函式庫在暫存目錄產生一份微型 FP16 套件。`--compare` 兩組各跑 1 次暖機、2 次正式預測。`--only` 兩組各跑 1 次暖機、3 次正式預測。測試另以 Python 重算最後一份輸入的雜湊，核對計畫、計時、非零輸出與誤差。
 
 ```bash
 python3 -B "$src/ht35_compute_check.py" "$work/ht35_compute"
