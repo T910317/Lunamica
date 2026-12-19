@@ -12,8 +12,8 @@ inline void put16(threadgroup float* slab, uint lane, Weights v) {
 }
 
 // Same fragment order for BM32 and BM64. Each K step decodes the weights
-// once, then applies them to four or eight independent groups of rows.
-template<bool GU, bool Shared=false>
+// once, then applies them to independent eight-row groups.
+template<bool GU, bool Shared=false, uint BM32Tiles=4>
 inline void ht_project(
     const device uchar* gw, const device uchar* gs, const device uchar* gb,
     const device uchar* uw, const device uchar* us, const device uchar* ub,
@@ -26,8 +26,8 @@ inline void ht_project(
     constexpr uint tiles = 8;
     constexpr bool sh = Shared;
 #else
-    constexpr uint tiles = 4;
-    const bool sh = item.x==E;
+    constexpr uint tiles = BM32Tiles;
+    const bool sh = BM32Tiles==4 && item.x==E;
 #endif
     const uint row = (sh ? 0 : item.x*out) + column + lane/4;
     uint inOff[tiles], outOff[tiles];
@@ -75,6 +75,24 @@ inline void ht_project(
     }
 }
 
+#if defined(HT35_TAIL) && !defined(HT_BM64)
+// Only for routed BM32 items with 1..24 rows. Every lane sees the same
+// item, so this choice is uniform and outside all reduction loops.
+template<bool GU>
+inline void ht_short_item(
+    const device uchar* gw, const device uchar* gs, const device uchar* gb,
+    const device uchar* uw, const device uchar* us, const device uchar* ub,
+    const device half2* x, const device uint* sorted, device half2* dst,
+    uint4 item, uint M, uint column, uint lane, threadgroup float* g, threadgroup float* u) {
+    if (item.z<=8u)
+        ht_project<GU,false,1>(gw,gs,gb,uw,us,ub,x,sorted,dst,item,M,column,lane,g,u);
+    else if (item.z<=16u)
+        ht_project<GU,false,2>(gw,gs,gb,uw,us,ub,x,sorted,dst,item,M,column,lane,g,u);
+    else
+        ht_project<GU,false,3>(gw,gs,gb,uw,us,ub,x,sorted,dst,item,M,column,lane,g,u);
+}
+#endif
+
 kernel void ht_tile_gu(
     const device uchar* gw [[buffer(0)]], const device uchar* gs [[buffer(1)]], const device uchar* gb [[buffer(2)]],
     const device uchar* uw [[buffer(3)]], const device uchar* us [[buffer(4)]], const device uchar* ub [[buffer(5)]],
@@ -89,6 +107,12 @@ kernel void ht_tile_gu(
     const bool sh = item.x==E;
     threadgroup float4 buf[1024];
     threadgroup float* slab=(threadgroup float*)(buf+simd*256);
+#if defined(HT35_TAIL) && !defined(HT_BM64)
+    if (!sh && item.z<=24u) {
+        ht_short_item<true>(gw,gs,gb,uw,us,ub,x,sorted,mid,item,M,tg.x*32+simd*8,lane,slab,slab+512);
+        return;
+    }
+#endif
 #ifdef HT_BM64
     if (sh) {
         ht_project<true,true>(sw,ss,sb,tw,ts,tb,
@@ -111,6 +135,12 @@ kernel void ht_tile_down(
     const bool sh = item.x==E;
     threadgroup float4 buf[512];
     threadgroup float* slab=(threadgroup float*)(buf+simd*128);
+#if defined(HT35_TAIL) && !defined(HT_BM64)
+    if (!sh && item.z<=24u) {
+        ht_short_item<false>(w,s,b,w,s,b,mid,sorted,slots,item,0,tg.x*32+simd*8,lane,slab,slab);
+        return;
+    }
+#endif
 #ifdef HT_BM64
     if (sh) {
         ht_project<false,true>(sw,ss,sb,w,s,b,

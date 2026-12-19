@@ -17,6 +17,12 @@ struct HtMoe {
     id<MTLComputePipelineState> shared = nil, gu = nil, down = nil, decode = nil;
     id<MTLComputePipelineState> tile_gu = nil, tile_down = nil;
     id<MTLComputePipelineState> tile64_gu = nil, tile64_down = nil;
+    bool tail_enabled = false;
+
+    static bool tail_requested(const Dims& d, const char* value) {
+        return value && !std::strcmp(value,"1") && d.mixed_moe && d.D==2048 && d.I==512 &&
+               d.SI==512 && d.E==256 && d.K==8;
+    }
 
     id<MTLComputePipelineState> decode1 = nil;
     uint32_t decode1_threads = 0;
@@ -243,6 +249,22 @@ kernel void ht_decode(
         if (tile) {
             tile_gu = make("ht_tile_gu");
             tile_down = make("ht_tile_down");
+            if (tail_requested(d,std::getenv("LUNAMICA_HT35_TAIL"))) {
+                // Both BM32-only prefill and BM64's short-item list use this pair.
+                // Keep both original pipelines if either replacement is unavailable.
+                try {
+                    const std::string tail_tag = "ht35_moe_tail";
+                    id tail_lib = mi::MetalContext::compile_source_cached(dev, tail_tag, "#define HT35_TAIL 1\n" + src);
+                    auto tail_gu = pipeline(tail_tag,tail_lib,"ht_tile_gu");
+                    auto tail_down = pipeline(tail_tag,tail_lib,"ht_tile_down");
+                    tile_gu = tail_gu;
+                    tile_down = tail_down;
+                    tail_enabled = true;
+                    std::fprintf(stderr,"[qwen4] HT35 mixed BM32 routed tiles 8/16/24/32 ready\n");
+                } catch (const std::runtime_error& e) {
+                    std::fprintf(stderr,"[qwen4] HT35 tail unavailable, retaining BM32: %s\n",e.what());
+                }
+            }
             const char* fast = std::getenv("LUNAMICA_FAST_MOE");
             if (fast && !std::strcmp(fast, "1") && d.max_rows >= min_tile64_rows &&
                 d.D == 2048 && d.I == 512 && d.SI == 512 && d.E == 256 && d.K == 8) {
