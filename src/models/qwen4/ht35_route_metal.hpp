@@ -145,7 +145,13 @@ kernel void ht35_copy(
         if (j < used) {
             ushort bits = tile[tid.y][tid.x];
             if (p.w == 3) {
-                if (!j && !ch) atomic_store_explicit(status+2,1u,memory_order_relaxed);
+                // Channel zero witnesses one store per distinct row. Single-block
+                // heights vary; successive multi-block offsets are always 512.
+                // At most 2048 rows, so the counter cannot carry into the mask.
+                if (!ch) {
+                    const uint mark = (j==start) ? (1u << (16u+start/512u)) : 0u;
+                    atomic_fetch_add_explicit(status+2,1u+mark,memory_order_relaxed);
+                }
                 if ((bits & 0x7c00u)==0x7c00u) {
                     atomic_store_explicit(status+1,1u,memory_order_relaxed);
                     bits=0;
@@ -158,7 +164,7 @@ kernel void ht35_copy(
     }
 }
 )MSL";
-        const std::string tag = "ht35_gain";
+        const std::string tag = "ht35_counted_rows";
         id lib = mi::MetalContext::compile_source_cached(dev, tag, src);
         auto pipeline = [&](const char* name) {
             id<MTLComputePipelineState> p = mi::MetalContext::pipeline_cached(dev,tag,lib,name);

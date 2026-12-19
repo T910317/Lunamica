@@ -319,12 +319,16 @@ void Ht35Bridge::finish() {
             const bool selected=state.plan.eligible(n);
             require35(lane->outcome.load(std::memory_order_acquire)==(selected?2:1),
                       "routed evaluation failed or admission mismatch; discard the request");
+            const unsigned height=r.rows/r.blocks();
+            const unsigned blocks=selected ? (n+height-1)/height : 0;
+            unsigned written=0,mask=0;
             if (r.skip) {
                 const auto* status=lane->status();
-                require35(!status[1] && status[2]==unsigned(selected) && status[0]==unsigned(selected),
-                          "invalid or uncommitted expert result");
+                written=status[2] & 65535u;
+                mask=status[2] >> 16;
+                require35(!status[1] && status[0]==unsigned(selected) && written==(selected?n:0u) &&
+                          mask==((1u<<blocks)-1u), "invalid or incomplete expert publication");
             }
-            const unsigned height=r.rows/r.blocks();
             const auto* work=stats+Experts+r.rows;
             const uint32_t removed=selected&&r.skip?n:0;
             require35(Ht35Plan::valid_work(stats,work,removed),
@@ -374,7 +378,11 @@ void Ht35Bridge::finish() {
             records+=summary;
             std::snprintf(summary,sizeof(summary),
                 " blocks=%u gain=%u gpu_rows=%u drop64=%u drop32=%u keep64=%u keep32=%u",
-                selected ? (n+height-1)/height : 0, r.gain, m*8-removed,work[0],work[1],work[2],work[3]);
+                blocks, r.gain, m*8-removed,work[0],work[1],work[2],work[3]);
+            records+=summary;
+            std::snprintf(summary,sizeof(summary),
+                " written=%u block_mask=%u cpu_only=%u explicit_sigmoid=%u",
+                written,mask,unsigned(state.plan.cpu),unsigned(state.plan.sg));
             records+=summary;
             // Host enqueue-to-callback includes GPU queueing and gathering.
             // Publish lag is only a potential exposed tail: the shared expert

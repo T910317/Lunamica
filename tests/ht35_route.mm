@@ -479,7 +479,9 @@ void run_split() {
         if (route.skip) {
             state[0]=skipped;
             submit(type,[&](auto enc){ Ht35Route::scatter(split,enc,T,route); });
-            require(!state[1] && state[2]==unsigned(skipped),"unexpected publication");
+            const auto blocks_written=skipped ? (n+B-1)/B : 0u;
+            require(!state[1] && (state[2]&65535u)==(skipped ? n : 0u) &&
+                    (state[2]>>16)==((1u<<blocks_written)-1u),"missing row or partial block publication");
         }
         submit(type,[&](auto enc){ reduce_and_measure(enc,by,T); });
         if (test.capture) {
@@ -496,7 +498,7 @@ void run_split() {
                 state[1]=state[2]=0;
                 last[off]=bad_half;
                 submit(type,[&](auto enc){ Ht35Route::scatter(split,enc,T,route); });
-                require(state[1] && state[2] && actual[chosen.back()*D+D-1]==0,"bad half in final block");
+                require(state[1] && state[2]==((15u<<16)|n) && actual[chosen.back()*D+D-1]==0,"bad half in final block");
             }
             last[off]=old;
             for (auto& plane : bouts) std::memset(plane.contents,0xff,plane.length);

@@ -23,6 +23,8 @@ const HELP: &str = "lunamica local --model DIR [--adapter PEFT_DIR] [--mode gpu|
 Both require mixed weights and the original adapter.
 --ht35-proj-workers sets a shared Core ML queue limit and requires --ht35.
 Specify it when selecting more than one routed layer. Start with 1.
+With bounded workers, an isolated CLI server that cannot drain an already
+cancelled prediction for 30 seconds will stop with exit code 124.
 --ht35 requires --mode ane. Modes: shadow, cpu (shadow only), split.\nAdd -sg to shadow or split for an explicit sigmoid graph.
 Format: mode/rows/min/layer:expert[,layer:expert][@gain].
 Rows: 64..512 by 16 or 1024/1536/2048. Optional power-of-two gain exponent: 3,5,7.
@@ -334,6 +336,19 @@ impl Local {
     }
 }
 
+fn supervise(cmd: &mut Command, workers: bool, parent: Option<OsString>) {
+    if let Some(parent) = parent {
+        cmd.env("LUNAMICA_APP_PARENT", parent);
+    } else if workers {
+        // exec preserves the PID. This opt-in belongs to one isolated
+        // worker process only, never to the app or an embedded library.
+        cmd.env("LUNAMICA_HT35_LOCAL_DEADLINE", "1").env(
+            "LUNAMICA_HT35_LOCAL_DEADLINE_PID",
+            std::process::id().to_string(),
+        );
+    }
+}
+
 pub(super) fn run(args: &[OsString]) -> io::Result<()> {
     if matches!(args, [s] if s == "--help" || s == "-h") {
         println!("{HELP}");
@@ -352,9 +367,11 @@ pub(super) fn run(args: &[OsString]) -> io::Result<()> {
     local.configure(&mut cmd, &home);
     // The GUI gives us its PID. The backend verifies direct parentage before
     // loading the model and watches that exact process for abnormal exit.
-    if let Some(parent) = env::var_os("LUNAMICA_APP_PARENT") {
-        cmd.env("LUNAMICA_APP_PARENT", parent);
-    }
+    supervise(
+        &mut cmd,
+        local.workers.is_some(),
+        env::var_os("LUNAMICA_APP_PARENT"),
+    );
     // Fail before allocating GPU memory. The server owns the definitive bind.
     let _port = TcpListener::bind(("127.0.0.1", local.port))
         .map_err(|_| invalid("本機連接埠已被使用，請選擇另一個連接埠。"))?;
@@ -449,6 +466,37 @@ mod tests {
             "--ht35-tail"
         ])
         .is_err());
+    }
+
+    #[test]
+    fn stop_policy_is_local_worker_only() {
+        for (workers, app) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut cmd = Command::new("mometal");
+            cmd.env("LUNAMICA_HT35_LOCAL_DEADLINE", "1")
+                .env("LUNAMICA_HT35_LOCAL_DEADLINE_PID", "123");
+            read(&["--model", "x"])
+                .unwrap()
+                .configure(&mut cmd, Path::new("/test-user"));
+            supervise(&mut cmd, workers, app.then(|| OsString::from("47")));
+            let env: BTreeMap<_, _> = cmd
+                .get_envs()
+                .map(|(k, v)| (k.to_str().unwrap(), v.unwrap().to_str().unwrap()))
+                .collect();
+            assert_eq!(env.contains_key("LUNAMICA_APP_PARENT"), app);
+            assert_eq!(
+                env.contains_key("LUNAMICA_HT35_LOCAL_DEADLINE"),
+                workers && !app
+            );
+            if workers && !app {
+                assert_eq!(env["LUNAMICA_HT35_LOCAL_DEADLINE"], "1");
+                assert_eq!(
+                    env["LUNAMICA_HT35_LOCAL_DEADLINE_PID"],
+                    std::process::id().to_string()
+                );
+            } else {
+                assert!(!env.contains_key("LUNAMICA_HT35_LOCAL_DEADLINE_PID"));
+            }
+        }
     }
 
     #[test]

@@ -16,7 +16,7 @@ struct Ht35Route {
     id stats = nil;                // optional MTLBuffer of (256+rows) uint32_t
     bool skip = false;             // false = gather/stats and run the full GPU FFN
     id reference = nil;            // optional FP16 [rows,2048] capture for skip=false
-    id publish = nil;              // shared 3 x u32: usable, invalid half, wrote slots
+    id publish = nil;              // shared 3 x u32: usable, invalid half, (block mask << 16) | row count
     uint32_t min_rows = 1;         // below this, gather zeros and retain full GPU work
 
     // block_rows=0 preserves the original single-plane layout. For 512,
