@@ -16,6 +16,7 @@ struct Ht35Route {
     id stats = nil;                // optional MTLBuffer of (256+rows) uint32_t
     bool skip = false;             // false = gather/stats and run the full GPU FFN
     id reference = nil;            // optional FP16 [rows,2048] capture for skip=false
+    id publish = nil;             // optional shared 3 x u32: usable, invalid half, wrote slots
     uint32_t min_rows = 1;         // below this, gather zeros and retain full GPU work
 
 #ifdef HT_MOE_DISPATCH_TEST

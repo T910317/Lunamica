@@ -184,6 +184,27 @@ void run_split() {
         });
         compare();
         if (!dry_run && fits && !selected.empty()) {
+            auto gated=route;
+            auto status=make_buf(dev,12);
+            gated.publish=status;
+            auto* gate=static_cast<uint32_t*>(status.contents);
+            std::fill_n(gate,3,0u);
+            // A cancelled call cannot read the external plane or a stale GPU slot.
+            submit(type,[&](auto enc){ Ht35Route::scatter(split,enc,M,gated); });
+            for (auto slot:selected)
+                require(std::all_of(actual+slot*D,actual+(slot+1)*D,[](auto h){return h==0;}),"cancelled output");
+            require(!gate[1] && !gate[2],"spurious scatter after cancellation");
+            gate[0]=1;
+            const auto save=back[0];
+            back[0]=0x7e01;
+            submit(type,[&](auto enc){ Ht35Route::scatter(split,enc,M,gated); });
+            require(gate[1] && gate[2] && !actual[selected.front()*D],"nonfinite output leaked");
+            back[0]=save;
+            gate[1]=gate[2]=0;
+            submit(type,[&](auto enc){ Ht35Route::scatter(split,enc,M,gated); });
+            require(!gate[1] && gate[2],"valid prediction was not used");
+            for (auto slot:selected)
+                require(!std::memcmp(actual+slot*D,reference+slot*D,D*2),"guarded replay mismatch");
             for (uint32_t i=0; i<D; ++i) for (size_t j=0; j<selected.size(); ++j)
                 back[i*os+j] = uint16_t(0x3100u + ((i*19+j)%1024));
             submit(type,[&](auto enc){ Ht35Route::scatter(split,enc,M,route); });

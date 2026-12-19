@@ -531,7 +531,11 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
             }
             [cbs[i] waitUntilCompleted];
         }
-        if (ht35) ht35->abandon();
+        if (ht35) {
+            ht35->abandon();
+            ht35.reset();
+            std::fprintf(stderr, "[ht35] retired after prefill error, using GPU routing on retry\n");
+        }
         A.abandon();
     });
     const int throw_at = test_throw_layer();
@@ -804,11 +808,11 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
         std::fprintf(stderr, "[qwen4 ane profile] %u+%u tok: span %.1f ms | gpu_active %.1f ms | pos_gaps %.1f ms\n",
                      MA, MB, wall_ms, active, gap_sum);
     }
-    if (ht35) ht35->finish();
     if (const std::string err = A.take_error(); !err.empty()) throw std::runtime_error("qwen4: ANE prefill failed: " + err);
     const uint64_t completed = A.completed() - completed0;
     if (dims.mixed_moe && !completed)
         throw std::runtime_error("qwen4: no mixed ANE projection completed");
+    if (ht35) ht35->finish();
     if (dims.mixed_moe && std::getenv("MOMETAL_QWEN4_ANE_PROFILE"))
         std::fprintf(stderr, "[qwen4 mixed ane] %llu CoreML projections completed\n",
                      static_cast<unsigned long long>(completed));
@@ -921,7 +925,11 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
             }
             [cbs[i] waitUntilCompleted];
         }
-        if (ht35) ht35->abandon();
+        if (ht35) {
+            ht35->abandon();
+            ht35.reset();
+            std::fprintf(stderr, "[ht35] retired after prefill error, using GPU routing on retry\n");
+        }
         A.abandon();
     });
     const int throw_at = test_throw_layer();
@@ -1229,11 +1237,11 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
                      "[qwen4 ane profile] %u+%u+%u tok: span %.1f ms | gpu_active %.1f (A %.1f B %.1f) | gaps %.1f (A %.1f B %.1f)\n",
                      M0, M1, M2, wall_ms, active, a_ms, b_ms, gap_sum, a_gap, b_gap);
     }
-    if (ht35) ht35->finish();
     if (const std::string err = A.take_error(); !err.empty()) throw std::runtime_error("qwen4: ANE prefill failed: " + err);
     const uint64_t completed = A.completed() - completed0;
     if (dims.mixed_moe && !completed)
         throw std::runtime_error("qwen4: no mixed ANE projection completed");
+    if (ht35) ht35->finish();
     if (dims.mixed_moe && std::getenv("MOMETAL_QWEN4_ANE_PROFILE"))
         std::fprintf(stderr, "[qwen4 mixed ane] %llu CoreML projections completed\n",
                      static_cast<unsigned long long>(completed));

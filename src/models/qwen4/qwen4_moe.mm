@@ -752,6 +752,10 @@ void ht35_check(const Core& c, uint32_t M, const Ht35Route& r) {
         plane(r.output, r.out_stride);
         expect(r.input != r.output && !r.reference, "invalid HT35 replacement");
     }
+    if (r.publish) {
+        check(r.publish, 12);
+        expect(r.skip && r.publish != r.stats && r.publish != r.input && r.publish != r.output, "bad publish buffer");
+    }
     if (r.reference) {
         check(r.reference, size_t(c.d.D) * r.rows * 2);
         expect(r.reference != r.input && r.reference != r.output, "HT35 reference alias");
@@ -765,6 +769,7 @@ void ht35_copy(Core& c, id<MTLComputeCommandEncoder> enc, const Ht35Route& r,
     bind_buffers(enc, {c.counts, c.sorted, src, dst});
     [enc setBytes:args length:sizeof(args) atIndex:4];
     [enc setBytes:&r.min_rows length:sizeof(r.min_rows) atIndex:5];
+    [enc setBuffer:(r.publish ? r.publish : c.logits) offset:0 atIndex:6];
     [enc dispatchThreadgroups:MTLSizeMake(c.d.D / 16u, (r.rows+15u) / 16u, 1)
         threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
     ht35_barrier(enc);
@@ -821,7 +826,7 @@ void Ht35Route::scatter(Moe& moe, id<MTLComputeCommandEncoder> enc, uint32_t M, 
     auto& c = moe.impl_->core;
     ht35_check(c, M, r);
     expect(c.ht35.copy && r.skip, "invalid HT35 scatter");
-    ht35_copy(c, enc, r, r.output, c.slots, r.out_stride, 1);
+    ht35_copy(c, enc, r, r.output, c.slots, r.out_stride, r.publish ? 3 : 1);
 }
 
 Moe::Moe() : impl_(std::make_unique<Impl>()) {}

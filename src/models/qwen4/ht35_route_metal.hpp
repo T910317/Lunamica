@@ -59,6 +59,7 @@ kernel void ht35_copy(
     const device uint* counts [[buffer(0)]], const device uint* sorted [[buffer(1)]],
     const device ushort* src [[buffer(2)]], device ushort* dst [[buffer(3)]],
     constant uint4& p [[buffer(4)]], constant uint& min_rows [[buffer(5)]],
+    device atomic_uint* status [[buffer(6)]],
     uint2 tg [[threadgroup_position_in_grid]], uint2 tid [[thread_position_in_threadgroup]]) {
     const uint n = counts[p.x], off = counts[E+1+p.x];
     if (p.w && n < min_rows) return;
@@ -67,6 +68,12 @@ kernel void ht35_copy(
     const uint slot = j < used ? sorted[off+j] : 0;
     if (p.w == 2) {
         if (j < p.y) dst[j*D+ch] = j < used ? src[slot*D+ch] : 0;
+        return;
+    }
+    // A retired/failed generation must never consume the previous call's slots
+    // or access an IOSurface that Core ML might still be writing.
+    if (p.w == 3 && atomic_load_explicit(status,memory_order_relaxed) == 0) {
+        if (j < used) dst[slot*D+ch]=0;
         return;
     }
     const uint plane_row = tg.y*16+tid.x;
@@ -79,11 +86,21 @@ kernel void ht35_copy(
     } else {
         tile[tid.x][tid.y] = plane_row < used ? src[plane_off] : 0;
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (j < used) dst[slot*D+ch] = tile[tid.y][tid.x];
+        if (j < used) {
+            ushort bits = tile[tid.y][tid.x];
+            if (p.w == 3) {
+                if (!j && !ch) atomic_store_explicit(status+2,1u,memory_order_relaxed);
+                if ((bits & 0x7c00u)==0x7c00u) {
+                    atomic_store_explicit(status+1,1u,memory_order_relaxed);
+                    bits=0;
+                }
+            }
+            dst[slot*D+ch] = bits;
+        }
     }
 }
 )MSL";
-        const std::string tag = "ht35_route";
+        const std::string tag = "ht35_route_gate";
         id lib = mi::MetalContext::compile_source_cached(dev, tag, src);
         auto pipeline = [&](const char* name) {
             id<MTLComputePipelineState> p = mi::MetalContext::pipeline_cached(dev,tag,lib,name);
