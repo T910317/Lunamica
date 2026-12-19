@@ -1,4 +1,5 @@
 #include "qwen4_impl.hpp"
+#include "ht35_finish.hpp"
 #include "../../core/kv_window.hpp"
 
 namespace mi {
@@ -867,6 +868,20 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
     const uint32_t D = dims.D, HC = dims.HC, V = static_cast<uint32_t>(info.vocab_size);
     const bool dumping = !dump.dir.empty();
     const uint32_t Mc[3] = {M0, M1, M2};
+    // Decide before any pending state can be consumed in the prologue.
+    // A retired bridge must not silently enable the experiment on retry.
+    auto finish = q4m::Ht35Finish::plan(std::getenv("LUNAMICA_HT35_FINAL"), {
+        .mixed = dims.mixed_moe && dims.max_rows == 2048 && A.has_out() && output_adapter.ready(),
+        .text = !vis_ptrs && !pos3d_host && !pos3d_buf && active_image_hashes.empty() &&
+                !active_img_sig && !rope_delta,
+        .dump = dumping || dump.n_slots || prof_on,
+        .loop = loop.active() || loop_ple_in_core,
+        .edit = edit.on,
+        .draft = mtp.on || df.on || df.engine != nullptr,
+        .spec = pld_enabled || mtp.commit || mtp.pend || mtp.chain_cb || df.pending_commit ||
+                skip_logits_next || prof_verify,
+        .bridge = ht35 != nullptr || std::getenv("LUNAMICA_HT35") != nullptr,
+    }, exec_steps, layers.size(), Mc, last);
     const uint32_t pc[3] = {static_cast<uint32_t>(pos), static_cast<uint32_t>(pos) + M0, static_cast<uint32_t>(pos) + M0 + M1};
     const int* tk[3] = {tokens, tokens + M0, tokens + M0 + M1};
     const float* const* vp[3] = {vis_ptrs, vis_ptrs ? (vis_ptrs + M0) : nullptr, vis_ptrs ? (vis_ptrs + M0 + M1) : nullptr};
@@ -1076,7 +1091,19 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
         }
         hc.encode_inject_mix(enc, L.mlp_hc, hs[c], ys[c], xs[c], injs[c], Mc[c]);
         q4m::barrier(enc);
-        if (has_sh && (dims.mixed_moe ? moe.can_route_only(Mc[c]) : Mc[c] >= q4m::Moe::kRoutedMinRows)) {
+        const bool shared_ane = has_sh && (dims.mixed_moe ? moe.can_route_only(Mc[c])
+                                                             : Mc[c] >= q4m::Moe::kRoutedMinRows);
+        // All causal work (including PLE, the current KV/GDN update, and
+        // PACK_OUT's completion wait) has already happened. For a dead
+        // final step no subsequent mix reads this slot. Commit the existing
+        // encoder without submitting PACK_SH or creating a matching wait.
+        if (finish.omit(si, unsigned(c))) {
+            end_enc();
+            commit(cb, 2);
+            finish.record(Mc[c], shared_ane, uint32_t(nsub[c]));
+            return;
+        }
+        if (shared_ane) {
             to_ane(cb, enc, c, xs[c], D, q4m::AneProj::IN_X, static_cast<int>(li), q4m::AneProj::PACK_SH);
             enc = new_enc(cb);
             if (ht35) ht35->encode(moe, cb, open, L.moe, xs[c], Mc[c], unsigned(li), unsigned(c));
@@ -1282,6 +1309,12 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
     }
     mtp_after(last, false);
     if (dumping) dump_files(tokens, M0 + M1 + M2);
+    if (finish.chunks) {
+        std::fprintf(stderr, "[ht35-final] chunks=%u moe_rows=%u routed_slots=%u shared_gpu_rows=%u "
+                             "shared_ane_rows=%u shared_calls=%u shared_subblocks=%u\n",
+                     finish.chunks, finish.moe_rows, finish.moe_rows*dims.K, finish.moe_rows-finish.shared_ane_rows,
+                     finish.shared_ane_rows, finish.shared_calls, finish.shared_subblocks);
+    }
 }
 
 
