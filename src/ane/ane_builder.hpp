@@ -65,6 +65,7 @@ enum class AnePackKind : uint8_t { Linear = 0, SwigluMlp = 1 };
 struct AneRoutedExpert {
     uint32_t layer;
     uint32_t expert;
+    unsigned gain_exponent = 0;
 };
 
 struct AneLinearPack {
@@ -100,8 +101,11 @@ std::vector<AneLinearPack> qwen4_ane_linear_packs(const std::string& model_dir);
 
 // One explicit Qwen4 switch_mlp slice (zero-based layer and expert), named L<layer>_e<expert>.
 // Build and verify validate the selection. Requires native MLX Q6 g64, LUNAMICA_MIXED_ANE=1 and f16.
-// Use a separate output directory for the complete selection. The default adds "-ht35-routed".
-AneLinearPack qwen4_ane_routed_pack(uint32_t layer, uint32_t expert);
+// Opt-in exponents 3, 5 or 7 append "_x<exponent>" and scale only the dequantized up projection
+// by 2^exponent before FP16 rounding. The caller must undo that gain on the expert's output.
+// Zero preserves the original unscaled pack. Other values throw std::invalid_argument.
+// Use a separate output directory for the complete selection.
+AneLinearPack qwen4_ane_routed_pack(uint32_t layer, uint32_t expert, unsigned gain_exponent = 0);
 
 // Bytes of the weights in qwen4_ane_linear_packs(model_dir) at `format` (0 when they cannot be read).
 uint64_t qwen4_ane_linear_pack_bytes(const std::string& model_dir, const std::string& format);

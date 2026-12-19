@@ -19,6 +19,7 @@ DRIVER = r"""
 #include "ane_builder.hpp"
 #include <algorithm>
 #include <iostream>
+#include <stdexcept>
 
 // Exercise Core ML itself with x[0, 0, 0, 0] = 1/16, all other channels zero.
 int predict(const char* path) {
@@ -38,6 +39,7 @@ int predict(const char* path) {
         id<MLFeatureProvider> result = [model predictionFromFeatures:inputs error:&error];
         MLMultiArray* y = [result featureValueForName:@"y"].multiArrayValue;
         if (![y.shape isEqualToArray:@[@1,@128,@1,@256]]) { NSLog(@"%@", error); return 5; }
+        std::cout.precision(12);
         for (int i = 0; i < 128; ++i) std::cout << y[@[@0,@(i),@0,@0]].floatValue << "\n";
         return 0;
     }
@@ -50,8 +52,20 @@ int main(int argc, char** argv) {
     opts.out_dir = argv[2];
     opts.format = argv[3];
     opts.workers = 2;
-    for (int i = 4; i < argc; i += 2)
-        opts.packs.push_back(mi::qwen4_ane_routed_pack(std::stoul(argv[i]), std::stoul(argv[i+1])));
+    for (int i = 4; i < argc; i += 3) {
+        const unsigned l = std::stoul(argv[i]), e = std::stoul(argv[i+1]);
+        const std::string gain = argv[i+2];
+        try {
+            auto p = gain == "default" ? mi::qwen4_ane_routed_pack(l, e)
+                : mi::qwen4_ane_routed_pack(l, e, std::stoul(gain));
+            if (gain == "3mutate") p.routed->gain_exponent = 5;
+            if (gain == "3bad") p.routed->gain_exponent = 2;
+            opts.packs.push_back(std::move(p));
+        } catch (const std::invalid_argument& error) {
+            std::cout << "0 0 0 0 0\n" << error.what() << "\ninvalid argument\n";
+            return 0;
+        }
+    }
     for (const auto& pack : mi::qwen4_ane_linear_packs(opts.model_dir))
         if (pack.routed) return 2;
     std::string why;
@@ -158,8 +172,9 @@ class RoutedTest(unittest.TestCase):
         (self.model / "model.safetensors.index.json").write_text(json.dumps({"weight_map": index}))
 
     def run_plan(self, plan=((0, 1),), flag="1", fmt="f16"):
+        selections = [(*pair, "default") if len(pair) == 2 else pair for pair in plan]
         result = subprocess.run(
-            [self.driver, self.model, self.out, fmt, *(str(n) for pair in plan for n in pair)],
+            [self.driver, self.model, self.out, fmt, *(str(n) for entry in selections for n in entry)],
             env=dict(os.environ, LUNAMICA_MIXED_ANE=flag),
             check=True,
             text=True,
@@ -210,19 +225,22 @@ class RoutedTest(unittest.TestCase):
 
     def test_coreml_cpu_only(self):
         self.save()
-        self.assertEqual(self.run_plan(), (0, 1, 1, 0, 1), self.error)
-        result = subprocess.check_output([self.driver, self.out / "L0_e1_f16.mlmodelc"], text=True)
-        observed = list(map(float, result.splitlines()))
+        plan = tuple((0, 1, exponent) for exponent in (0, 3, 5, 7))
+        self.assertEqual(self.run_plan(plan), (0, 1, 4, 0, 1), self.error)
         gate, up, down = (struct.unpack("<8192e", w) for w in self.expected[0, 1])
         act = []
         for i in range(64):
             g, u = gate[128 * i] / 16, up[128 * i] / 16
             act.append((g / (1 + math.exp(-g))) * u)
         expected = [sum(down[i * 64 + j] * act[j] for j in range(64)) for i in range(128)]
-        self.assertEqual(len(observed), len(expected))
-        rel = math.dist(observed, expected) / math.hypot(*expected)
-        print(f"Core ML CPUOnly routed SwiGLU relative L2 error {rel:.8g}")
-        self.assertLess(rel, 2e-3)
+        for _, _, exponent in plan:
+            suffix = f"_x{exponent}" if exponent else ""
+            result = subprocess.check_output([self.driver, self.out / f"L0_e1{suffix}_f16.mlmodelc"], text=True)
+            observed = [math.ldexp(float(line), -exponent) for line in result.splitlines()]
+            self.assertEqual(len(observed), len(expected))
+            rel = math.dist(observed, expected) / math.hypot(*expected)
+            print(f"Core ML CPUOnly routed SwiGLU gain 2^{exponent} relative L2 error {rel:.8g}")
+            self.assertLess(rel, 2e-3)
 
     def test_native_dimensions_last_expert(self):
         # Like Qwen4Model, use D=2048, I=512, E=256 when optional dimensions are absent.
@@ -245,6 +263,82 @@ class RoutedTest(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<e", data, start)[0], i)
             self.assertEqual(struct.unpack_from("<e", data, start + size - 2)[0], -i)
             offset = start + size
+
+    def test_up_gain_precedes_fp16_rounding(self):
+        # Alter two BF16 groups of layer 0, expert 1, using full BF16 mantissas.
+        # The tiny group distinguishes round16(W * gain) from round16(W) * gain.
+        key = "model.layers.0.mlp.switch_mlp.up_proj"
+        gate, original_up, down = self.expected[0, 1]
+        up = list(struct.unpack("<8192e", original_up))
+        for g, (scale, bias) in enumerate(((129 / 8192, -0.5), (-131 / 2**34, 199 / 2**32))):
+            for suffix, value in (("scales", scale), ("biases", bias)):
+                pos = self.header[f"{key}.{suffix}"]["data_offsets"][0] + (128 + g) * 2
+                self.payloads[1][pos : pos + 2] = struct.pack("<f", value)[2:]
+            up[g * 64 : g * 64 + 64] = [((37 * i + 20 + g) % 64) * scale + bias for i in range(64)]
+        self.save()
+        source = {f: f.read_bytes() for f in self.model.iterdir()}
+        plan = tuple((0, 1, exponent) for exponent in (0, 3, 5, 7))
+        self.assertEqual(self.run_plan(plan), (0, 1, 4, 0, 1), self.error)
+        for _, _, exponent in plan:
+            suffix = f"_x{exponent}" if exponent else ""
+            path = self.out / f"L0_e1{suffix}_f16.mlmodelc/weights/weight.bin"
+            data = path.read_bytes()
+            offset = 64
+            expected_up = struct.pack("<8192e", *(v * 2**exponent for v in up))
+            for expected in (gate, expected_up, down):
+                tag, dtype, size, start = struct.unpack_from("<IIQQ", data, offset)
+                self.assertEqual((tag, dtype, size, start), (0xDEADBEEF, 1, len(expected), offset + 64))
+                self.assertTrue(data[start : start + size] == expected, (exponent, offset))
+                offset = start + size
+            self.assertEqual(len(data), offset)
+        self.assertEqual(self.run_plan(plan), (1, 1, 0, 4, 1))
+        for f, raw in source.items():
+            self.assertTrue(f.read_bytes() == raw, f)
+        a, b = [self.out / f"L0_e1_x{x}_f16.mlmodelc" for x in (3, 7)]
+        tmp = self.out / "swap"
+        a.rename(tmp)
+        b.rename(a)
+        tmp.rename(b)
+        self.assertEqual(self.run_plan(plan), (0, 1, 2, 2, 1))
+
+    def test_gain_metadata_and_invalid_exponents(self):
+        self.save()
+        self.assertEqual(self.run_plan(), (0, 1, 1, 0, 1))
+        meta = self.out / ".ane_linear_meta_f16"
+        original = meta.read_bytes()
+        self.assertTrue(original.startswith(b"v=4|kind=linear|input=ht35-routed-g64|"))
+        self.assertEqual(self.run_plan(((0, 1, 0),)), (1, 1, 0, 1, 1))
+        self.assertEqual(original, meta.read_bytes())
+        for bad in (1, 2, 4, 6, 8, 32, 4294967295):
+            self.assertEqual(self.run_plan(((0, 1, bad),)), (0,) * 5)
+            self.assertEqual(self.reason, "invalid argument")
+            self.assertIn("gain", self.error)
+        self.assertEqual(self.run_plan(((0, 1, 3),)), (0, 1, 1, 0, 1))
+        scaled = meta.read_bytes()
+        self.assertTrue(scaled.startswith(b"v=5|kind=linear|input=ht35-routed-g64-up-gain|"))
+        self.assertNotEqual(original, scaled)
+        for bad in ("3mutate", "3bad"):
+            self.assertEqual(self.run_plan(((0, 1, bad),)), (0,) * 5)
+            self.assertTrue(self.error and self.reason)
+            self.assertEqual(scaled, meta.read_bytes())
+        self.assertEqual(self.run_plan(((0, 1, 5),)), (0, 1, 1, 0, 1))
+        self.assertNotEqual(scaled, meta.read_bytes())
+        self.assertEqual(self.run_plan(((0, 1, 5),), fmt="i8"), (0,) * 5)
+        self.header["model.layers.0.mlp.switch_mlp.up_proj.biases"]["dtype"] = "F16"
+        self.save()
+        self.assertEqual(self.run_plan(((0, 1, 5),)), (0,) * 5)
+        self.assertIn("BF16", self.error)
+
+    def test_gain_overflow(self):
+        key = "model.layers.0.mlp.switch_mlp.up_proj.biases"
+        pos = self.header[key]["data_offsets"][0] + 128 * 2
+        self.payloads[1][pos : pos + 2] = struct.pack("<f", 1024.0)[2:]
+        self.save()
+        self.assertEqual(self.run_plan(((0, 1, 7),)), (0,) * 5)
+        self.assertIn("non-finite", self.error)
+        self.assertFalse((self.out / "L0_e1_x7_f16.mlmodelc").exists())
+        self.assertFalse((self.out / ".ane_linear_meta_f16").exists())
+        self.assertEqual(self.run_plan(), (0, 1, 1, 0, 1))
 
     def test_conflicting_module_precision(self):
         key = "model.layers.0.mlp.switch_mlp.up_proj"
