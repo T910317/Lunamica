@@ -24,10 +24,10 @@ void require35(bool ok, const char* message) {
 }
 struct Lane {
     Ht35Route route;
-    mi::AneIoPlane in, out;
+    mi::AneIoPlane in[4], out[4];
     MLModel* model=nil;
-    id<MLFeatureProvider> features=nil;
-    MLPredictionOptions* options=nil;
+    id<MLFeatureProvider> features[4]={};
+    MLPredictionOptions* options[4]={};
     id<MTLSharedEvent> ready=nil, done=nil;
     uint64_t ticket=0;
     uint32_t tokens=0;
@@ -38,20 +38,20 @@ struct Lane {
     std::atomic<uint64_t> nanos{0};
 
     ~Lane() {
-        mi::destroy_ane_io_plane(in);
-        mi::destroy_ane_io_plane(out);
+        for(auto& x:in) mi::destroy_ane_io_plane(x);
+        for(auto& x:out) mi::destroy_ane_io_plane(x);
     }
     const uint32_t* counts() const {
         return static_cast<const uint32_t*>([(id<MTLBuffer>)route.stats contents]);
     }
-    bool predict() {
+    bool predict(unsigned b) {
         NSError* err=nil;
-        id<MLFeatureProvider> answer=[model predictionFromFeatures:features options:options error:&err];
+        id<MLFeatureProvider> answer=[model predictionFromFeatures:features[b] options:options[b] error:&err];
         return answer && !err && mi::same_backing_iosurface(
-            [answer featureValueForName:@"y"].multiArrayValue.pixelBuffer, out.pixel_buffer);
+            [answer featureValueForName:@"y"].multiArrayValue.pixelBuffer, out[b].pixel_buffer);
     }
     void allocate(id<MTLDevice> dev, const Ht35Plan& p, unsigned layer, MLModel* pack) {
-        route.stats=[dev newBufferWithLength:sizeof(uint32_t)*(Experts+(p.census ? 0 : p.rows))
+        route.stats=[dev newBufferWithLength:sizeof(uint32_t)*(Experts+(p.census ? 0 : p.rows+4))
                                     options:MTLResourceStorageModeShared];
         require35(route.stats != nil, "missing route statistics buffer");
         if (p.census) return;
@@ -60,11 +60,23 @@ struct Lane {
         route.rows=p.rows;
         route.min_rows=p.min_rows;
         route.skip=p.split;
-        in=mi::create_ane_io_plane(dev, int(p.rows), Channels, true, false, true);
-        out=mi::create_ane_io_plane(dev, int(p.rows), Channels, true, false, true);
-        route.in_stride=uint32_t(in.bytes_per_row/2);
-        route.out_stride=uint32_t(out.bytes_per_row/2);
-        route.input=in.mtl_buffer; route.output=out.mtl_buffer;
+        const unsigned height=p.rows/p.blocks();
+        route.block_rows = p.blocks()>1 ? height : 0;
+        route.item_stats = true;
+        route.gain=p.gain;
+        for(unsigned b=0;b<p.blocks();++b) {
+            in[b]=mi::create_ane_io_plane(dev,int(height),Channels,true,false,true);
+            out[b]=mi::create_ane_io_plane(dev,int(height),Channels,true,false,true);
+            const uint32_t is=uint32_t(in[b].bytes_per_row/2),os=uint32_t(out[b].bytes_per_row/2);
+            if (!b) {
+                route.in_stride=is; route.out_stride=os;
+                route.input=in[b].mtl_buffer;route.output=out[b].mtl_buffer;
+            } else {
+                require35(is==route.in_stride && os==route.out_stride,"expert block stride mismatch");
+                route.extra_input[b-1]=in[b].mtl_buffer;
+                route.extra_output[b-1]=out[b].mtl_buffer;
+            }
+        }
         if (p.split) {
             route.publish=[dev newBufferWithLength:3*sizeof(uint32_t) options:MTLResourceStorageModeShared];
             require35(route.publish!=nil,"missing completion buffer");
@@ -74,13 +86,15 @@ struct Lane {
             require35(route.reference!=nil, "no shadow buffer");
         }
         ready=[dev newSharedEvent]; done=[dev newSharedEvent];
-        NSError* error=nil;
-        MLFeatureValue* x=[MLFeatureValue featureValueWithMultiArray:(MLMultiArray*)in.multi_array];
-        features=[[MLDictionaryFeatureProvider alloc] initWithDictionary:@{@"x":x} error:&error];
-        options=[MLPredictionOptions new];
-        options.outputBackings=@{@"y":(MLMultiArray*)out.multi_array};
-        require35(ready && done && features && options && model && !error, "cannot prepare expert");
-        require35(predict(),"warm-up failed or output backing changed");
+        for(unsigned b=0;b<p.blocks();++b) {
+            NSError* error=nil;
+            MLFeatureValue* x=[MLFeatureValue featureValueWithMultiArray:(MLMultiArray*)in[b].multi_array];
+            features[b]=[[MLDictionaryFeatureProvider alloc] initWithDictionary:@{@"x":x} error:&error];
+            options[b]=[MLPredictionOptions new];
+            options[b].outputBackings=@{@"y":(MLMultiArray*)out[b].multi_array};
+            require35(ready && done && features[b] && options[b] && model && !error, "cannot prepare expert");
+            require35(predict(b),"warm-up failed or output backing changed");
+        }
     }
     // CPU publishes exactly once per generation. On expiry the GPU can clear
     // the skipped slots without accessing an in-flight Core ML output surface.
@@ -105,7 +119,11 @@ struct Lane {
                         result=1;
                     } else {
                         const auto t=Clock::now();
-                        result=predict()?2:-1;
+                        result=2;
+                        const unsigned height=route.rows/route.blocks();
+                        for(unsigned b=0;b<(n+height-1)/height;++b) {
+                            if (terminal.load() || !predict(b)) {result=-1;break;}
+                        }
                         nanos.store(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-t).count());
                     }
                 }
@@ -134,11 +152,11 @@ struct Lane {
 };
 
 MLModel* load_expert(id<MTLDevice>,const std::string& model,const std::string& cache,
-                     unsigned layer,unsigned e,unsigned rows) {
+                     unsigned layer,unsigned e,unsigned rows,unsigned gain) {
     mi::AneLinearBuildOptions opt;
     opt.model_dir=model;
     opt.format="f16"; opt.rows=int(rows); opt.workers=1;
-    opt.packs={mi::qwen4_ane_routed_pack(layer,e)};
+    opt.packs={mi::qwen4_ane_routed_pack(layer,e,gain)};
     const std::string stem=opt.packs.front().name;
     opt.out_dir=cache+"/ht35/"+stem+"-r"+std::to_string(rows);
     std::string why;
@@ -184,15 +202,15 @@ Ht35Bridge::Ht35Bridge(id<MTLDevice> dev,const std::string& model,const std::str
     }
     for (unsigned l=0;l<layers;++l) {
         if (!p.census && p.expert[l]<0) continue;
-        MLModel* pack=p.census ? nil : load_expert(dev,model,cache,l,unsigned(p.expert[l]),p.rows);
+        MLModel* pack=p.census ? nil : load_expert(dev,model,cache,l,unsigned(p.expert[l]),p.rows/p.blocks(),p.gain);
         for (unsigned i=0;i<Slots;++i) {
             auto& lane=state.lanes[l*Slots+i];
             lane=std::make_shared<Lane>();
             lane->allocate(dev,p,l,pack);
         }
     }
-    std::fprintf(stderr,"[ht35] ready mode=%s rows=%u min=%u layers=%u\n",
-        p.census?"census":(p.split?"split":"shadow"),p.rows,p.min_rows,layers);
+    std::fprintf(stderr,"[ht35] ready mode=%s rows=%u min=%u layers=%u gain=%u\n",
+        p.census?"census":(p.split?"split":"shadow"),p.rows,p.min_rows,layers,p.gain);
 }
 Ht35Bridge::~Ht35Bridge()=default;
 void Ht35Bridge::abandon() noexcept {
@@ -269,19 +287,26 @@ void Ht35Bridge::finish() {
                 require35(!status[1] && status[2]==unsigned(selected) && status[0]==unsigned(selected),
                           "invalid or uncommitted expert result");
             }
+            const unsigned height=r.rows/r.blocks();
+            const auto* work=stats+Experts+r.rows;
+            const uint32_t removed=selected&&r.skip?n:0,tail=removed%64;
+            require35(work[0]==removed/64+unsigned(tail>32) && work[1]==unsigned(tail && tail<=32),
+                      "routed work list mismatch");
             double sq=0,ref=0,maxdiff=0;
             if (selected) {
                 for (unsigned j=0;j<n;++j) require35(stats[Experts+j]<m*8,"invalid routed slot index");
                 if (!r.skip) {
                     const auto* truth=static_cast<const __fp16*>([(id<MTLBuffer>)r.reference contents]);
-                    const auto* got=static_cast<const __fp16*>([(id<MTLBuffer>)r.output contents]);
-                    for (unsigned j=0;j<n;++j) for (unsigned k=0;k<Channels;++k) {
+                    for (unsigned j=0;j<n;++j) {
+                      const auto* got=static_cast<const __fp16*>([(id<MTLBuffer>)r.out_plane(j/height) contents]);
+                      for (unsigned k=0;k<Channels;++k) {
                         const double a=truth[size_t(j)*Channels+k];
-                        const double b=got[size_t(k)*r.out_stride+j];
+                        const double b=double(__fp16(double(got[size_t(k)*r.out_stride+j%height])/double(1u<<r.gain)));
                         const double diff=a-b;
                         ref+=a*a;
                         sq+=diff*diff;
                         maxdiff=std::max(maxdiff,std::abs(diff));
+                      }
                     }
                     require35(std::isfinite(ref) && std::isfinite(sq),"nonfinite shadow output");
                 }
@@ -292,6 +317,10 @@ void Ht35Bridge::finish() {
                 r.skip?"split":"shadow",l,s,m,r.expert,n,selected?n:0,selected&&r.skip?n:0,
                 selected&&!r.skip?n:0,lane->nanos.load()/1000.0);
             require35(bytes>0 && size_t(bytes)<sizeof(summary),"bad telemetry");
+            records+=summary;
+            std::snprintf(summary,sizeof(summary),
+                " blocks=%u gain=%u gpu_rows=%u drop64=%u drop32=%u keep64=%u keep32=%u",
+                selected ? (n+height-1)/height : 0, r.gain, m*8-removed,work[0],work[1],work[2],work[3]);
             records+=summary;
             if (!r.skip && selected) {
                 std::snprintf(summary,sizeof(summary)," sq=%.12g ref=%.12g max=%.9g",sq,ref,maxdiff);

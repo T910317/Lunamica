@@ -27,6 +27,7 @@ struct Ht35Route {
     uint32_t block_rows = 0;
     bool item_stats = false;       // append four u32 values to stats (see below)
 
+    uint32_t gain = 0;            // inverse power-of-two exponent for routed up
     uint32_t blocks() const { return block_rows ? rows / block_rows : 1u; }
     id in_plane(uint32_t b) const { return b ? extra_input[b-1] : input; }
     id out_plane(uint32_t b) const { return b ? extra_output[b-1] : output; }

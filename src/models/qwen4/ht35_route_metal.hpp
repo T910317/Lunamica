@@ -65,7 +65,7 @@ kernel void ht35_copy(
     const device uint* counts [[buffer(0)]], const device uint* sorted [[buffer(1)]],
     const device ushort* src [[buffer(2)]], device ushort* dst [[buffer(3)]],
     constant uint4& p [[buffer(4)]], constant uint2& bounds [[buffer(5)]],
-    device atomic_uint* status [[buffer(6)]],
+    device atomic_uint* status [[buffer(6)]], constant uint& gain [[buffer(7)]],
     uint2 tg [[threadgroup_position_in_grid]], uint2 tid [[thread_position_in_threadgroup]]) {
     const uint n = counts[p.x], off = counts[E+1+p.x];
     const uint min_rows = bounds.x, start = bounds.y;
@@ -105,12 +105,14 @@ kernel void ht35_copy(
                     bits=0;
                 }
             }
+            // Only linear up was scaled. Test for NaN/Inf before inversion.
+            if (gain) bits=as_type<ushort>(half(float(as_type<half>(bits)) * (1.0f / float(1u << gain))));
             dst[slot*D+ch] = bits;
         }
     }
 }
 )MSL";
-        const std::string tag = "ht35_route_blocks";
+        const std::string tag = "ht35_gain";
         id lib = mi::MetalContext::compile_source_cached(dev, tag, src);
         auto pipeline = [&](const char* name) {
             id<MTLComputePipelineState> p = mi::MetalContext::pipeline_cached(dev,tag,lib,name);

@@ -18,7 +18,8 @@ use std::{
 const HELP: &str = "lunamica local --model DIR [--adapter PEFT_DIR] [--mode gpu|ane|baseline]
                 [--context 32768|65536|131072|196608] [--port 8089] [--documents]
                 [--ht35 census|shadow/128/32/0:7|split/128/32/0:7]
---ht35 requires --mode ane. Format: mode/rows/min/layer:expert[,layer:expert].
+--ht35 requires --mode ane. Format: mode/rows/min/layer:expert[,layer:expert][@gain].
+Rows: 64..512 by 16 or 1024/1536/2048. Optional power-of-two gain exponent: 3,5,7.
 --documents enables up to four in-memory checkpoints for single-turn lookups.
 Qwen4 MoE, loopback only. Default: GPU, 32K, KV16. ANE needs mixed
 6/8-bit weights and an output PEFT. No model download or external service.";

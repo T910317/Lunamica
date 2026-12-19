@@ -10,6 +10,8 @@ namespace q4m {
 struct Ht35Plan {
     bool census = false, split = false;
     uint32_t rows = 0, min_rows = 1;
+    uint32_t gain = 0;
+    unsigned blocks() const { return rows > 512 ? rows/512 : 1; }
     std::vector<int> expert;
     bool eligible(uint32_t count) const { return count >= min_rows && count <= rows; }
     static Ht35Plan parse(std::string_view s, unsigned layers) {
@@ -18,6 +20,13 @@ struct Ht35Plan {
         Ht35Plan p;
         p.expert.assign(layers, -1);
         if (s == "census") { p.census = true; return p; }
+        const size_t at=s.find('@');
+        if (at!=std::string_view::npos) {
+            auto exp=s.substr(at+1);
+            if (exp!="3" && exp!="5" && exp!="7") fail();
+            p.gain=unsigned(exp.front()-'0');
+            s=s.substr(0,at);
+        }
         auto cut = [&](char delim) {
             auto i = s.find(delim);
             if (i == std::string_view::npos || !i || i+1 >= s.size()) fail();
@@ -36,7 +45,7 @@ struct Ht35Plan {
         p.split = (op == "split");
         p.rows = read(cut('/'));
         p.min_rows = read(cut('/'));
-        if (p.rows < 64 || p.rows > 512 || (p.rows % 16) || !p.min_rows || p.min_rows > p.rows) fail();
+        if (p.rows < 64 || p.rows > 2048 || (p.rows > 512 && p.rows % 512) || (p.rows % 16) || !p.min_rows || p.min_rows > p.rows) fail();
         for (int n=0; ; ++n) {
             auto layer = read(cut(':'));
             bool last = s.find(',') == std::string_view::npos;

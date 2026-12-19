@@ -12,7 +12,11 @@ int main() {
     test(!s.eligible(0) && !s.eligible(32) && s.eligible(33) && s.eligible(128) && !s.eligible(129));
     auto p = Ht35Plan::parse("shadow/64/1/2:9", 40);
     test(!p.split && !p.census && p.expert[2] == 9 && p.eligible(1));
-    for (auto bad : {"", "split", "shadow/64/0/0:0", "shadow/64/65/0:0", "shadow/128/1/40:5",
+    auto h=Ht35Plan::parse("split/2048/512/6:35@5",40);
+    test(h.blocks()==4 && h.gain==5 && h.eligible(1792) && !h.eligible(511));
+    test(Ht35Plan::parse("shadow/1536/1/1:0",40).blocks()==3);
+    for (auto bad : {"split/256/1/1:0@1", "split/1023/1/0:0", "split/2049/512/6:35",
+                     "split/2048/512/6:35@7@3","shadow/2048/32/0:1@","", "split", "shadow/64/0/0:0", "shadow/64/65/0:0", "shadow/128/1/40:5",
                      "split/128/1/0:256", "split/128/1/1:0,1:1", "split/0/1/0:1", "split/33/1/2:3",
                      "census/", "split/128/1/0:-1", "split/128/1/0:1,", "split/128/1/1:1/s",
                      "split/128/1/1:1x", "split/128/1/1:2:3", "split/128/1/", "split/512/2/2:1,,1:3",

@@ -732,6 +732,7 @@ void ht35_barrier(id<MTLComputeCommandEncoder> enc) {
 }
 
 void ht35_check(const Core& c, uint32_t M, const Ht35Route& r, id x = nil) {
+    expect(r.gain==0 || r.gain==3 || r.gain==5 || r.gain==7,"invalid HT35 gain");
     expect(c.can_route_only(M), "HT35 requires mixed BM64 prefill");
     expect(r.expert < c.d.E && r.rows <= 2048, "bad HT35 expert or capacity");
     expect(r.rows || (r.stats && !r.skip && !r.reference), "invalid HT35 counts-only request");
@@ -771,6 +772,7 @@ void ht35_copy(Core& c, id<MTLComputeCommandEncoder> enc, const Ht35Route& r,
                id src, id dst, uint32_t stride, uint32_t mode) {
     const uint32_t args[4] = {r.expert, r.rows, stride, mode};
     // A shadow capture is always one contiguous [rows,D] tensor.
+    [enc setBytes:&r.gain length:sizeof(r.gain) atIndex:7];
     const uint32_t blocks = mode == 2 ? 1 : r.blocks();
     const uint32_t height = r.rows / blocks;
     [enc setComputePipelineState:c.ht35.copy];
