@@ -10,14 +10,26 @@ namespace q4m {
 // These methods do not end the encoder, commit, wait or read a GPU buffer.
 struct Ht35Route {
     uint32_t expert = 0;           // zero-based, 0..255
-    uint32_t rows = 0;             // plane capacity. 0 = counts only, with skip=false
+    uint32_t rows = 0;             // total capacity. 0 = counts only, with skip=false
     uint32_t in_stride = 0, out_stride = 0;  // FP16 elements between channels
     id input = nil, output = nil;  // MTLBuffers, [2048,stride], unweighted output
     id stats = nil;                // optional MTLBuffer of (256+rows) uint32_t
     bool skip = false;             // false = gather/stats and run the full GPU FFN
     id reference = nil;            // optional FP16 [rows,2048] capture for skip=false
-    id publish = nil;             // optional shared 3 x u32: usable, invalid half, wrote slots
+    id publish = nil;              // shared 3 x u32: usable, invalid half, wrote slots
     uint32_t min_rows = 1;         // below this, gather zeros and retain full GPU work
+
+    // block_rows=0 preserves the original single-plane layout. For 512,
+    // rows is 512, 1024, 1536 or 2048. All planes use the same per-direction
+    // stride. Keep one publication gate at zero until every required block
+    // completes, then set usable=1 before signaling the external event.
+    id extra_input[3] = {}, extra_output[3] = {};
+    uint32_t block_rows = 0;
+    bool item_stats = false;       // append four u32 values to stats (see below)
+
+    uint32_t blocks() const { return block_rows ? rows / block_rows : 1u; }
+    id in_plane(uint32_t b) const { return b ? extra_input[b-1] : input; }
+    id out_plane(uint32_t b) const { return b ? extra_output[b-1] : output; }
 
 #ifdef HT_MOE_DISPATCH_TEST
     static id test_mid(Moe&);      // verify gate/up is also skipped
@@ -25,6 +37,8 @@ struct Ht35Route {
 
     // stats[0:256] = all routed counts. stats[256+j] = original token*8+k
     // (k in ascending expert ID order), or UINT32_MAX for unused rows.
+    // item_stats=true appends the actual BM64 and BM32 removal counts,
+    // then the remaining BM64 and BM32 counts, at stats[256+rows..+3].
     // Outside [min_rows,rows], zero all input rows, retain all GPU
     // work and ignore external output. No partial expert replacement.
     static void prepare(Moe&, id<MTLComputeCommandEncoder>, const MoeWeights&, id x,

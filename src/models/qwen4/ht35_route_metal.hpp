@@ -30,41 +30,51 @@ kernel void ht35_select(
         if (t < E) stats[t] = counts[t];
         if (t < rows) stats[E+t] = (fits && t < n) ? sorted[off+t] : 0xffffffffu;
     }
-    if (!p.z || !fits || !n || t >= 2) return;
-    device uint4* list = items + (t ? limits.x : 0);
+    if (t >= 2) return;
     const uint length = nitems[t];
-    // At most one BM32 tail. Find the first item for e and fill the
-    // vacated range from the end. Work-item order is immaterial: each
-    // writes to disjoint original rows and reduction stays in slot order.
-    const uint rem = n % 64;
-    const uint drop = t ? uint(rem && rem <= 32) : n/64 + uint(rem > 32);
-    if (!drop) return;
-    uint lo = 0, hi = length;
-    while (lo < hi) {
-        const uint mid = (lo + hi) / 2;
-        if (list[mid].x < e) lo = mid + 1;
-        else hi = mid;
+    uint drop = 0;
+    if (p.z && fits && n) {
+        device uint4* list = items + (t ? limits.x : 0);
+        // Inspect the actual contiguous run of this expert in each work
+        // list. Do not infer the count from a tile-size formula.
+        uint lo = 0, hi = length;
+        while (lo < hi) {
+            const uint mid = (lo + hi) / 2;
+            if (list[mid].x < e) lo = mid + 1;
+            else hi = mid;
+        }
+        while (lo+drop < length && list[lo+drop].x == e) ++drop;
+        // Relocate only whole items. Each still targets its original rows.
+        const uint keep = length - drop;
+        for (uint j = 0; j < drop && lo+j < keep; ++j)
+            list[lo+j] = list[length-1-j];
+        nitems[t] = keep;
     }
-    const uint keep = length - drop;
-    for (uint j = 0; j < drop && lo+j < keep; ++j)
-        list[lo+j] = list[length-1-j];
-    nitems[t] = keep;
+    if (p.w == 2) {
+        stats[E+rows+t] = drop;
+        stats[E+rows+2+t] = length-drop;
+    }
 }
 
 // mode 0: token-major x -> [channel, row] plane
 // mode 1: [channel, row] plane -> original [token*K+k, channel] slots
 // mode 2: raw slots -> [row, channel] reference for comparison
+// mode 3: scatter only externally published results, rejecting invalid FP16
 // ushort preserves every half bit, including subnormal values.
 kernel void ht35_copy(
     const device uint* counts [[buffer(0)]], const device uint* sorted [[buffer(1)]],
     const device ushort* src [[buffer(2)]], device ushort* dst [[buffer(3)]],
-    constant uint4& p [[buffer(4)]], constant uint& min_rows [[buffer(5)]],
+    constant uint4& p [[buffer(4)]], constant uint2& bounds [[buffer(5)]],
     device atomic_uint* status [[buffer(6)]],
     uint2 tg [[threadgroup_position_in_grid]], uint2 tid [[thread_position_in_threadgroup]]) {
     const uint n = counts[p.x], off = counts[E+1+p.x];
+    const uint min_rows = bounds.x, start = bounds.y;
     if (p.w && n < min_rows) return;
     const uint used = n >= min_rows && n <= p.y ? n : 0;
-    const uint ch = tg.x*16+tid.x, j = tg.y*16+tid.y;
+    // Sorted coordinates are global, but each IOSurface starts at row 0.
+    // Never access an unsubmitted output block, even after publication.
+    if ((p.w == 1 || p.w == 3) && start >= used) return;
+    const uint ch = tg.x*16+tid.x, j = start+tg.y*16+tid.y;
     const uint slot = j < used ? sorted[off+j] : 0;
     if (p.w == 2) {
         if (j < p.y) dst[j*D+ch] = j < used ? src[slot*D+ch] : 0;
@@ -72,7 +82,7 @@ kernel void ht35_copy(
     }
     // A retired/failed generation must never consume the previous call's slots
     // or access an IOSurface that Core ML might still be writing.
-    if (p.w == 3 && atomic_load_explicit(status,memory_order_relaxed) == 0) {
+    if (p.w == 3 && atomic_load_explicit(status,memory_order_relaxed) != 1u) {
         if (j < used) dst[slot*D+ch]=0;
         return;
     }
@@ -82,9 +92,9 @@ kernel void ht35_copy(
     if (p.w == 0) {
         tile[tid.y][tid.x] = j < used ? src[(slot/K)*D+ch] : 0;
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (plane_row < p.y) dst[plane_off] = tile[tid.x][tid.y];
+        if (start+plane_row < p.y) dst[plane_off] = tile[tid.x][tid.y];
     } else {
-        tile[tid.x][tid.y] = plane_row < used ? src[plane_off] : 0;
+        tile[tid.x][tid.y] = start+plane_row < used ? src[plane_off] : 0;
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (j < used) {
             ushort bits = tile[tid.y][tid.x];
@@ -100,7 +110,7 @@ kernel void ht35_copy(
     }
 }
 )MSL";
-        const std::string tag = "ht35_route_gate";
+        const std::string tag = "ht35_route_blocks";
         id lib = mi::MetalContext::compile_source_cached(dev, tag, src);
         auto pipeline = [&](const char* name) {
             id<MTLComputePipelineState> p = mi::MetalContext::pipeline_cached(dev,tag,lib,name);

@@ -731,47 +731,61 @@ void ht35_barrier(id<MTLComputeCommandEncoder> enc) {
         [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 }
 
-void ht35_check(const Core& c, uint32_t M, const Ht35Route& r) {
+void ht35_check(const Core& c, uint32_t M, const Ht35Route& r, id x = nil) {
     expect(c.can_route_only(M), "HT35 requires mixed BM64 prefill");
     expect(r.expert < c.d.E && r.rows <= 2048, "bad HT35 expert or capacity");
     expect(r.rows || (r.stats && !r.skip && !r.reference), "invalid HT35 counts-only request");
+    expect(!r.block_rows || (r.block_rows == 512 && r.rows && r.rows % 512 == 0),
+           "HT35 needs 1..4 whole 512-row planes");
+    expect(!r.item_stats || r.stats, "missing HT35 item statistics");
+    expect(!r.skip || (!r.reference && (!r.block_rows || r.publish)), "invalid HT35 replacement");
+    // Reject a missing or aliased plane before issuing the router. No
+    // partial split is allowed when even the last plane is unavailable.
+    __unsafe_unretained id seen[11] = {}; // 4 inputs, 4 outputs, stats, publish, reference
+    unsigned n = 0;
     auto check = [&](id buffer, size_t bytes) {
         expect(buffer && [(id<MTLBuffer>)buffer length] >= bytes && buffer != c.slots &&
-               buffer != c.mid, "invalid HT35 buffer");
+               buffer != c.mid && buffer != x, "invalid HT35 buffer");
+        for (unsigned j=0; j<n; ++j)
+            if (buffer == seen[j]) throw std::runtime_error("qwen4 moe: aliased HT35 buffer");
+        seen[n++] = buffer;
     };
-    if (r.stats) {
-        check(r.stats, size_t(c.d.E + r.rows) * 4);
-        expect(r.stats != r.input && r.stats != r.output && r.stats != r.reference, "HT35 stats alias");
+    if (r.stats) check(r.stats, size_t(c.d.E + r.rows + (r.item_stats ? 4 : 0)) * 4);
+    if (r.publish) {
+        expect(r.skip, "unexpected HT35 publish buffer");
+        check(r.publish, 12);
     }
+    if (r.reference) check(r.reference, size_t(c.d.D) * r.rows * 2);
+    const uint32_t height = r.block_rows ? r.block_rows : r.rows;
     auto plane = [&](id buffer, uint32_t stride) {
-        expect(stride >= r.rows && stride <= UINT32_MAX / c.d.D, "bad HT35 plane stride");
+        expect(stride >= height && stride <= UINT32_MAX / c.d.D, "bad HT35 plane stride");
         check(buffer, size_t(c.d.D) * stride * 2);
     };
-    if (r.rows) plane(r.input, r.in_stride);
-    if (r.skip) {
-        plane(r.output, r.out_stride);
-        expect(r.input != r.output && !r.reference, "invalid HT35 replacement");
-    }
-    if (r.publish) {
-        check(r.publish, 12);
-        expect(r.skip && r.publish != r.stats && r.publish != r.input && r.publish != r.output, "bad publish buffer");
-    }
-    if (r.reference) {
-        check(r.reference, size_t(c.d.D) * r.rows * 2);
-        expect(r.reference != r.input && r.reference != r.output, "HT35 reference alias");
+    if (r.rows) for (uint32_t b=0; b<r.blocks(); ++b) {
+        plane(r.in_plane(b), r.in_stride);
+        if (r.skip || r.out_plane(b)) plane(r.out_plane(b), r.out_stride);
     }
 }
 
 void ht35_copy(Core& c, id<MTLComputeCommandEncoder> enc, const Ht35Route& r,
                id src, id dst, uint32_t stride, uint32_t mode) {
     const uint32_t args[4] = {r.expert, r.rows, stride, mode};
+    // A shadow capture is always one contiguous [rows,D] tensor.
+    const uint32_t blocks = mode == 2 ? 1 : r.blocks();
+    const uint32_t height = r.rows / blocks;
     [enc setComputePipelineState:c.ht35.copy];
-    bind_buffers(enc, {c.counts, c.sorted, src, dst});
+    bind_buffers(enc, {c.counts, c.sorted});
     [enc setBytes:args length:sizeof(args) atIndex:4];
-    [enc setBytes:&r.min_rows length:sizeof(r.min_rows) atIndex:5];
     [enc setBuffer:(r.publish ? r.publish : c.logits) offset:0 atIndex:6];
-    [enc dispatchThreadgroups:MTLSizeMake(c.d.D / 16u, (r.rows+15u) / 16u, 1)
-        threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+    for (uint32_t b=0; b<blocks; ++b) {
+        const uint32_t bounds[2] = {r.min_rows, b*height};
+        [enc setBytes:bounds length:sizeof(bounds) atIndex:5];
+        const bool scatter = mode == 1 || mode == 3;
+        bind_buffers(enc, {scatter ? r.out_plane(b) : src, mode == 0 ? r.in_plane(b) : dst}, 2);
+        [enc dispatchThreadgroups:MTLSizeMake(c.d.D / 16u, (height+15u) / 16u, 1)
+            threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+    }
+    // Block dispatches touch disjoint rows. One barrier covers the full set.
     ht35_barrier(enc);
 }
 } // namespace
@@ -783,14 +797,14 @@ id Ht35Route::test_mid(Moe& moe) { return moe.impl_->core.mid; }
 void Ht35Route::prepare(Moe& moe, id<MTLComputeCommandEncoder> enc, const MoeWeights& w, id x,
                         uint32_t M, const Ht35Route& r) {
     auto& c = moe.impl_->core;
-    ht35_check(c, M, r);
+    ht35_check(c, M, r, x);
     c.check_weights(w);
-    expect(mixed_layout(w) && [(id<MTLBuffer>)x length] >= size_t(M)*c.d.D*2 &&
-           x != r.input && x != r.output && x != r.stats && x != r.reference, "invalid HT35 input");
+    expect(mixed_layout(w) && [(id<MTLBuffer>)x length] >= size_t(M)*c.d.D*2, "invalid HT35 input");
     c.ht35.init(c.dev);
     c.encode_native_router(enc, w, x, M, true);
     if (r.stats || r.skip) {
-        const uint32_t args[4] = {r.expert, r.rows, uint32_t(r.skip), uint32_t(r.stats != nil)};
+        const uint32_t args[4] = {r.expert, r.rows, uint32_t(r.skip),
+                                  r.item_stats ? 2u : uint32_t(r.stats != nil)};
         [enc setComputePipelineState:c.ht35.select];
         // A valid unused binding is required even if statistics are disabled.
         bind_buffers(enc, {c.counts, c.sorted, c.items, c.nitems, r.stats ? r.stats : c.logits});
