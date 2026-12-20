@@ -1,9 +1,9 @@
 # Lunamica
 
 <!-- ht35 -->
-**本機研究分支**　[HT35　M4 Max 混合 MoE 的效果及限制](docs/research/ht35/README.md) · [重現方法](docs/research/ht35/protocol.md)
+**效能研究**　[HT35　M4 Max 混合 MoE 的效果及限制](docs/research/ht35/README.md) · [重現方法](docs/research/ht35/protocol.md)
 
-這條分支加入可關閉的 Metal 分塊和 Core ML 專家分流。原有下載連結指向公開版 v0.2.0-alpha.1。本機 HT35 實驗未發布。
+在 GPU + NPU 模式下可勾選「HT35 Metal 分塊加速（實驗）」。預設關閉。額外的 Core ML 專家分流尚未測到穩定增益，只供命令列實驗。
 
 **讓每個人都玩得起 Local AI。**
 
@@ -11,9 +11,9 @@
 
 研發議題　[SSD 快取預算](https://github.com/T910317/Lunamica/issues/2) · [混合精度 MoE](https://github.com/T910317/Lunamica/issues/3) · [本機轉換 GGUF](https://github.com/T910317/Lunamica/issues/4)
 
-**Apple Silicon 上的多請求推理實驗框架**　·　`v0.2.0-alpha.1`
+**Apple Silicon 上的多請求推理實驗框架**　·　`v0.2.0-alpha.2`
 
-[下載 Mac App](https://github.com/T910317/Lunamica/releases/download/v0.2.0-alpha.1/Lunamica-v0.2.0-alpha.1-macos-arm64.zip) · [發版頁與 SHA-256](https://github.com/T910317/Lunamica/releases/tag/v0.2.0-alpha.1) · [快速開始](macos/QuickStart.txt) · [效能和限制](docs/research/alpha1/README.md)
+[下載 Mac App](https://github.com/T910317/Lunamica/releases/download/v0.2.0-alpha.2/Lunamica-v0.2.0-alpha.2-macos-arm64.zip) · [發版頁與 SHA-256](https://github.com/T910317/Lunamica/releases/tag/v0.2.0-alpha.2) · [快速開始](macos/QuickStart.txt) · [效能和限制](docs/research/alpha1/README.md)
 
 ## 在 Mac 上開始
 
@@ -38,7 +38,7 @@ SwiftUI 提供桌面操作和串流對話。Rust 負責啟動、設定和排程�
 
 [建置](#建置) · [實測紀錄](docs/research/README.md) · [架構](ARCHITECTURE.md) · [重現實驗](benchmarks/lunamica/README.md) · [路線圖](ROADMAP.md) · [授權範圍](NOTICE.md)
 
-在 M4 Max 128 GiB 上，混合 6/8-bit 模型搭配 v3.2 補丁，啟用 GPU + NPU 後，五組 3.8 萬 token 冷讀的首字等待中位數由 21.12 秒縮短至 14.20 秒。這裡從引擎就緒後送出問題開始計時，啟動、建立投影和載入權重的時間另計。四份不同文件各問 16 題，GPU 共花 589.93 秒，開文件快照後為 54.24 秒，另加 NPU 為 42.66 秒。三組都是 64 題全對。這組固定查表的加速不適用於一般對話。[查看條件、實測與回歸問題](docs/research/alpha1/README.md)
+以下是 alpha.1 的歷史數據。在 M4 Max 128 GiB 上，混合 6/8-bit 模型搭配 v3.2 補丁，啟用 GPU + NPU 後，五組 3.8 萬 token 冷讀的首字等待中位數由 21.12 秒縮短至 14.20 秒。這裡從引擎就緒後送出問題開始計時，啟動、建立投影和載入權重的時間另計。四份不同文件各問 16 題，GPU 共花 589.93 秒，開文件快照後為 54.24 秒，另加 NPU 為 42.66 秒。三組都是 64 題全對。這組固定查表的加速不適用於一般對話。[查看條件、實測與回歸問題](docs/research/alpha1/README.md)
 
 在較早的 4-bit 五輪合成測試中，八路共用長前綴時，首批完成時間中位數從上游的 23.718 秒降到 4.140 秒。四路獨立輸入沒有加速。原有 C++ 實驗版也能達到相近的共用前綴成績。[查看測試條件與逐輪數據](docs/research/README.md)
 

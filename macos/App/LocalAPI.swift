@@ -8,7 +8,7 @@ enum LocalFailure: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .waiting: "引擎還沒就緒，請稍後再試。"
-        case .unrelated: "無法確認這個連線屬於月雲母，已停止傳送。請換一個連接埠。"
+        case .unrelated: "無法確認這個連線屬於Lunamica，已停止傳送。請換一個連接埠。"
         case .timeout: "等待回應逾時，請減少輸入或開新對話。"
         case .disconnected: "和本機引擎的連線中斷了。"
         case .malformed: "本機引擎的回應不完整。"

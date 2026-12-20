@@ -13,7 +13,7 @@ struct LunamicaApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        Window("Lunamica 月雲母", id: "main") {
+        Window("Lunamica", id: "main") {
             HStack(spacing: 0) {
                 Sidebar().frame(width: 300)
                 Divider()
@@ -28,7 +28,7 @@ struct LunamicaApp: App {
         .restorationBehavior(.disabled)
         .commands {
             CommandGroup(replacing: .help) {
-                Button("月雲母使用說明") {
+                Button("Lunamica使用說明") {
                     if let url = Bundle.main.url(forResource: "QuickStart", withExtension: "txt") {
                         NSWorkspace.shared.open(url)
                     }
@@ -59,7 +59,7 @@ private struct Sidebar: View {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Lunamica").font(.title2.weight(.semibold))
-                    Text("月雲母 · α1").font(.subheadline).foregroundStyle(.secondary)
+                    Text(Bundle.main.object(forInfoDictionaryKey: "LunamicaVersion") as? String ?? "Preview").font(.subheadline).foregroundStyle(.secondary)
                         .help(Bundle.main.object(forInfoDictionaryKey: "LunamicaVersion") as? String ?? "Lunamica")
                 }
                 Spacer()
@@ -81,9 +81,12 @@ private struct Sidebar: View {
                         .labelsHidden().fixedSize()
                         .onChange(of: run.options.mode) { _, mode in
                             if mode == .baseline { run.options.documents = false }
+                            if mode != .ane { run.options.metalTiles = false }
                         }
                     }
                     if run.options.mode == .ane {
+                        Toggle("HT35 Metal 分塊加速（實驗）", isOn: $run.options.metalTiles)
+                            .help("調整 GPU 處理專家的分塊大小。只適用混合 6/8-bit 與 v3.2 補丁。")
                         Text("限混合 6/8-bit 搭配 v3.2 補丁。首次啟動會在本機建立約 2.64 GiB 投影檔，可能需要幾分鐘。")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
@@ -328,7 +331,7 @@ private struct Conversation: View {
                     }
                 } else {
                     Text(run.options.model.isEmpty
-                         ? "在左邊選擇本機 Qwen4 模型資料夾，再啟動引擎。\n需要自己準備 MLX 權重，月雲母不會下載模型。"
+                         ? "在左邊選擇本機 Qwen4 模型資料夾，再啟動引擎。\n需要自己準備 MLX 權重，Lunamica不會下載模型。"
                          : "模型已選好。按左下角的「啟動引擎」就能開始。\n如果不確定怎麼設定，建議先使用 GPU。")
                         .lineSpacing(4).foregroundStyle(.secondary)
                 }
@@ -385,7 +388,7 @@ private struct Conversation: View {
 
     private var composer: some View {
         let input = run.readingTable ? $run.lookup.question : $run.draft
-        let hint = run.readingTable ? "請輸入這次的查表問題" : (run.phase == .online ? "傳訊息給月雲母" : "啟動後即可輸入訊息")
+        let hint = run.readingTable ? "請輸入這次的查表問題" : (run.phase == .online ? "傳訊息給Lunamica" : "啟動後即可輸入訊息")
         return VStack(spacing: 10) {
             HStack(alignment: .bottom, spacing: 10) {
                 TextField(hint, text: input, axis: .vertical)

@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_TW</string>
     <key>CFBundleDisplayName</key>
-    <string>Lunamica 月雲母</string>
+    <string>Lunamica</string>
     <key>CFBundleExecutable</key>
     <string>LunamicaApp</string>
     <key>CFBundleIconFile</key>
@@ -21,9 +21,9 @@
     <key>CFBundleShortVersionString</key>
     <string>0.2.0</string>
     <key>CFBundleVersion</key>
-    <string>201</string>
+    <string>202</string>
     <key>LunamicaVersion</key>
-    <string>0.2.0-alpha.1</string>
+    <string>0.2.0-alpha.2</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>
     <key>LSMinimumSystemVersion</key>

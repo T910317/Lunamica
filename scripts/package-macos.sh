@@ -12,7 +12,7 @@ fi
 export MACOSX_DEPLOYMENT_TARGET=15.0
 export COPYFILE_DISABLE=1
 version=$(plutil -extract LunamicaVersion raw macos/Info.plist)
-[[ "$version" == 0.2.0-alpha.1 ]]
+[[ "$version" == 0.2.0-alpha.2 ]]
 name="Lunamica-v$version-macos-arm64"
 out="${1:-artifacts}"
 mkdir -p "$out"

@@ -1,4 +1,4 @@
-Lunamica 月雲母　0.2.0-alpha.1
+Lunamica　0.2.0-alpha.2
 讓每個人都玩得起 Local AI。
 
 適用 Apple Silicon、macOS 15 以上。程式已編譯好，無須安裝 Python、Rust、Xcode 或其他推理引擎。
@@ -28,6 +28,8 @@ https://support.apple.com/zh-tw/guide/mac-help/mh40616/mac
 實驗選項
 ．GPU + NPU 需要已支援的混合 6/8-bit、group size 64 及輸出層補丁。第一次會建立
   約 2.64 GiB 的本機投影檔，之後會先驗證再重用。這項加速主要用來閱讀長文。
+．在 GPU + NPU 模式可勾選「HT35 Metal 分塊加速（實驗）」。這會調整 GPU 處理
+  專家的方式。預設關閉，取消勾選後重啟即可還原。額外的專家分流僅供命令列實驗。
 ．勾選文件快照後，可用「單次查表」保留文件，逐次改問題。適合詢問短代碼。
   每次只傳這份文件和當次問題，最多回覆 24 token。最多四份快照，需有足夠的上下文與記憶體。
 ．遇到異常，先用「純 GPU 基準」保留同一模型、補丁和 KV16，關閉實驗加速。
@@ -35,6 +37,6 @@ https://support.apple.com/zh-tw/guide/mac-help/mh40616/mac
   同一台 Mac 的其他程式也可以連線。請在可信任的環境使用，退出 App 會停止服務。
 
 使用說明、驗收結果與限制
-https://github.com/T910317/Lunamica/releases/tag/v0.2.0-alpha.1
+https://github.com/T910317/Lunamica/releases/tag/v0.2.0-alpha.2
 
 App 內 Contents/Resources/ 保留授權文件與必要聲明。

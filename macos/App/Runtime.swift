@@ -20,6 +20,7 @@ struct LaunchOptions: Equatable, Sendable {
     var contextK = 32
     var portText = "8089"
     var documents = false
+    var metalTiles = false
 
     var port: UInt16? {
         guard portText.allSatisfy({ $0.isASCII && $0.isNumber }),
@@ -31,6 +32,7 @@ struct LaunchOptions: Equatable, Sendable {
     mutating func restoreBaseline() {
         mode = .baseline
         documents = false
+        metalTiles = false
     }
 
     func arguments() throws -> [String] {
@@ -44,6 +46,9 @@ struct LaunchOptions: Equatable, Sendable {
         if !adapter.isEmpty { args += ["--adapter", adapter] }
         args += ["--mode", mode.rawValue, "--context", "\(contextK * 1024)", "--port", "\(port)"]
         if documents && mode != .baseline { args.append("--documents") }
+        if mode == .ane && metalTiles {
+            args += ["--ht35-tail", "--ht35-wide"]
+        }
         return args
     }
 
@@ -261,10 +266,10 @@ final class Runtime: ObservableObject {
     }
 
     private func launch(_ args: [String], _ port: UInt16) throws -> LocalAPI {
-        guard let exe = Bundle.main.executableURL else { throw LocalFailure.message("找不到月雲母主程式。") }
+        guard let exe = Bundle.main.executableURL else { throw LocalFailure.message("找不到Lunamica主程式。") }
         let program = exe.deletingLastPathComponent().appendingPathComponent("lunamica")
         guard FileManager.default.isExecutableFile(atPath: program.path) else {
-            throw LocalFailure.message("找不到推理引擎，請重新解壓縮整份月雲母 App。")
+            throw LocalFailure.message("找不到推理引擎，請重新解壓縮整份Lunamica App。")
         }
         let task = Process()
         task.executableURL = program
@@ -364,7 +369,7 @@ final class Runtime: ObservableObject {
         // Keep ownership until the exit callback. Never start a second server over a stuck one.
         restart = false
         retryStop = true
-        notice = "引擎尚未結束。請再試一次停止，或結束月雲母。"
+        notice = "引擎尚未結束。請再試一次停止，或結束Lunamica。"
         if quitting { replyToQuit() }
     }
 
