@@ -1,5 +1,6 @@
 #include "qwen38_internal.hpp"
 #include "qwen38_alog.hpp"
+#include "qwen38_end.hpp"
 
 namespace mi {
 
@@ -1494,6 +1495,16 @@ void Qwen38Model::load_special_tokens(const Json& cfg, const Json& tc, const std
         }
     }
     if (info_.eos_token_ids.empty()) info_.eos_token_ids = {248046, 248044};
+
+    if (const char* opt_in = std::getenv("LUNAMICA_HT36_DENSE_EOS");
+        opt_in && std::strcmp(opt_in, "1") == 0) {
+        const Json tcg = parse_json(read_file_to_string(model_dir + "/tokenizer_config.json"));
+        const Json tok = parse_json(read_file_to_string(model_dir + "/tokenizer.json"));
+        if (!append_dense_message_end(tcg, tok, vocab_size_, info_.eos_token_ids)) {
+            throw std::runtime_error("HT36 requires a unique tokenizer message terminator");
+        }
+        std::fprintf(stderr, "[HT36] Dense message terminator checked against tokenizer\n");
+    }
 
     // Collect the special and added token ids from config.json and tokenizer_config.json.
     auto add_special_id = [&](int64_t tid) {

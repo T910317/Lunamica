@@ -20,6 +20,7 @@
 
 #include "json.hpp"
 #include "qwen38_alog.hpp"
+#include "qwen38_end.hpp"
 #include "model_spec.hpp"
 #include "radix_kv.hpp"
 #include "sampler.hpp"
@@ -1138,6 +1139,27 @@ bool test_model_spec_regressions() {
 
 } // namespace
 
+static bool test_dense_message_end() {
+    const auto config = parse_json(R"({"eos_token":"<|im_end|>"})");
+    const auto json = parse_json(R"({"added_tokens":[{"id":6,"special":true,"content":"<|im_end|>"}]})");
+    std::vector<int> ids{4};
+    CHECK(append_dense_message_end(config, json, 8, ids), "tokenizer EOS");
+    CHECK(append_dense_message_end(config, json, 8, ids) && ids == std::vector<int>({4,6}),
+          "preserve existing IDs and deduplicate");
+    CHECK(!append_dense_message_end(config, json, 6, ids), "EOS out of vocabulary");
+    CHECK(!append_dense_message_end(parse_json(R"({"eos_token":"x"})"), json, 8, ids), "wrong EOS");
+    for (auto invalid : {
+            R"({"added_tokens":[{"id":6,"special":false,"content":"<|im_end|>"}]})",
+            R"({"added_tokens":[{"id":-1,"special":true,"content":"<|im_end|>"}]})",
+            R"({"added_tokens":[{"id":6,"special":true,"content":"<|im_end|>"},{"id":6,"content":"x"}]})",
+            R"({"added_tokens":[{"id":6,"special":true,"content":"<|im_end|>"},{"id":5,"special":true,"content":"<|im_end|>"}]})",
+            R"({"added_tokens":[]})"}) {
+        CHECK(!append_dense_message_end(config, parse_json(invalid), 8, ids), "bad special token");
+        CHECK(ids == std::vector<int>({4,6}), "no mutation on rejection");
+    }
+    return true;
+}
+
 static bool test_recurrent_alog() {
     const uint32_t bits[] = {0x3f800000u, 0x3f808000u, 0x3f818000u,
                              0xbfc00000u, 0x80000000u, 0x3f808001u};
@@ -1179,6 +1201,7 @@ int main() {
         }
     };
 
+    run("Qwen dense tokenizer message end", test_dense_message_end);
     run("Qwen dense F32 A_log packing", test_recurrent_alog);
     run("1a. Sampler KH-K Monte Carlo losslessness (N=200k x 2)", test_sampler_khk_lossless);
     run("1b. q<=0 / NaN draft fallback losslessness (N=200k x 2)", test_q_le_zero_fallback_lossless);
