@@ -1,4 +1,4 @@
-// Pure C++20 Byte-Level BPE Tokenizer with native Unicode 16 pre-tokenizers and UAX #15 NFC normalization.
+// Pure C++20 Byte-Level BPE and Gemma 4 Unicode BPE with UTF-8 byte fallback.
 
 #include "../core/tokenizer.hpp"
 #include "../core/json.hpp"
@@ -243,6 +243,35 @@ struct TokMmapFile {
 
 std::atomic<uint64_t> g_next_tokenizer_instance_id{1};
 
+constexpr std::string_view kGemmaSpace = "▁";
+
+// This profile normalizes every ASCII space *before* the Split on ASCII space.
+// There is therefore no surviving separator in an ordinary input span.
+void check_gemma4_profile(const Json& model, const Json& norm, const Json& split, const Json& decoder) {
+    const auto& steps = decoder["decoders"].as_array();
+    if (model["type"].as_string() != "BPE" || !model["byte_fallback"].as_bool() ||
+        model["ignore_merges"].as_bool() || !model["dropout"].is_null() ||
+        !model["continuing_subword_prefix"].is_null() || !model["end_of_word_suffix"].is_null() ||
+        norm["type"].as_string() != "Replace" || norm["pattern"]["String"].as_string() != " " ||
+        norm["content"].as_string() != kGemmaSpace ||
+        split["type"].as_string() != "Split" || split["pattern"]["String"].as_string() != " " ||
+        split["behavior"].as_string() != "MergedWithPrevious" || split["invert"].as_bool() ||
+        decoder["type"].as_string() != "Sequence" || steps.size() != 3 ||
+        steps[0]["type"].as_string() != "Replace" || steps[0]["pattern"]["String"].as_string() != kGemmaSpace ||
+        steps[0]["content"].as_string() != " " || steps[1]["type"].as_string() != "ByteFallback" ||
+        steps[2]["type"].as_string() != "Fuse") {
+        throw std::runtime_error("tokenizer.json: unsupported Gemma 4 tokenizer profile");
+    }
+}
+
+int gemma4_byte(std::string_view s) {
+    if (s.size() != 6 || !s.starts_with("<0x") || s.back() != '>') return -1;
+    constexpr std::string_view hex = "0123456789ABCDEF";
+    const size_t high = hex.find(s[3]), low = hex.find(s[4]);
+    if (high == std::string_view::npos || low == std::string_view::npos) return -1;
+    return static_cast<int>(high * 16 + low);
+}
+
 std::string read_small_text_file(const std::string& path) {
     std::ifstream ifs(path, std::ios::binary | std::ios::ate);
     if (!ifs) return {};
@@ -374,7 +403,9 @@ void Tokenizer::load(const std::string& model_dir, const std::string& arch) {
     std::string_view src = mm.view();
 
     // 1. Scan the top level and record where the metadata, vocab and merges values lie in the mapped file.
-    std::string_view norm_sv, pretok_sv, added_sv, vocab_sv, merges_sv;
+    const bool gemma4 = arch == "gemma4";
+    std::string_view norm_sv, pretok_sv, added_sv, vocab_sv, merges_sv, decoder_sv;
+    Json::Object gemma_options;
     {
         StreamCursor cur{src.data(), src.data() + src.size()};
         cur.skip_ws();
@@ -396,6 +427,8 @@ void Tokenizer::load(const std::string& model_dir, const std::string& arch) {
                 norm_sv = cur.skip_value();
             } else if (key == "pre_tokenizer") {
                 pretok_sv = cur.skip_value();
+            } else if (key == "decoder") {
+                decoder_sv = cur.skip_value();
             } else if (key == "added_tokens") {
                 added_sv = cur.skip_value();
             } else if (key == "model") {
@@ -413,6 +446,7 @@ void Tokenizer::load(const std::string& model_dir, const std::string& arch) {
                     cur.skip_ws();
                     if (mkey == "vocab") vocab_sv = cur.skip_value();
                     else if (mkey == "merges") merges_sv = cur.skip_value();
+                    else if (gemma4) gemma_options[mkey] = parse_json(cur.skip_value());
                     else (void)cur.skip_value();
                     cur.skip_ws();
                     if (cur.p < cur.end && *cur.p == ',') ++cur.p;
@@ -426,6 +460,13 @@ void Tokenizer::load(const std::string& model_dir, const std::string& arch) {
     }
 
     // 2. Parse the small metadata slices with the Json parser.
+    if (gemma4) {
+        if (norm_sv.empty() || pretok_sv.empty() || decoder_sv.empty() || vocab_sv.empty() || merges_sv.empty()) {
+            throw std::runtime_error("tokenizer.json: missing Gemma 4 tokenizer metadata");
+        }
+        check_gemma4_profile(Json(std::move(gemma_options)), parse_json(norm_sv), parse_json(pretok_sv),
+                             parse_json(decoder_sv));
+    }
     if (!norm_sv.empty()) {
         Json nj = parse_json(norm_sv);
         if (nj.is_object() && nj["type"].as_string() == "NFC") {
@@ -514,6 +555,10 @@ void Tokenizer::load(const std::string& model_dir, const std::string& arch) {
                 std::string content = at.contains("content") ? at["content"].as_string() : "";
                 added_str_bytes += content.size();
                 bool is_sp = at.contains("special") && at["special"].as_bool(false);
+                if (gemma4 && (!is_sp || content.empty() || at["single_word"].as_bool() ||
+                               at["lstrip"].as_bool() || at["rstrip"].as_bool() || at["normalized"].as_bool())) {
+                    throw std::runtime_error("tokenizer.json: unsupported Gemma 4 added token");
+                }
                 added_recs.push_back(AddedRec{id, std::move(content), is_sp});
             }
         }
@@ -579,6 +624,9 @@ void Tokenizer::load(const std::string& model_dir, const std::string& arch) {
             ++cur.p; // ':'
             const int64_t raw_id = cur.parse_int64();
             if (raw_id >= 0 && raw_id < static_cast<int64_t>(id_to_span_.size())) {
+                if (gemma4 && id_to_span_[static_cast<size_t>(raw_id)].off != UINT32_MAX) {
+                    throw std::runtime_error("tokenizer.json: duplicate Gemma 4 vocabulary id");
+                }
                 id_to_span_[static_cast<size_t>(raw_id)] = append_arena(tmp_tok);
             }
             cur.skip_ws();
@@ -588,6 +636,10 @@ void Tokenizer::load(const std::string& model_dir, const std::string& arch) {
 
     // 4. Merge in added_tokens.
     for (const auto& rec : added_recs) {
+        if (gemma4 && (added_ids_.contains(rec.id) || added_to_id_.contains(rec.content) ||
+                       (id_to_span_[rec.id].off != UINT32_MAX && token_sv(rec.id) != rec.content))) {
+            throw std::runtime_error("tokenizer.json: inconsistent Gemma 4 control token");
+        }
         if (!rec.content.empty()) {
             if (added_to_id_.find(rec.content) == added_to_id_.end()) {
                 added_tokens_sorted_.push_back(rec.content);
@@ -635,6 +687,14 @@ void Tokenizer::load(const std::string& model_dir, const std::string& arch) {
     for (const auto& rec : added_recs) {
         if (!rec.content.empty() && rec.id >= 0 && rec.id < static_cast<int>(id_to_span_.size())) {
             insert_tok(rec.content, rec.id);
+        }
+    }
+    if (gemma4) {
+        for (const char* control : {"<bos>", "<|turn>", "<turn|>"}) {
+            if (!added_to_id_.contains(control)) throw std::runtime_error("tokenizer.json: missing Gemma 4 control");
+        }
+        if (find_token_id(kGemmaSpace) < 0 || is_special(find_token_id(kGemmaSpace))) {
+            throw std::runtime_error("tokenizer.json: missing Gemma 4 space token");
         }
     }
 
@@ -712,7 +772,9 @@ void Tokenizer::load(const std::string& model_dir, const std::string& arch) {
                     merged_buf.append(a.data(), a.size());
                     merged_buf.append(b.data(), b.size());
                     int im = find_token_id(merged_buf);
-                    if (im >= 0) {
+                    // Ordinary chat text must never synthesize a control or reinterpret
+                    // the literal six characters "<0xNN>" as a fallback byte.
+                    if (im >= 0 && !(gemma4 && (is_special(im) || gemma4_byte(merged_buf) >= 0))) {
                         uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(ia)) << 32) |
                                        static_cast<uint32_t>(ib);
                         size_t slot = static_cast<size_t>(hash_u64_mix(key)) & merge_ht_mask_;
@@ -735,12 +797,21 @@ void Tokenizer::load(const std::string& model_dir, const std::string& arch) {
     }
 
     for (int b = 0; b < 256; ++b) {
-        byte_to_id_[b] = find_token_id(byte_to_utf8_[b]);
+        if (gemma4) {
+            char name[7];
+            std::snprintf(name, sizeof(name), "<0x%02X>", static_cast<unsigned>(b));
+            byte_to_id_[b] = find_token_id(name);
+            if (byte_to_id_[b] < 0 || is_special(byte_to_id_[b])) {
+                throw std::runtime_error("tokenizer.json: missing Gemma 4 byte fallback");
+            }
+        } else {
+            byte_to_id_[b] = find_token_id(byte_to_utf8_[b]);
+        }
     }
 
     // Read from chat_template.jinja or tokenizer_config.json whether the template has reasoning effort
     // and preserve_thinking (Qwen3.5/3.8 only; Inkling2, Qwen4, and LFM3 use dedicated encoders).
-    if (arch_ != "inkling2" && arch_ != "lfm3") {
+    if (!gemma4 && arch_ != "inkling2" && arch_ != "lfm3") {
         std::string tpl;
         for (const char* rel : {"/chat_template.jinja", "/tokenizer-compat/chat_template.jinja"}) {
             tpl = read_small_text_file(model_dir + rel);
@@ -827,6 +898,10 @@ Tokenizer::BpeScratch& Tokenizer::acquire_tls_scratch() const {
     return tls;
 }
 
+static uint64_t make_pair_key(int a, int b) {
+    return (static_cast<uint64_t>(static_cast<uint32_t>(a)) << 32) | static_cast<uint32_t>(b);
+}
+
 void Tokenizer::bpe_encode_piece_into(std::string_view raw_bytes, std::vector<int>& out, BpeScratch& scratch) const {
     const size_t raw_n = raw_bytes.size();
     if (raw_n == 0) return;
@@ -868,11 +943,6 @@ void Tokenizer::bpe_encode_piece_into(std::string_view raw_bytes, std::vector<in
         for (size_t k = 0; k < n_ids; ++k) {
             slot.ids[k] = out[start_pos + k];
         }
-    };
-
-    auto make_pair_key = [](int a, int b) -> uint64_t {
-        return (static_cast<uint64_t>(static_cast<uint32_t>(a)) << 32) |
-               static_cast<uint32_t>(b);
     };
 
     // Two-byte piece: one merge_ht_ probe, no scratch state.
@@ -975,11 +1045,15 @@ void Tokenizer::bpe_encode_piece_into(std::string_view raw_bytes, std::vector<in
         int id = byte_to_id_[b];
         if (id >= 0) tok.push_back(id);
     }
+    merge_bpe_symbols(out, scratch, /*batch_equal=*/true);
+    store_cache(out_start);
+}
 
+void Tokenizer::merge_bpe_symbols(std::vector<int>& out, BpeScratch& scratch, bool batch_equal) const {
+    auto& tok = scratch.tok;
     const size_t n = tok.size();
     if (n <= 1) {
         if (n == 1) out.push_back(tok[0]);
-        store_cache(out_start);
         return;
     }
 
@@ -1009,7 +1083,6 @@ void Tokenizer::bpe_encode_piece_into(std::string_view raw_bytes, std::vector<in
     }
     if (heap.empty()) {
         out.insert(out.end(), tok.begin(), tok.end());
-        store_cache(out_start);
         return;
     }
     std::make_heap(heap.begin(), heap.end(), std::greater<uint64_t>{});
@@ -1052,8 +1125,9 @@ void Tokenizer::bpe_encode_piece_into(std::string_view raw_bytes, std::vector<in
         };
         merge_at(u0);
 
-        // Merge every remaining occurrence of the same rank, in left-to-right order.
-        while (!heap.empty() && static_cast<int>(static_cast<uint32_t>(heap.front() >> 32)) == best_rank) {
+        // The ByteLevel path batches equal pairs. Gemma can create a higher-priority
+        // pair after a single merge, especially in repeated spaces and newlines.
+        while (batch_equal && !heap.empty() && static_cast<int>(static_cast<uint32_t>(heap.front() >> 32)) == best_rank) {
             const uint64_t eq = heap_pop();
             const int32_t u = static_cast<int32_t>(static_cast<uint32_t>(eq));
             merge_at(u);
@@ -1083,7 +1157,6 @@ void Tokenizer::bpe_encode_piece_into(std::string_view raw_bytes, std::vector<in
     for (int32_t cur = 0; cur >= 0; cur = next[cur]) {
         out.push_back(tok[cur]);
     }
-    store_cache(out_start);
 }
 
 // Length of the valid RFC 3629 UTF-8 sequence starting at p[0], or 0 if it is invalid.
@@ -1120,6 +1193,63 @@ static size_t valid_utf8_seq_len(const unsigned char* p, size_t avail) {
     return need;
 }
 
+std::string_view Tokenizer::gemma4_trim(std::string_view text) {
+    // Jinja's trim follows Python str.strip(), including ideographic space and U+001C..U+001F.
+    const auto* raw = reinterpret_cast<const unsigned char*>(text.data());
+    size_t first = text.size(), last = 0;
+    for (size_t i = 0; i < text.size();) {
+        size_t n = valid_utf8_seq_len(raw + i, text.size() - i);
+        const bool ws = n && ((peek_utf8_flags(raw, i, n) & CF_WS) || (raw[i] >= 0x1c && raw[i] <= 0x1f));
+        if (!n) n = 1;
+        if (!ws) {
+            first = std::min(first, i);
+            last = i + n;
+        }
+        i += n;
+    }
+    return first < last ? text.substr(first, last - first) : std::string_view{};
+}
+
+void Tokenizer::encode_gemma4_ordinary(std::string_view text, std::vector<int>& out, BpeScratch& scratch,
+                                       const std::vector<size_t>* marks, std::vector<size_t>* offsets) const {
+    if (text.size() > static_cast<size_t>(INT32_MAX)) throw std::length_error("Gemma 4 text too large");
+    const auto* raw = reinterpret_cast<const unsigned char*>(text.data());
+    const bool track = marks && offsets && !marks->empty();
+    std::vector<size_t> starts;
+    auto& symbols = scratch.tok;
+    symbols.clear();
+    for (size_t i = 0; i < text.size();) {
+        const size_t n = valid_utf8_seq_len(raw + i, text.size() - i);
+        const int id = n ? find_token_id(raw[i] == ' ' ? kGemmaSpace : text.substr(i, n)) : -1;
+        if (id >= 0 && !is_special(id)) {
+            if (track) starts.push_back(i);
+            symbols.push_back(id);
+            i += n;
+        } else {
+            // Unknown scalars fall back to *all* their original UTF-8 bytes.
+            const size_t end = i + (n ? n : 1);
+            while (i < end) {
+                if (track) starts.push_back(i);
+                symbols.push_back(byte_to_id_[raw[i++]]);
+            }
+        }
+    }
+    const size_t base = out.size();
+    merge_bpe_symbols(out, scratch, /*batch_equal=*/false);
+    if (!track) return;
+
+    // Walk surviving source starts. A boundary inside a merged token rounds down.
+    // Do not split BPE at a cache marker, which could change the prompt.
+    offsets->assign(marks->size(), out.size());
+    size_t mark = 0;
+    int32_t cur = 0;
+    for (size_t pos = base; pos < out.size() && mark < marks->size(); ++pos) {
+        cur = symbols.size() > 1 ? scratch.next[cur] : -1;
+        const size_t end = cur < 0 ? text.size() : starts[cur];
+        while (mark < marks->size() && (*marks)[mark] < end) (*offsets)[mark++] = pos;
+    }
+}
+
 void Tokenizer::encode_ordinary_with_scratch(
     std::string_view text,
     std::vector<int>& out,
@@ -1127,6 +1257,10 @@ void Tokenizer::encode_ordinary_with_scratch(
     const std::vector<size_t>* mark_byte_offsets,
     std::vector<size_t>* out_mark_tok_offsets
 ) const {
+    if (arch_ == "gemma4") {
+        encode_gemma4_ordinary(text, out, scratch, mark_byte_offsets, out_mark_tok_offsets);
+        return;
+    }
     const bool has_marks = (mark_byte_offsets != nullptr && out_mark_tok_offsets != nullptr && !mark_byte_offsets->empty());
     if (has_marks) {
         out_mark_tok_offsets->assign(mark_byte_offsets->size(), out.size());
@@ -1418,6 +1552,18 @@ std::string Tokenizer::decode_token(int id, bool skip_special) const {
     if (added_ids_.find(id) != added_ids_.end()) {
         // An added token that is not special (e.g. <think>, <tool_call>, <|fim_prefix|>) is kept with skip_special.
         return std::string(tok);
+    }
+    if (arch_ == "gemma4") {
+        const int byte = gemma4_byte(tok);
+        if (byte >= 0) return std::string(1, static_cast<char>(byte));
+        std::string out;
+        for (size_t at; (at = tok.find(kGemmaSpace)) != std::string_view::npos;) {
+            out.append(tok.substr(0, at));
+            out.push_back(' ');
+            tok.remove_prefix(at + kGemmaSpace.size());
+        }
+        out.append(tok);
+        return out;
     }
 
     // Map ByteLevel characters back to raw bytes through cp_to_byte_.

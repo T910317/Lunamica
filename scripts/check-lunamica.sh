@@ -15,7 +15,7 @@ for sample in docs/research/abc*/ ; do
     python3 benchmarks/lunamica/report.py "$sample" | diff -u "$sample/summary.json" -
 done
 cmake -S . -B "$output" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLUNAMICA_RUST=ON
-cmake --build "$output" --parallel "${JOBS:-4}" --target lunamica test_lunamica test_luna_layout test_host_core test_host_speculation test_v2_invariants
+cmake --build "$output" --parallel "${JOBS:-4}" --target lunamica test_lunamica test_luna_layout test_host_core test_host_speculation test_v2_invariants test_model_catalog test_gemma4_tokenizer test_gemma4_requests
 ctest --test-dir "$output" --output-on-failure --no-tests=error -R '^(test_host_core|test_host_speculation|test_v2_invariants|python_syntax|lunamica_.*)$'
 "$output/lunamica" --version
 "$output/test_lunamica"

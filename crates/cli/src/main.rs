@@ -11,6 +11,7 @@ use std::{
 const HELP: &str = "Lunamica — Apple Silicon research runtime
   lunamica [--profile v5b|dual8|off] serve MODEL [OPTIONS]
   lunamica [--profile v5b|dual8|off] <mometal command> [OPTIONS]
+  lunamica inspect MODEL  (show local architecture and weight layout)
   lunamica local --help  (loopback, GPU or experimental NPU)
   lunamica --version
 

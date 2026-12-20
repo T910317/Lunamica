@@ -1204,6 +1204,58 @@ bool handle_count_tokens(ServerState& st, int fd, std::string& body, const std::
                               /*head_only=*/false, /*timeout_ms=*/30000, keep_alive);
 }
 
+// Inspect the original JSON before the shared parser can normalize away
+// disabled tools, unknown content blocks or conflicting thinking switches.
+std::string gemma4_request_error(const Json& req) {
+    const auto off = [](const Json& v) {
+        return v.is_string() && normalize_effort_string(v.as_string()) == "none";
+    };
+    const auto plain_option = [&](const std::string& key, const Json& value) {
+        return (key == "enable_thinking" && value.is_bool() && !value.as_bool()) ||
+               (key == "reasoning_effort" && off(value));
+    };
+    if (req.contains("max_tokens") && req.contains("max_completion_tokens")) {
+        return "Specify only one output limit for Gemma 4";
+    }
+    for (const auto& [k, v] : req.as_object()) {
+        if (k == "messages" || (k == "model" && v.is_string()) || (k == "stream" && v.is_bool()) ||
+            (k == "n" && v.is_int() && v.as_int() == 1) || (k == "seed" && v.is_int()) || plain_option(k, v)) continue;
+        if ((k == "max_tokens" || k == "max_completion_tokens") && v.is_int() && v.as_int() > 0 &&
+            v.as_int() <= std::numeric_limits<int>::max()) continue;
+        if ((k == "temperature" || k == "top_p" || k == "presence_penalty" || k == "repetition_penalty") &&
+            v.is_number()) continue;
+        if (k == "top_k" && v.is_int() && v.as_int() >= 0) continue;
+        if (k == "stop" && v.as_array().size() <= 32) continue; // types checked by the shared parser
+        if (k == "stream_options" && v.is_object() && req["stream"].as_bool() &&
+            std::all_of(v.as_object().begin(), v.as_object().end(), [](const auto& entry) {
+                return entry.first == "include_usage" && entry.second.is_bool();
+            })) continue;
+        if (k == "reasoning" && v.as_object().size() == 1 && off(v["effort"])) continue;
+        if (k == "chat_template_kwargs" && v.is_object() &&
+            std::all_of(v.as_object().begin(), v.as_object().end(), [&](const auto& entry) {
+                return plain_option(entry.first, entry.second);
+            })) continue;
+        return "Gemma 4 text chat does not support this parameter or value: " + k;
+    }
+    for (const auto& message : req["messages"].as_array()) {
+        const auto& role = message["role"].as_string();
+        if (message.as_object().size() != 2 ||
+            (role != "system" && role != "developer" && role != "user" && role != "assistant")) {
+            return "Gemma 4 accepts only role and text content, without tools, reasoning or cache controls";
+        }
+        const auto& content = message["content"];
+        if (content.is_string()) continue;
+        if (!content.is_array()) return "Gemma 4 requires text content";
+        for (const auto& part : content.as_array()) {
+            if (part.is_string()) continue;
+            if (part.as_object().size() != 2 || part["type"].as_string() != "text" || !part["text"].is_string()) {
+                return "Gemma 4 accepts only text parts, without images, tools or cache controls";
+            }
+        }
+    }
+    return {};
+}
+
 // One generation request: /v1/chat/completions, /v1/completions or /v1/messages.
 // parse() runs before infer_mtx is taken, run_locked() holds it for prefill and decode, and send_response()
 // serializes and sends the result after it is released. Each returns false when the request ends there.
@@ -1237,7 +1289,7 @@ struct GenerationRequest {
     // Keep token-count and cache-only APIs outside this opt-in check.
     bool no_reply_room(size_t length) const {
         return max_tokens > 0 && length == static_cast<size_t>(st.model.info().max_seq_len) &&
-               st.model.info().arch == "qwen4" && night_enabled("LUNAMICA_REQUIRE_REPLY_ROOM");
+               (st.gemma4 || (st.model.info().arch == "qwen4" && night_enabled("LUNAMICA_REQUIRE_REPLY_ROOM")));
     }
 
     std::string reply_room_error(size_t length) const {
@@ -1337,6 +1389,13 @@ bool GenerationRequest::parse(std::string& body) {
     if (!req.is_object()) {
         send_api_error(400, "Bad Request", "invalid_request_error", "JSON body must be an object");
         return false;
+    }
+    if (st.gemma4) {
+        const std::string err = gemma4_request_error(req);
+        if (!err.empty()) {
+            send_api_error(400, "Bad Request", "invalid_request_error", err);
+            return false;
+        }
     }
 
     resp_model_id = (is_anthropic && req.contains("model") && req["model"].is_string() && !req["model"].as_string().empty())
@@ -1475,6 +1534,10 @@ bool GenerationRequest::parse(std::string& body) {
     }
     effort = normalize_effort_string(effort);
     thinking_enabled = (effort != "none");
+    if (st.gemma4 && thinking_enabled) {
+        send_api_error(400, "Bad Request", "invalid_request_error", "Gemma 4 requires reasoning disabled");
+        return false;
+    }
     has_tool_fields = req.contains("tools") || req.contains("tool_choice");
     allow_tool_parsing = is_chat && !tools_json.empty() && !suppress_tools;
     if (q4_tools.required && allow_tool_parsing && night_enabled("LUNAMICA_TOOL_OPEN")) {
@@ -1525,7 +1588,10 @@ bool GenerationRequest::parse(std::string& body) {
     // GPU work, and an empty or overlong prompt is rejected without waiting for the lock.
     pre_tokenized = (!is_chat || pending_images.empty() || img_state.all_meta_known);
     if (pre_tokenized) {
-        if (is_chat) {
+        if (st.gemma4) {
+            // No cross-request token cache, implicit system cuts or history snapshots.
+            pre_prompt_ids = st.tok.encode_chat_template(msgs, true, effort);
+        } else if (is_chat) {
             // Ask the tokenizer for an exact message boundary. Never splice text or
             // reuse state across a token mismatch. Caller-supplied cuts win.
             const bool want_history = !is_anthropic && pending_images.empty() &&
@@ -1591,7 +1657,7 @@ bool GenerationRequest::run_locked() {
         ~UrgentWaitGuard() { release(); }
     } urgent_guard(st.urgent_requests);
 
-    const bool night_text = pre_tokenized && pending_images.empty();
+    const bool night_text = !st.gemma4 && pre_tokenized && pending_images.empty();
     const bool night_shared = night_text && night_enabled("MM_NIGHT_SHARED");
     const bool night_replay = night_text && night_enabled("MM_NIGHT_REPLAY");
     const bool night_late = night_text && night_enabled("MM_NIGHT_LATE");
@@ -1749,8 +1815,15 @@ bool GenerationRequest::run_locked() {
 
             if (!has_deferred_error) {
                 const auto& req_image_hashes = img_state.hashes;
-                PrefixRestoreResult pr = restore_prefix_state(st, prompt_ids, req_image_hashes,
-                                                              /*allow_exact_match=*/false, model_dirty);
+                PrefixRestoreResult pr{};
+                if (st.gemma4) {
+                    // This backend only supports a reset to position zero. Even a
+                    // matching live prefix must be recomputed on each request.
+                    model_dirty = true;
+                    reset_model_state(st);
+                } else {
+                    pr = restore_prefix_state(st, prompt_ids, req_image_hashes, /*allow_exact_match=*/false, model_dirty);
+                }
                 const int start_idx = pr.start_idx;
                 const size_t reused_images = pr.reused_images;
                 const double restore_ms = pr.restore_ms;
@@ -1903,7 +1976,7 @@ bool GenerationRequest::run_locked() {
                         done_pos = std::clamp(done_pos, 0, static_cast<int>(prompt_ids.size()));
                         int salvaged_toks = 0;
                         // A cut inside an image span cannot be kept as state; the live state is reset instead.
-                        if (is_mid_image_cut(prompt_ids, img_tok, done_pos)) {
+                        if (st.gemma4 || is_mid_image_cut(prompt_ids, img_tok, done_pos)) {
                             st.model.reset();
                             st.state_tokens.clear();
                             st.state_image_hashes.clear();
@@ -2049,7 +2122,7 @@ bool GenerationRequest::run_locked() {
                         // replay too. Otherwise a short tail reverts to the document checkpoint.
                         const bool keep_replay = document_mode && pr.from_document && cur_pos == start_idx &&
                             tail_len >= 2 && tail_len < 256;
-                        if (!join_guest && (tail_len >= 256 || keep_replay) &&
+                        if (!st.gemma4 && !join_guest && (tail_len >= 256 || keep_replay) &&
                             prompt_ids.size() >= 256 && !last_tok_is_img) {
                             // Split a long tail into [cur_pos, N-1) and the final token, and snapshot the state
                             // at N-1. restore_best_ram_snapshot() and disk_cache.try_restore() need a state
@@ -2721,7 +2794,7 @@ bool GenerationRequest::run_locked() {
                         // assistant turn tokenizes differently from what was generated can roll back to here.
                         // Skipped when the N-1 snapshot was saved above, to save a slot.
                         bool stored_prompt = false;
-                        if (!saved_n_minus_1 && st.state_tokens.size() >= 32 &&
+                        if (!st.gemma4 && !saved_n_minus_1 && st.state_tokens.size() >= 32 &&
                             static_cast<int>(st.state_tokens.size()) == st.model.position()) {
                             stored_prompt = st.model.save_ram_snapshot(
                                 st.state_tokens, st.state_image_hashes, /*pin_priority=*/1);
@@ -2771,12 +2844,13 @@ bool GenerationRequest::run_locked() {
 
                         // Unified output state machine: reasoning, content, tool calls, UTF-8 holdback, and stop sequences.
                         const bool is_inkling = (st.model.info().arch == "inkling2");
+                        const bool parse_chat_tags = is_chat && !is_inkling && !st.gemma4;
                         mi::text::OutputFsmConfig fsm_cfg{};
                         fsm_cfg.start_in_reasoning = is_chat && thinking_enabled;
-                        fsm_cfg.parse_think_tags = is_chat && !is_inkling;
+                        fsm_cfg.parse_think_tags = parse_chat_tags;
                         fsm_cfg.parse_think_open = false; // Chat template opens <think>; literal <think> in content stays text.
-                        fsm_cfg.parse_tool_calls = is_chat && !is_inkling && allow_tool_parsing;
-                        fsm_cfg.strip_post_think_newlines = is_chat && !is_inkling;
+                        fsm_cfg.parse_tool_calls = parse_chat_tags && allow_tool_parsing;
+                        fsm_cfg.strip_post_think_newlines = parse_chat_tags;
                         fsm_cfg.validate_utf8 = true;
                         fsm_cfg.stop_sequences = stop_seqs;
                         mi::text::OutputFsm fsm(std::move(fsm_cfg));
@@ -3177,7 +3251,7 @@ bool GenerationRequest::run_locked() {
                             (std::getenv("MOMETAL_NO_THINK_LOOP_BREAK") != nullptr &&
                              std::string(std::getenv("MOMETAL_NO_THINK_LOOP_BREAK")) == "1");
                         std::vector<int> think_close_seq;
-                        if (is_chat && thinking_enabled && !is_inkling && !env_disable_think_guard) {
+                        if (parse_chat_tags && thinking_enabled && !env_disable_think_guard) {
                             std::vector<int> close_ids = st.tok.encode("</think>", /*parse_special=*/true);
                             if (close_ids.size() == 1) {
                                 think_close_seq.push_back(close_ids[0]);
@@ -3267,11 +3341,11 @@ bool GenerationRequest::run_locked() {
                                 return conn_ok && !hit_stop && (gen_count < eff_max_tokens);
                             }
 
-                            // Chat keeps added tokens (</think>, <tool_call>, ...): OutputFsm parses them incrementally.
-                            std::string piece = st.tok.decode_token(tok_id, !is_chat);
+                            // Gemma 4 skips special IDs while preserving ordinary text spelling a tag.
+                            std::string piece = st.tok.decode_token(tok_id, !is_chat || st.gemma4);
                             const bool digits_done = digits.enabled() && digits.consume(piece);
                             if (!piece.empty()) {
-                                if (is_chat && (piece == "<|im_start|>" || piece == "<|im_end|>" || piece == "<|endoftext|>")) {
+                                if (is_chat && !st.gemma4 && (piece == "<|im_start|>" || piece == "<|im_end|>" || piece == "<|endoftext|>")) {
                                     return conn_ok && !hit_stop && (gen_count < eff_max_tokens);
                                 }
                                 if (prose.enabled()) prose.observe(piece);
@@ -3564,7 +3638,9 @@ bool GenerationRequest::run_locked() {
                         // If a speculative batch advanced model.position() past the emitted tokens (EOS, stop or
                         // max_tokens inside the batch), attempt exact rewind_to() first; clear state_tokens only
                         // if exact recurrent-safe rewind is unavailable.
-                        if (static_cast<int>(st.state_tokens.size()) != st.model.position()) {
+                        if (st.gemma4) {
+                            reset_model_state(st);
+                        } else if (static_cast<int>(st.state_tokens.size()) != st.model.position()) {
                             const int target_pos = static_cast<int>(st.state_tokens.size());
                             if (!(st.model.position() > target_pos && st.model.rewind_to(target_pos) &&
                                   st.model.position() == target_pos)) {
@@ -3612,7 +3688,7 @@ bool GenerationRequest::run_locked() {
                         std::fprintf(stderr, "\n");
 
                         // (d) RAM snapshot of the end-of-turn state (pin_priority=1), before infer_mtx is released
-                        if (conn_ok && static_cast<int>(st.state_tokens.size()) == st.model.position()) {
+                        if (!st.gemma4 && conn_ok && static_cast<int>(st.state_tokens.size()) == st.model.position()) {
                             // Shared branch + N-1 replace the usual pair N-1 + end of turn.
                             // A parked request clears turn.interactive before releasing the lock.
                             // Only skip the extra save when the full input was actually captured.
@@ -4157,6 +4233,15 @@ void handle_connection(ServerState& st, int fd, bool allow_keep_alive = false,
             return;
         }
 
+        if (st.gemma4 && route != "/v1/chat/completions") {
+            // Consume the body first to preserve HTTP keep-alive framing after a 400.
+            send_error_response(fd, route.starts_with("/v1/messages"), 400, "Bad Request", "invalid_request_error",
+                                "Gemma 4 supports only text POST /v1/chat/completions", cors, can_keep_alive);
+            body_budget.release();
+            if (!finish_or_park_keepalive(true, can_keep_alive)) return;
+            continue;
+        }
+
         if (is_count_tokens) {
             const bool ok = handle_count_tokens(st, fd, body, cors, can_keep_alive);
             body_budget.release();
@@ -4353,6 +4438,8 @@ void run_http_server(Model& model, const Tokenizer& tok, const ServerConfig& cfg
     if (st->disk_cache.enabled()) {
         std::fprintf(stderr, "[mometal] Disk prefix cache enabled: %s (min %d tokens)\n",
                      cfg.cache_dir.c_str(), cfg.min_disk_cache_tokens);
+    } else if (st->gemma4 && !cfg.cache_dir.empty()) {
+        std::fprintf(stderr, "[mometal] Gemma 4 text chat does not support disk prefix caching. Cache disabled.\n");
     }
 
     int kq = -1;

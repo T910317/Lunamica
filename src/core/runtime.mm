@@ -1,6 +1,10 @@
 #import <Foundation/Foundation.h>
 
 #include "runtime.hpp"
+#include "model_family.hpp"
+#ifdef LUNAMICA_MLX
+#include "../models/gemma4/gemma4.hpp"
+#endif
 #include "ane_builder.hpp"
 #include "inkling2.hpp"
 #include "json.hpp"
@@ -59,12 +63,21 @@ std::unique_ptr<Model> RuntimeContext::load_model(const ModelLoadConfig& cfg) {
     const std::string& dir = cfg.model_dir;
     Json jcfg = parse_json(read_file_to_string(dir + "/config.json"));
     const std::string mtype = jcfg["model_type"].as_string();
+    const auto family = model_family(mtype).id;
 
     const bool local = q4m::ht_ane_opted(std::getenv("LUNAMICA_LOCAL"));
-    if (local && mtype != "qwen4_moe" && mtype != "qwen4_moe_text")
+    if (local && family != Family::qwen4)
         throw std::runtime_error("此版 App 僅支援 Qwen4 MoE，請選擇相容的 MLX 資料夾。");
 
-    if (mtype == "qwen3_5" || mtype == "qwen3_5_text") {
+    if (family == Family::gemma4) {
+#ifdef LUNAMICA_MLX
+        return load_gemma4(cfg);
+#else
+        throw std::runtime_error("Gemma 4 E2B text requires a build with LUNAMICA_MLX_ROOT");
+#endif
+    }
+
+    if (family == Family::qwen38) {
         const int q_depth = (cfg.mtp_depth > 0) ? cfg.mtp_depth : 5;
         return std::make_unique<Qwen38Model>(
             ctx, dir, cfg.max_seq_len, cfg.mtp_path, q_depth, cfg.enable_pld,
@@ -73,7 +86,7 @@ std::unique_ptr<Model> RuntimeContext::load_model(const ModelLoadConfig& cfg) {
             cfg.ane_conv4d, cfg.ane_share_explicit);
     }
 
-    if (mtype == "qwen4_moe" || mtype == "qwen4_moe_text") {
+    if (family == Family::qwen4) {
         std::vector<std::string> ignored;
         if (cfg.sparse_kv_budget > 0) ignored.push_back("--sparse-kv-budget");
         if (!ignored.empty()) {
@@ -192,7 +205,7 @@ std::unique_ptr<Model> RuntimeContext::load_model(const ModelLoadConfig& cfg) {
             cfg.dflash_dir, q4_loop, q4_edit);
     }
 
-    if (mtype == "inkling2_loop" || mtype == "inkling2_loop_text") {
+    if (family == Family::inkling2) {
         std::vector<std::string> ignored;
         if (cfg.kv_bits_explicit && cfg.kv_bits != 16) ignored.push_back("--kv-bits");
         if (cfg.dflash_explicit && !cfg.dflash_dir.empty() && cfg.dflash_dir != "off" && cfg.dflash_dir != "none") {
@@ -210,7 +223,7 @@ std::unique_ptr<Model> RuntimeContext::load_model(const ModelLoadConfig& cfg) {
         return std::make_unique<Inkling2Model>(ctx, dir, cfg.max_seq_len, cfg.exact_nvfp4_act, cfg.mtp_path, i_depth);
     }
 
-    if (mtype == "lfm3" || mtype == "lfm3_text") {
+    if (family == Family::lfm3) {
         std::vector<std::string> ignored;
         if (cfg.dflash_explicit && !cfg.dflash_dir.empty() && cfg.dflash_dir != "off" && cfg.dflash_dir != "none") {
             ignored.push_back("--dflash");

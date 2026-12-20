@@ -55,6 +55,7 @@ public:
     // - out_system_prefix_len, if set, receives the token count of the leading text-only system+tools block
     // - when system_before_tools is true (e.g. Anthropic /v1/messages or cache_control), system text precedes <tools>
     // - out_cache_breakpoints, if set, receives the token offsets of the explicit cache_control breakpoints
+    // - gemma4 supports text only, with thinking disabled. Unsupported requests throw std::invalid_argument.
     std::vector<int> encode_chat_template(
         const std::vector<ChatMessage>& messages,
         bool add_generation_prompt = true,
@@ -172,6 +173,12 @@ private:
     void init_byte_level_tables();
     struct BpeScratch;
     BpeScratch& acquire_tls_scratch() const;
+    void merge_bpe_symbols(std::vector<int>& out, BpeScratch& scratch, bool batch_equal) const;
+    static std::string_view gemma4_trim(std::string_view text);
+    std::vector<int> encode_gemma4_chat(const std::vector<ChatMessage>& messages, bool add_generation_prompt,
+                                        size_t* system_prefix_len, std::vector<size_t>* breakpoints) const;
+    void encode_gemma4_ordinary(std::string_view text, std::vector<int>& out, BpeScratch& scratch,
+                                const std::vector<size_t>* marks, std::vector<size_t>* offsets) const;
     void bpe_encode_piece_into(std::string_view raw_bytes, std::vector<int>& out, BpeScratch& scratch) const;
     void encode_ordinary_with_scratch(
         std::string_view text,

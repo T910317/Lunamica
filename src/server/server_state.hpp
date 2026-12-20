@@ -75,6 +75,7 @@ struct ServerState {
     const Tokenizer& tok;
     const ServerConfig& cfg;
     std::string model_id;
+    const bool gemma4;
     PrefixCacheManager disk_cache;
     std::mutex infer_mtx;
     // Only the counts are read before taking infer_mtx. All other fields
@@ -118,7 +119,8 @@ struct ServerState {
     uint64_t server_epoch = 0;
 
     ServerState(Model& m, const Tokenizer& t, const ServerConfig& c, std::string mid)
-        : model(m), tok(t), cfg(c), model_id(std::move(mid)), disk_cache(c.cache_dir, c.cache_max_bytes) {
+        : model(m), tok(t), cfg(c), model_id(std::move(mid)), gemma4(m.info().arch == "gemma4"),
+          disk_cache(gemma4 ? std::string{} : c.cache_dir, c.cache_max_bytes) {
         int64_t now_ns = std::chrono::steady_clock::now().time_since_epoch().count();
         last_req_end_ns.store(now_ns, std::memory_order_relaxed);
         server_epoch = static_cast<uint64_t>(now_ns) & 0xFFFFFu;

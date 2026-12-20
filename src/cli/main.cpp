@@ -1,6 +1,8 @@
 // Pure C++20 CLI entry point (zero ObjC++ / zero Metal headers).
 
 #include "cli.hpp"
+#include "model_family.hpp"
+#include "model_catalog.hpp"
 #include "ane_builder.hpp"
 #include "ane_policy.hpp"
 #include "json.hpp"
@@ -170,7 +172,7 @@ void Cli::prepare_ane_models() {
     try {
         Json cfg = parse_json(read_text_file(model_dir + "/config.json"));
         std::string mtype = cfg["model_type"].as_string();
-        is_qwen_model = (mtype == "qwen3_5" || mtype == "qwen3_5_text");
+        is_qwen_model = model_family(mtype).id == Family::qwen38;
     } catch (...) {}
 
     if (is_qwen_model && ane_conv4d_explicit && ane_conv4d && ane_models_dir == "auto") {
@@ -203,22 +205,29 @@ void Cli::prepare_ane_models() {
 
 // Loads the model, and the tokenizer for the commands that need one, then runs the command.
 int Cli::run_command() {
-    prepare_ane_models();
+    const auto cfg = parse_json(read_text_file(model_dir + "/config.json"));
+    const auto family = model_family(cfg["model_type"].as_string());
+    if (family.id == Family::gemma4) {
+        // Legacy defaults target the original Metal models, not unknown hardware.
+        // Only adapt implicit controls. Never silently accept an explicit feature.
+        if (effort != "none" || !cache_dir.empty() || !suffix_dirs.empty() || ane_conv4d_explicit ||
+            (dflash_explicit && dflash_dir == "auto") || (mtp_explicit && mtp_dir == "auto") ||
+            loop_opt.dir == "auto" || loop_opt.depth || !std::isnan(loop_opt.cd_omega) ||
+            !loop_opt.cd_ref.empty() || !std::isnan(edit_opt.scale))
+            throw std::invalid_argument("Gemma 4 supports plain text without reasoning, adapters, ANE, drafts or disk KV");
+        if (!ane_share_explicit) ane_share_layers = 0;
+        if (!kv_bits_explicit) kv_bits = 16;
+        exact_nvfp4_act = enable_pld = enable_keep_warm = false;
+    } else {
+        prepare_ane_models();
+    }
 
     const bool need_tokenizer = (cmd == "serve" || cmd == "run" || cmd == "chat" ||
                                  (cmd == "bench" && !bench_synthetic));
 
     // Load the tokenizer on a second thread while the model initializes.
     if (need_tokenizer) {
-        std::string pre_arch;
-        try {
-            Json cfg = parse_json(read_text_file(model_dir + "/config.json"));
-            std::string mtype = cfg["model_type"].as_string();
-            if (mtype == "qwen3_5" || mtype == "qwen3_5_text") pre_arch = "qwen38";
-            else if (mtype == "qwen4_moe" || mtype == "qwen4_moe_text") pre_arch = "qwen4";
-            else if (mtype == "inkling2_loop" || mtype == "inkling2_loop_text") pre_arch = "inkling2";
-            else if (mtype == "lfm3" || mtype == "lfm3_text") pre_arch = "lfm3";
-        } catch (...) {}
+        const std::string pre_arch(family.tokenizer);
         if (!pre_arch.empty()) {
             tok_started = true;
             tok_thread = std::thread([this, model_dir = model_dir, pre_arch]() {
@@ -248,7 +257,7 @@ int Cli::run_command() {
 
     std::fprintf(stderr,
         "[mometal] GPU: %s (Apple%d | ~%d cores | ~%.0f GB/s | max working set %.1f GB)\n"
-        "[mometal] Model: %s | %s | layers=%d visits=%d | weights=%.2f GB (mmap) | cache=%.2f GB | load=%.1f ms\n",
+        "[mometal] Model: %s | %s | layers=%d visits=%d | weights=%.2f GiB (%s) | cache=%.2f GiB | load=%.1f ms\n",
         gpu.device_name.c_str(),
         gpu.gpu_tier,
         gpu.estimated_gpu_cores,
@@ -257,6 +266,7 @@ int Cli::run_command() {
         info.arch.c_str(), info.quant_desc.c_str(),
         info.num_layers, info.num_visits,
         info.mapped_weight_bytes / (1024.0 * 1024.0 * 1024.0),
+        info.arch == "gemma4" ? "MLX, dynamic KV" : "mmap",
         info.kv_cache_bytes / (1024.0 * 1024.0 * 1024.0),
         info.load_time_ms);
 
@@ -294,6 +304,8 @@ void Cli::wait_for_tokenizer() {
         tok_load_ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - tok_t0).count();
     }
+    if (info.arch == "gemma4" && tok.vocab_size() != info.vocab_size)
+        throw std::runtime_error("Gemma 4 tokenizer size does not match the embedding table");
     double wait_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - tok_t0).count();
     std::fprintf(stderr, "[mometal] Tokenizer loaded (%d tokens) in %.1f ms%s\n",
@@ -686,8 +698,8 @@ int Cli::chat() {
 
             mi::text::OutputFsmConfig chat_fsm_cfg{};
             chat_fsm_cfg.start_in_reasoning = thinking_enabled;
-            chat_fsm_cfg.parse_think_tags = !is_inkling;
-            chat_fsm_cfg.parse_think_open = !is_inkling;
+            chat_fsm_cfg.parse_think_tags = !is_inkling && info.arch != "gemma4";
+            chat_fsm_cfg.parse_think_open = !is_inkling && info.arch != "gemma4";
             chat_fsm_cfg.parse_tool_calls = false;
             chat_fsm_cfg.strip_post_think_newlines = !is_inkling;
             chat_fsm_cfg.validate_utf8 = true;
@@ -907,6 +919,17 @@ int main(int argc, char** argv) {
             return 1;
         }
 #endif
+        if (cmd == "inspect") {
+            if (argc != 3) throw std::invalid_argument("usage: lunamica inspect MODEL");
+            auto report = mi::inspect_model_catalog(mi::resolve_model_spec(argv[2])).as_object();
+#ifdef LUNAMICA_MLX
+            report["gemma4_backend_built"] = true;
+#else
+            report["gemma4_backend_built"] = false;
+#endif
+            std::cout << mi::Json(std::move(report)).dump() << '\n';
+            return 0;
+        }
         mi::Cli cli;
         cli.cmd = cmd;
         if (!cli.parse_args(argc, argv)) return 1;

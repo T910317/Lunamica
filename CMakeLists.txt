@@ -54,6 +54,7 @@ set(MOMETAL_INCLUDE_DIRS
 # Plus an INTERFACE `mometal_core` alias so existing tests/tools linking `mometal_core` remain seamless.
 # ------------------------------------------------------------------------------
 add_library(mometal_host STATIC
+    src/core/model_catalog.cpp
     src/core/sampler.cpp
     src/text/tokenizer.cpp
     src/text/chat_templates.cpp
@@ -157,6 +158,22 @@ target_link_libraries(mometal_runtime PUBLIC
 )
 target_link_libraries(mometal_models PUBLIC mometal_runtime)
 
+# Opt-in research build. Use the headers and libraries from the same MLX
+# installation. No package fetch, Python embedding or change to the default app.
+set(LUNAMICA_MLX_ROOT "" CACHE PATH "MLX distribution root for experimental Gemma 4 E2B text")
+if(LUNAMICA_MLX_ROOT)
+    foreach(_file IN ITEMS include/mlx/mlx.h lib/libmlx.dylib)
+        if(NOT EXISTS "${LUNAMICA_MLX_ROOT}/${_file}")
+            message(FATAL_ERROR "Missing ${_file} in LUNAMICA_MLX_ROOT")
+        endif()
+    endforeach()
+    target_sources(mometal_models PRIVATE src/models/gemma4/gemma4.cpp)
+    target_compile_definitions(mometal_models PUBLIC LUNAMICA_MLX=1)
+    target_include_directories(mometal_models SYSTEM PRIVATE "${LUNAMICA_MLX_ROOT}/include")
+    target_link_libraries(mometal_models PUBLIC "${LUNAMICA_MLX_ROOT}/lib/libmlx.dylib")
+    target_link_options(mometal_models INTERFACE "LINKER:-rpath,@loader_path/mlx")
+endif()
+
 add_library(mometal_core INTERFACE)
 target_link_libraries(mometal_core INTERFACE mometal_models)
 
@@ -174,6 +191,9 @@ add_executable(mometal
 
 target_link_libraries(mometal PRIVATE mometal_core)
 mometal_target_defaults(mometal)
+if(LUNAMICA_MLX_ROOT AND LUNAMICA_PORTABLE)
+    set_target_properties(mometal PROPERTIES SKIP_BUILD_RPATH TRUE)
+endif()
 
 if(APPLE)
     target_link_options(mometal PRIVATE $<$<CONFIG:Release>:-Wl,-dead_strip>)
@@ -401,6 +421,22 @@ if(BUILD_TESTING)
         target_compile_options(${_test} PRIVATE -Werror)
         add_test(NAME ${_test} COMMAND ${_test})
     endforeach()
+
+    foreach(_test IN ITEMS test_model_catalog test_gemma4_tokenizer test_gemma4_requests)
+        add_executable(${_test} tests/${_test}.cpp)
+        target_link_libraries(${_test} PRIVATE mometal_host)
+        mometal_target_defaults(${_test})
+        add_test(NAME lunamica_${_test} COMMAND ${_test})
+    endforeach()
+
+    if(LUNAMICA_MLX_ROOT)
+        add_executable(ht36_gemma EXCLUDE_FROM_ALL benchmarks/lunamica/ht36_gemma.cpp)
+        target_link_libraries(ht36_gemma PRIVATE mometal_core)
+        mometal_target_defaults(ht36_gemma)
+        if(LUNAMICA_PORTABLE)
+            set_target_properties(ht36_gemma PROPERTIES SKIP_BUILD_RPATH TRUE)
+        endif()
+    endif()
 
     # Phase 0 v2 pure-C++20 invariants: links ONLY mometal_host (zero ObjC++ / zero Metal).
     add_executable(test_v2_invariants tests/test_v2_invariants.cpp)

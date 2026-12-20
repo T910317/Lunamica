@@ -18,6 +18,11 @@
 
 namespace mi {
 
+// Tied BF16 scores use the first token ID, as in the CPU argmax below.
+static bool score_order(const std::pair<float, int>& a, const std::pair<float, int>& b) {
+    return a.first == b.first ? a.second < b.second : a.first > b.first;
+}
+
 // mometal verify: one forward pass over the given token IDs; prints the top logits as JSON.
 int Cli::verify() {
     const ModelInfo& info = model->info();
@@ -44,10 +49,10 @@ int Cli::verify() {
         for (int i = 0; i < V; ++i) top.emplace_back(logits[i], i);
         int k = std::min(top_verify, V);
         std::partial_sort(top.begin(), top.begin() + k, top.end(),
-                          [](const auto& a, const auto& b) { return a.first > b.first; });
+                          score_order);
 
-        std::printf("{\"arch\":\"%s\",\"gpu_ms\":%.3f,\"gpu_argmax\":%d,\"top\":[",
-                    info.arch.c_str(), st.gpu_ms, gpu_argmax);
+        std::printf("{\"arch\":\"%s\",\"%s\":%.3f,\"gpu_argmax\":%d,\"top\":[",
+                    info.arch.c_str(), info.arch == "gemma4" ? "forward_ms" : "gpu_ms", st.gpu_ms, gpu_argmax);
         for (int i = 0; i < k; ++i) {
             if (i) std::printf(",");
             std::printf("[%d,%.6f]", top[i].second, top[i].first);
@@ -78,8 +83,9 @@ int Cli::eval_ppl() {
                                              " out of range [0, " + std::to_string(info.vocab_size) + ") in " + tokens_file);
                 }
             }
-            if (static_cast<int>(ids.size()) > eval_prefix_len + 1) passages.push_back(std::move(ids));
+            if (ids.size() > static_cast<size_t>(eval_prefix_len)) passages.push_back(std::move(ids));
         }
+        if (passages.empty()) throw std::runtime_error("eval-ppl: no tokens after the requested prefix");
         constexpr int TOPK = 256;
         struct RefEntry {
             int32_t top5[5];
@@ -134,7 +140,7 @@ int Cli::eval_ppl() {
                 const int topk_eff = std::min(TOPK, V);
                 for (int v = 0; v < V; ++v) scratch[v] = {logits[v], v};
                 std::partial_sort(scratch.begin(), scratch.begin() + topk_eff, scratch.end(),
-                                  [](const auto& a, const auto& b) { return a.first > b.first; });
+                                  score_order);
                 RefEntry e{};
                 for (int i = 0; i < std::min(5, topk_eff); ++i) e.top5[i] = scratch[i].second;
                 double p_sum = 0.0;
@@ -581,13 +587,14 @@ int Cli::bench() {
         std::printf(
             "Benchmark (%s, %s)\n"
             "  Prompt:  %d tok (%s)\n"
-            "  Memory:  weights=%.2f GB (mmap) | cache+spec=%.2f GB\n"
+            "  Memory:  weights=%.2f GiB (%s) | cache+spec=%.2f GiB\n"
             "  Load:    %.1f ms\n"
             "  Prefill: %d tok in %.1f ms (%.1f tok/s)\n"
             "  Decode:  %d tok in %.1f ms (%.2f tok/s | avg %.2f ms/tok | min %.2f ms/rnd | max %.2f ms/rnd)\n",
             info.arch.c_str(), info.quant_desc.c_str(),
             bench_prompt_len, prompt_mode,
             info.mapped_weight_bytes / (1024.0 * 1024.0 * 1024.0),
+            info.arch == "gemma4" ? "MLX, dynamic KV" : "mmap",
             info.kv_cache_bytes / (1024.0 * 1024.0 * 1024.0),
             info.load_time_ms,
             bench_prompt_len, pf.gpu_ms, pf_tps,

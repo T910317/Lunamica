@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -1023,6 +1024,81 @@ static std::vector<int> encode_lfm3_chat(const Tokenizer& tok, const std::vector
     return out;
 }
 
+// Gemma 4's strip_thinking macro discards model-channel spans, including
+// an unclosed trailing span. This must never be applied to user text.
+static std::string gemma4_visible_text(std::string_view text) {
+    constexpr std::string_view close = "<channel|>";
+    std::string visible;
+    while (!text.empty()) {
+        const size_t end = text.find(close);
+        const auto part = text.substr(0, end);
+        visible.append(part.substr(0, part.find("<|channel>")));
+        if (end == std::string_view::npos) break;
+        text.remove_prefix(end + close.size());
+    }
+    return visible;
+}
+
+std::vector<int> Tokenizer::encode_gemma4_chat(const std::vector<ChatMessage>& messages,
+                                               bool add_generation_prompt, size_t* system_prefix_len,
+                                               std::vector<size_t>* breakpoints) const {
+    if (messages.empty()) throw std::invalid_argument("Gemma 4 chat requires a message");
+    for (const auto& m : messages) {
+        if ((!is_system_role(m.role) && m.role != "user" && m.role != "assistant" && m.role != "model") ||
+            !m.tool_calls.empty() || !m.tool_call_id.empty()) {
+            throw std::invalid_argument("Gemma 4 supports text chat without tools only");
+        }
+        for (const auto& p : m.parts) {
+            if (p.is_image || p.image_tokens != 0) throw std::invalid_argument("Gemma 4 images are unsupported");
+        }
+    }
+
+    const int open = added_to_id_.at("<|turn>");
+    const int close = added_to_id_.at("<turn|>");
+    std::vector<int> out{added_to_id_.at("<bos>")};
+    const auto newline = encode("\n", false);
+    auto& scratch = acquire_tls_scratch();
+    auto push_break = [&](size_t pos) {
+        if (breakpoints && (breakpoints->empty() || breakpoints->back() != pos)) breakpoints->push_back(pos);
+    };
+
+    bool leading_system = true;
+    for (size_t i = 0; i < messages.size(); ++i) {
+        const auto& m = messages[i];
+        const bool model = m.role == "assistant" || m.role == "model";
+        std::string text = model ? "model" : (i == 0 && is_system_role(m.role) ? "system" : m.role);
+        text += '\n';
+        auto append_text = [&](const std::string& content) {
+            if (model) text.append(gemma4_trim(gemma4_visible_text(content)));
+            else text.append(gemma4_trim(content));
+        };
+        std::vector<size_t> marks, offsets;
+        if (m.parts.empty()) {
+            append_text(m.content);
+        } else {
+            for (const auto& part : m.parts) {
+                append_text(part.text);
+                if (breakpoints && part.cache_breakpoint) marks.push_back(text.size());
+            }
+        }
+        // Encode the role, newline and all text parts together. Only trusted
+        // template boundaries create controls, even when content spells a tag.
+        out.push_back(open);
+        encode_gemma4_ordinary(text, out, scratch, &marks, &offsets);
+        for (size_t offset : offsets) push_break(offset);
+        out.push_back(close);
+        out.insert(out.end(), newline.begin(), newline.end());
+        if (m.cache_breakpoint) push_break(out.size());
+        leading_system = leading_system && is_system_role(m.role);
+        if (leading_system && system_prefix_len) *system_prefix_len = out.size();
+    }
+    if (add_generation_prompt) {
+        out.push_back(open);
+        encode_gemma4_ordinary("model\n", out, scratch, nullptr, nullptr);
+    }
+    return out;
+}
+
 std::vector<int> Tokenizer::encode_chat_template(
     const std::vector<ChatMessage>& messages,
     bool add_generation_prompt,
@@ -1056,6 +1132,16 @@ std::vector<int> Tokenizer::encode_chat_template_cached(
 ) const {
     if (out_system_prefix_len) *out_system_prefix_len = 0;
     if (out_cache_breakpoints) out_cache_breakpoints->clear();
+    if (arch_ == "gemma4") {
+        if (!tools_json.empty() || !tool_breakpoint_indices.empty()) {
+            throw std::invalid_argument("Gemma 4 tool declarations are unsupported");
+        }
+        if (!reasoning_effort.empty() && reasoning_effort != "none" && reasoning_effort != "off") {
+            throw std::invalid_argument("Gemma 4 chat requires thinking disabled");
+        }
+        // Keep this path independent of the other families' rendered-prefix caches.
+        return encode_gemma4_chat(messages, add_generation_prompt, out_system_prefix_len, out_cache_breakpoints);
+    }
     if (arch_ == "qwen4") {
         return encode_qwen4_chat(*this, messages, add_generation_prompt, reasoning_effort, tools_json,
                                  out_system_prefix_len, out_cache_breakpoints, tool_breakpoint_indices,

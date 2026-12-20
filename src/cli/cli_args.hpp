@@ -27,6 +27,7 @@ inline void print_usage() {
     std::fprintf(stderr,
         "mometal - C++20/Metal/ANE inference engine for Apple Silicon\n\n"
         "Usage:\n"
+        "  mometal inspect   <model>   (local metadata only, no model load)\n"
         "  mometal serve     [<model>] [--model <dir|org/repo|alias>] [--host 127.0.0.1] [--port 8089] [options]\n"
         "  mometal run       [<model>] [--model <dir|org/repo|alias>] --prompt <text> [options]\n"
         "  mometal chat      [<model>] [--model <dir|org/repo|alias>] [options]\n"
