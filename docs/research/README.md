@@ -2,6 +2,9 @@
 
 ## HT36
 
+<!-- ht36-loader -->
+[第二階段　共用模型辨識與 E2B 文字後端](ht36-loader/README.md) · [分詞、完整詞表與排程的驗收方法](ht36-loader/protocol.md)。記錄早期版本在短答多送一步的代價，分開比較同引擎開關及原生 MLX-LM。
+
 [跨模型載入、長文與自動分工](ht36/README.md) · [驗收提案](ht36/design.md) · [測量條件](ht36/protocol.md)。僅限研究分支。
 
 <!-- ht35 -->

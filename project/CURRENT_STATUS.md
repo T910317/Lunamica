@@ -1,5 +1,12 @@
 # Lunamica HT36 研究分支
 
+<!-- ht36-loader -->
+## 第二階段
+
+[模型載入器與 Gemma 4 E2B](../docs/research/ht36-loader/README.md) 已有共用家族辨識、唯讀 `inspect`、實驗性 MLX C++ 純文字執行與可選單步排程。預設不連 MLX。僅支援測過的匯出格式，未授權自動載入、正式導流或自動 NPU 分配。
+
+## 第一階段
+
 本分支以 [HT36 跨模型實測](../docs/research/ht36/README.md) 為準。可下載的版本仍為 v0.2.0-alpha.2，支援範圍維持 Qwen4 MoE。小模型尚未通過品質和工具驗收，沒有開啟自動 NPU。
 
 ## 前一階段 HT35

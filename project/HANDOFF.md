@@ -2,6 +2,11 @@
 
 ## HT36 研究分支
 
+<!-- ht36-loader -->
+先讀 [第二階段實測](../docs/research/ht36-loader/README.md)，依 [操作說明](../docs/research/ht36-loader/protocol.md) 在獨立建置目錄重跑。用 `python3 -B docs/research/ht36-loader/verify.py` 重算表格。若要驗證新模型，先執行 `lunamica inspect MODEL`，以相同權重、同一 tokenizer 和相同截止規則對照。一般使用維持原建置和原服務。舊模型的轉換、終止符和補丁開關不得自動帶往 Gemma。
+
+## 第一階段
+
 先讀 [跨模型測量方法](../docs/research/ht36/protocol.md)，跑 `python3 -B docs/research/ht36/verify.py` 和 `python3 -B docs/research/ht36/test_route.py`。目前只開發與實測，沒有導流。實機測試之前重新核對排程和權限。
 
 ## 前一階段

@@ -1,5 +1,8 @@
 # Lunamica
 
+<!-- ht36-loader -->
+**HT36 研究分支**　[本機模型檢查與 Gemma 4 E2B 純文字實驗](docs/research/ht36-loader/README.md) · [建置及 MLX-LM 對照](docs/research/ht36-loader/protocol.md)。此功能未收錄在下方的 alpha.2 App。
+
 <!-- ht35 -->
 **效能研究**　[HT35　M4 Max 混合 MoE 的效果及限制](docs/research/ht35/README.md) · [重現方法](docs/research/ht35/protocol.md)
 
