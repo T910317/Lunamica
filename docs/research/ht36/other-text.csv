@@ -1,0 +1,4 @@
+model,slice,sum,copy,dict,calendar,rounds,tw-copy,tw-edit
+LFM 1.2B,0,0,0,0,0,0,0,0
+Gemma E2B,0,0,0,0,0,1,0,1
+Gemma E4B,0,0,0,0,0,0,0,0

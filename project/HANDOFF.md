@@ -1,7 +1,13 @@
 # 接手方式
 
+## HT36 研究分支
+
+先讀 [跨模型測量方法](../docs/research/ht36/protocol.md)，跑 `python3 -B docs/research/ht36/verify.py` 和 `python3 -B docs/research/ht36/test_route.py`。目前只開發與實測，沒有導流。實機測試之前重新核對排程和權限。
+
+## 前一階段
+
 <!-- ht35 -->
-本機研究線以 HT35 為準。先讀 [實驗結果](../docs/research/ht35/README.md)，執行 `python3 -B docs/research/ht35/verify.py`。實機工作必須重新確認授權、空檔及回退。基準 GPU + ANE 已包含投影及共享專家。38K 分流比較必須把額外成本與 W 相比。
+HT35 的測試另行保留。先讀 [實驗結果](../docs/research/ht35/README.md)，執行 `python3 -B docs/research/ht35/verify.py`。實機工作必須重新確認授權、空檔及回退。基準 GPU + ANE 已包含投影及共享專家。38K 分流比較必須把額外成本與 W 相比。
 
 讀取 [目前狀態](CURRENT_STATUS.md)、[前次實驗](EXPERIMENT_LOG.md)、[已知反例](FAILED_APPROACHES.md) 和 [下一步](NEXT_STEPS.md)。核對 git status、所在分支、完整 SHA 及本地工具鏈。先從 [來源核對](../UPSTREAM.md) 和免模型測試開始。
 

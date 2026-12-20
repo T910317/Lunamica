@@ -1,7 +1,11 @@
-# Lunamica HT35
+# Lunamica HT36 研究分支
+
+本分支以 [HT36 跨模型實測](../docs/research/ht36/README.md) 為準。可下載的版本仍為 v0.2.0-alpha.2，支援範圍維持 Qwen4 MoE。小模型尚未通過品質和工具驗收，沒有開啟自動 NPU。
+
+## 前一階段 HT35
 
 <!-- ht35 -->
-**目前目標為 HT35。** 在 M4 Max 以同一組原生 Heretic 6/8-bit、v3.2 PEFT、KV16、192K 上限，驗證哪些 MoE 工作分配給 GPU、Core ML 後能縮短實際等待，且不損及工具、程式、繁中與長文品質。38K 冷讀 4,000 token/s、首字 9.5 秒，滿窗測例 55 秒，解碼 120 token/s 為研究目標，尚未達成。
+**當時目標為 HT35。** 在 M4 Max 以同一組原生 Heretic 6/8-bit、v3.2 PEFT、KV16、192K 上限，驗證哪些 MoE 工作分配給 GPU、Core ML 後能縮短實際等待，且不損及工具、程式、繁中與長文品質。38K 冷讀 4,000 token/s、首字 9.5 秒，滿窗測例 55 秒，解碼 120 token/s 為研究目標，尚未達成。
 
 [HT35 報告](../docs/research/ht35/README.md) · [驗算及回退](../docs/research/ht35/protocol.md)
 
