@@ -1,4 +1,5 @@
 #include "qwen38_internal.hpp"
+#include "qwen38_alog.hpp"
 
 namespace mi {
 
@@ -872,6 +873,30 @@ size_t Qwen38Model::load_layers(const std::string& model_pfx) {
             lw.out_proj    = load_q4_or_tile(kp + "gdn.out", lp + "linear_attn.out_proj", hidden_size_, 0);
             lw.conv1d_w    = store_.get(lp + "linear_attn.conv1d.weight");
             lw.A_log       = store_.get(lp + "linear_attn.A_log");
+            // Alpha.2 GDN kernels read ushort A_log entries as BF16, including
+            // during GPU-only prefill. Never bind a wider tensor as-is.
+            if (lin_num_v_heads_ <= 0 || lw.A_log.shape.size() != 1 ||
+                lw.A_log.numel() != lin_num_v_heads_ || !lw.A_log.valid()) {
+                throw std::runtime_error("Invalid dense A_log head count at layer " + std::to_string(i));
+            }
+            const size_t heads = static_cast<size_t>(lin_num_v_heads_);
+            if (lw.A_log.dtype == DType::F32) {
+                const char* opt_in = std::getenv("LUNAMICA_HT36_ALOG_BF16");
+                if (!opt_in || std::strcmp(opt_in, "1") != 0) {
+                    throw std::runtime_error("Dense F32 A_log requires opt-in BF16 conversion (HT36)");
+                }
+                const size_t bytes = heads * sizeof(uint16_t);
+                id<MTLBuffer> packed = ctx_.alloc_shared(bytes);
+                auto* dst = static_cast<uint16_t*>([packed contents]);
+                if (!pack_qwen38_f32_alog(lw.A_log.host_ptr, lw.A_log.nbytes, dst, heads)) {
+                    throw std::runtime_error("Cannot pack dense F32 A_log at layer " + std::to_string(i));
+                }
+                lw.A_log = TensorView{packed, 0, bytes, reinterpret_cast<const uint8_t*>(dst),
+                                      DType::BF16, {lin_num_v_heads_}};
+                if (i == 0) std::fprintf(stderr, "[HT36] Converting dense F32 A_log to BF16 in memory\n");
+            } else if (lw.A_log.dtype != DType::BF16 || lw.A_log.nbytes != heads * sizeof(uint16_t)) {
+                throw std::runtime_error("Unsupported dense A_log storage at layer " + std::to_string(i));
+            }
             lw.dt_bias     = store_.get(lp + "linear_attn.dt_bias");
             lw.gdn_norm    = store_.get(lp + "linear_attn.norm.weight");
 

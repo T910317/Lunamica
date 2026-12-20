@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "json.hpp"
+#include "qwen38_alog.hpp"
 #include "model_spec.hpp"
 #include "radix_kv.hpp"
 #include "sampler.hpp"
@@ -1137,6 +1138,25 @@ bool test_model_spec_regressions() {
 
 } // namespace
 
+static bool test_recurrent_alog() {
+    const uint32_t bits[] = {0x3f800000u, 0x3f808000u, 0x3f818000u,
+                             0xbfc00000u, 0x80000000u, 0x3f808001u};
+    const uint16_t want[] = {0x3f80u, 0x3f80u, 0x3f82u, 0xbfc0u, 0x8000u, 0x3f81u};
+    uint8_t raw[sizeof(bits) + 1] = {};
+    std::memcpy(raw + 1, bits, sizeof(bits));
+    uint16_t out[6] = {};
+    CHECK(pack_qwen38_f32_alog(raw + 1, sizeof(bits), out, 6), "valid F32 A_log");
+    CHECK(std::memcmp(want, out, sizeof(out)) == 0, "A_log round-to-nearest-even");
+    CHECK(!pack_qwen38_f32_alog(raw, sizeof(bits) - 1, out, 6), "truncated A_log");
+    CHECK(!pack_qwen38_f32_alog(raw, sizeof(bits), out, 5), "wrong A_log head count");
+    CHECK(!pack_qwen38_f32_alog(nullptr, sizeof(bits), out, 6), "missing A_log");
+    for (uint32_t bad : {0x7fc12345u, 0xff800000u, 0x7f7fffffu}) {
+        CHECK(!pack_qwen38_f32_alog(reinterpret_cast<const uint8_t*>(&bad), 4, out, 1),
+              "nonfinite or overflowing A_log");
+    }
+    return true;
+}
+
 int main() {
     std::printf("=== Host tests: core ===\n");
     auto run = [](const char* name, bool (*fn)()) {
@@ -1159,6 +1179,7 @@ int main() {
         }
     };
 
+    run("Qwen dense F32 A_log packing", test_recurrent_alog);
     run("1a. Sampler KH-K Monte Carlo losslessness (N=200k x 2)", test_sampler_khk_lossless);
     run("1b. q<=0 / NaN draft fallback losslessness (N=200k x 2)", test_q_le_zero_fallback_lossless);
     run("1c. DraftDistLookup duplicate-ID merge (linear+hash, N=150k x 2)", test_draft_dist_lookup_duplicate_merge);
