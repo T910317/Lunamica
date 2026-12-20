@@ -833,7 +833,9 @@ void handle_prewarm_request(ServerState& st, int fd, const std::string& body, bo
         if (!parse_openai_chat_payload(req, msgs, pending_images, tools_json, tool_breakpoint_indices,
                                        effort, system_before_tools, suppress_tools, parse_err,
                                        /*allow_empty_messages=*/true, st.cfg.default_effort,
-                                       Qwen4ToolPolicy::enabled(st.model.info().arch) ? &policy : nullptr)) {
+                                       Qwen4ToolPolicy::enabled(st.model.info().arch) ? &policy : nullptr,
+                                       st.model.info().arch == "qwen38" &&
+                                           night_enabled("LUNAMICA_HT36_DENSE_PARTS"))) {
             send_err(400, "Bad Request", "invalid_request_error", parse_err);
             return;
         }
@@ -1416,7 +1418,9 @@ bool GenerationRequest::parse(std::string& body) {
         if (!parse_openai_chat_payload(req, msgs, pending_images, tools_json, tool_breakpoint_indices,
                                        effort, system_before_tools, suppress_tools, parse_err,
                                        /*allow_empty_messages=*/false, st.cfg.default_effort,
-                                       Qwen4ToolPolicy::enabled(st.model.info().arch) ? &q4_tools : nullptr)) {
+                                       Qwen4ToolPolicy::enabled(st.model.info().arch) ? &q4_tools : nullptr,
+                                       st.model.info().arch == "qwen38" &&
+                                           night_enabled("LUNAMICA_HT36_DENSE_PARTS"))) {
             send_api_error(400, "Bad Request", "invalid_request_error", parse_err);
             return false;
         }

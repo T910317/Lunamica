@@ -1457,6 +1457,33 @@ void test_qwen4_chat_prefix() {
     check(chat_history_boundary(turns) == turns.size(), "chat_prefix_requires_completed_history");
 }
 
+void test_dense_cache_markers() {
+    using namespace mi::server_detail;
+    std::vector<mi::ChatMessage> msgs;
+    std::vector<PendingImageRef> images;
+    std::vector<std::string> tools;
+    std::vector<size_t> bp;
+    std::string effort, error;
+    bool system_first = false, suppress = false;
+    const auto req = mi::parse_json(R"({"messages":[
+        {"role":"user","content":[{"type":"text","text":"document","cache_control":{"type":"ephemeral"}},
+                                    {"type":"text","text":"question"}]},
+        {"role":"user","cache_control":{"type":"ephemeral"},
+         "content":[{"type":"text","text":"another","cache_control":{"type":"ephemeral"}},
+                    {"type":"text","text":"question"}]},
+        {"role":"user","content":"plain"}]})");
+    for (bool scoped : {false, true}) {
+        bool ok = parse_openai_chat_payload(req, msgs, images, tools, bp, effort, system_first,
+                                             suppress, error, false, "none", nullptr, scoped);
+        check(ok && msgs.size() == 3 && msgs[0].parts.size() == 2 &&
+              msgs[0].parts[0].cache_breakpoint && !msgs[0].parts[1].cache_breakpoint &&
+              msgs[0].cache_breakpoint == !scoped && msgs[0].parts[0].text == "document" &&
+              msgs[0].parts[1].text == "question" && msgs[1].cache_breakpoint &&
+              !msgs[2].cache_breakpoint && msgs[2].content == "plain",
+              scoped ? "dense_part_only_keeps_document_cut" : "legacy_part_also_pins_message");
+    }
+}
+
 void test_qwen4_chat_tools() {
     using namespace mi::server_detail;
     std::vector<mi::ChatMessage> msgs;
@@ -1934,6 +1961,7 @@ void test_lfm3_chat_template_and_fsm() {
 
 int main() {
     test_qwen4_chat_prefix();
+    test_dense_cache_markers();
     test_qwen4_chat_tools();
     test_fc_registry_unique();
     test_philox53_bounds_and_determinism();

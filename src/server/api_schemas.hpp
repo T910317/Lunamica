@@ -913,7 +913,8 @@ inline bool parse_openai_chat_payload(
     std::string& err_msg,
     bool allow_empty_messages = false,
     const std::string& default_effort = "none",
-    Qwen4ToolPolicy* q4_tools = nullptr
+    Qwen4ToolPolicy* q4_tools = nullptr,
+    bool keep_user_part_scope = false
 ) {
     msgs.clear();
     pending_images.clear();
@@ -1096,10 +1097,14 @@ inline bool parse_openai_chat_payload(
                     cm.parts.push_back(ContentPart{false, part.as_string(), 0, false});
                 } else if (part.is_object()) {
                     const bool p_cc = has_cache_control_field(part);
-                    if (p_cc) {
+                    std::string img_url = extract_image_url_from_block(part);
+                    // Dense chat can record the document cut on the part itself.
+                    // On a hit, promoting that cut to the entire message would
+                    // also pin the changing question. Keep explicit message cuts.
+                    if (p_cc && !(keep_user_part_scope && cm.role == "user" && !q4_tools &&
+                                  part["text"].is_string() && img_url.empty())) {
                         cm.cache_breakpoint = true;
                     }
-                    std::string img_url = extract_image_url_from_block(part);
                     if (!img_url.empty()) {
                         size_t pidx = cm.parts.size();
                         cm.parts.push_back(ContentPart{true, {}, 0, p_cc});
