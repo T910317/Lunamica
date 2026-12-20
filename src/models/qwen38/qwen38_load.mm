@@ -1857,15 +1857,25 @@ void Qwen38Model::init_kgen_mlp() {
         for (auto& x : lin) if (x.N == w.out_dim && x.K == w.in_dim && x.a16 == a16) { x.roles |= roles; return; }
         lin.push_back(mi::LinearShape{w.out_dim, w.in_dim, a16, roles});
     };
+    // Single-token generated output projections may use split-K even below
+    // the generic K >= 6144 threshold. Keep the ordinary store roles too.
+    auto want_out = [&](const Q4Weight& w) {
+        uint32_t roles = qmm_roles(w, true);
+        if (w.tile.buffer != nil && w.out_dim == H &&
+            w.in_dim == static_cast<uint32_t>(lin_num_v_heads_ * lin_head_v_dim_)) {
+            roles |= (1u << mi::LIN1_P);
+        }
+        want_lin(w, roles);
+    };
     want_lin(lm_head_, qmm_roles(lm_head_, false));   // full logits (sampling); argmax paths use their own kernels
     for (int l = 0; l < num_layers_; ++l) {
         const LayerWeights& lw = layers_[l];
         if (lw.is_linear) {
             for (const Q4Weight* w : {&lw.in_proj_qkv, &lw.in_proj_z, &lw.in_proj_a, &lw.in_proj_b}) want_lin(*w, qmm_roles(*w, false));
-            want_lin(lw.out_proj, qmm_roles(lw.out_proj, true));
+            want_out(lw.out_proj);
         } else {
             for (const Q4Weight* w : {&lw.q_proj, &lw.k_proj, &lw.v_proj}) want_lin(*w, qmm_roles(*w, false));
-            want_lin(lw.o_proj, qmm_roles(lw.o_proj, true));
+            want_out(lw.o_proj);
         }
         if (lw.ane_share_idx < 0) want_lin(lw.down_proj, qmm_roles(lw.down_proj, true));
     }
