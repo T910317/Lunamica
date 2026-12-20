@@ -185,6 +185,7 @@ class Gemma4 final : public Model {
     struct Prepared {
         int input;
         int position;
+        int streak;
         array prediction;
         State state;
     };
@@ -285,6 +286,7 @@ class Gemma4 final : public Model {
     // commit its KV. No layer aliases a stale state after a reset or a miss.
     int overlap(int token, int budget, StepStats* stats) {
         const bool matched = pending_ && pending_->position == pos_ && pending_->input == token;
+        const int streak = matched ? pending_->streak + 1 : 1;
         if (!matched) discard();
         State active = matched ? std::move(pending_->state) : cache_;
         auto current = matched ? std::move(pending_->prediction)
@@ -299,12 +301,13 @@ class Gemma4 final : public Model {
             State future = active;
             const auto input = mx::reshape(mx::astype(current, mx::int32), {1, 1});
             auto prediction = mx::argmax(transformer(input, 1, false, future, after));
-            candidate.emplace(Prepared{-1, after, std::move(prediction), std::move(future)});
+            candidate.emplace(Prepared{-1, after, streak, std::move(prediction), std::move(future)});
         }
 
-        // After a confirmed hit, submit before waiting on the host. For the
-        // first step, skip an unused launch if the output already ends here.
-        const bool early = matched && candidate.has_value();
+        // Short replies can end before the overlapped work pays for a
+        // discarded last step. Build the graph while waiting, but keep the
+        // GPU submission behind the EOS check until a sustained run of hits.
+        const bool early = streak > 32 && candidate.has_value();
         if (early) mx::async_eval(candidate->prediction);
         const int next = int(current.item<uint32_t>());
         require(next >= 0 && next < vocab, "invalid Gemma 4 prediction");
