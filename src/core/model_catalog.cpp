@@ -469,7 +469,8 @@ bool dense_layout(const Json& t, const Tensors& all, Json::Object& out, Json::Ar
     out["alog_format"] = Json::Array(formats.begin(), formats.end());
     out["check_tiled_single_row"] = ff >= 6144 && heads * d < 6144;
     if (out["check_tiled_single_row"].as_bool()) notes.emplace_back("verify tiled single-row decode");
-    if (formats.contains("F32")) notes.emplace_back("F32 A_log requires explicit conversion on this backend");
+    if (formats.contains("F32"))
+        notes.emplace_back("F32 A_log requires explicit in-memory BF16 conversion (LUNAMICA_HT36_ALOG_BF16=1)");
     return formats.empty() || (formats.size() == 1 && formats.contains("BF16"));
 }
 
@@ -547,7 +548,12 @@ Json inspect_model_catalog(const string& directory) {
                    packed("model.language_model.embed_tokens", bits);
         };
         if (family == "qwen3_5") {
-            candidate = q4 && dense_layout(text, tensors, out, notes) && embedding(4);
+            if (q4) {
+                const bool ready = dense_layout(text, tensors, out, notes);
+                candidate = ready && embedding(4);
+                if (!ready && embedding(4) && out["alog_format"].as_array().size() == 1 &&
+                    out["alog_format"][0].as_string() == "F32") out["status"] = "requires_opt_in";
+            }
             notes.emplace_back("verify Qwen dense affine 4-bit g64 and output parity");
         } else if (family == "qwen4_moe") {
             const bool mixed = affine && q["bits"].as_int() == 6 && q4m::ht_mixed(cfg);

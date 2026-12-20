@@ -59,6 +59,8 @@ struct StepStats {
     int night_used_rows = 0;
     int ane_tail_parts = 0; // explicitly admitted continuation only
     int night_second_rows = 0; // armed only from the first native ANE boundary
+    bool greedy_queued = false; // private next-step state, never counted as a prefix hit
+    bool greedy_reused = false;
 };
 
 class Model {

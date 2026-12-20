@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <limits>
 #include <optional>
+#include <utility>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -25,6 +26,7 @@ constexpr int layers = 35;
 constexpr int owners = 15;
 constexpr int window = 512;
 constexpr int chunk = 2048;
+constexpr int queue_limit = 8192;
 constexpr int vocab = 262144;
 constexpr int hidden = 1536;
 constexpr int per_layer = 256;
@@ -178,7 +180,28 @@ struct Block {
 class Gemma4 final : public Model {
     ModelInfo info_;
     std::unordered_map<std::string, array> weights_;
-    std::array<KV, owners> cache_;
+    using State = std::array<KV, owners>;
+    State cache_;
+    struct Prepared {
+        int input;
+        int position;
+        array prediction;
+        State state;
+    };
+    std::optional<Prepared> pending_;
+    bool pipeline_ = false;
+    int remaining_ = 0;
+
+    // Speculative state is private to one serialized model invocation. A
+    // consumer may change the next ID or switch to a request for full logits.
+    // Invalidate first, then drain the actual result (not a thread's default stream).
+    void discard() {
+        if (!pending_) return;
+        auto winner = std::move(pending_->prediction);
+        pending_.reset();
+        (void)winner.item<uint32_t>();
+    }
+
     const array periods_ = frequencies();
     std::optional<array> output_;
     std::function<bool()> cancel_;
@@ -207,8 +230,7 @@ class Gemma4 final : public Model {
         mx::eval(std::move(active));
     }
 
-    array transformer(const int* ids, int n, bool cache_only) {
-        const auto tokens = array(ids, {1, n}, mx::int32);
+    array transformer(const array& tokens, int n, bool cache_only, State& state, int offset_value) {
         const auto& emb = weights_.at("embed_tokens.weight");
         auto h = mx::take(emb, tokens, 0) * bf(std::sqrt(float(hidden)));
         const mx::Shape ple_shape{1, n, layers, per_layer};
@@ -218,8 +240,8 @@ class Gemma4 final : public Model {
         projection = mx::fast::rms_norm(mx::reshape(projection, ple_shape),
                                         weights_.at("per_layer_projection_norm.weight"), eps);
         const auto extra = (projection + mx::reshape(lookup, ple_shape)) * bf(std::sqrt(0.5f));
-        const array offset(pos_);
-        const Mask wide(n, pos_, false), narrow(n, pos_, true);
+        const array offset(offset_value);
+        const Mask wide(n, offset_value, false), narrow(n, offset_value, true);
         for (int i = 0; i < layers; ++i) {
             const Block block{weights_, "layers." + std::to_string(i) + "."};
             const bool local = i % 5 != 4;
@@ -235,7 +257,7 @@ class Gemma4 final : public Model {
                 return mx::fast::rope(heads_first, d, false, std::nullopt, 1.f, offset, periods_);
             };
             // Shared layers consume the last matching owner for this exact step.
-            KV& kv = cache_[i < owners ? i : (local ? 13 : 14)];
+            KV& kv = state[i < owners ? i : (local ? 13 : 14)];
             if (i < owners) {
                 auto k = rotate(block.norm(qkv("self_attn.k_proj.weight", 1), "self_attn.k_norm.weight"));
                 auto v = mx::fast::rms_norm(qkv("self_attn.v_proj.weight", 1), std::nullopt, eps);
@@ -259,14 +281,73 @@ class Gemma4 final : public Model {
         return cap(project(mx::fast::rms_norm(h, weights_.at("norm.weight"), eps), emb));
     }
 
+    // At most one extra greedy step. Only the matching next call may
+    // commit its KV. No layer aliases a stale state after a reset or a miss.
+    int overlap(int token, int budget, StepStats* stats) {
+        const bool matched = pending_ && pending_->position == pos_ && pending_->input == token;
+        if (!matched) discard();
+        State active = matched ? std::move(pending_->state) : cache_;
+        auto current = matched ? std::move(pending_->prediction)
+                               : mx::argmax(transformer(array(&token, {1, 1}, mx::int32), 1, false, active, pos_));
+        pending_.reset();
+        if (!matched) mx::async_eval(current);
+
+        const int after = pos_ + 1;
+        // Avoid carrying a second long global KV and skip known final steps.
+        std::optional<Prepared> candidate;
+        if (budget > 1 && after < info_.max_seq_len && after < queue_limit) {
+            State future = active;
+            const auto input = mx::reshape(mx::astype(current, mx::int32), {1, 1});
+            auto prediction = mx::argmax(transformer(input, 1, false, future, after));
+            candidate.emplace(Prepared{-1, after, std::move(prediction), std::move(future)});
+        }
+
+        // After a confirmed hit, submit before waiting on the host. For the
+        // first step, skip an unused launch if the output already ends here.
+        const bool early = matched && candidate.has_value();
+        if (early) mx::async_eval(candidate->prediction);
+        const int next = int(current.item<uint32_t>());
+        require(next >= 0 && next < vocab, "invalid Gemma 4 prediction");
+        const auto& eos = info_.eos_token_ids;
+        if (candidate && std::find(eos.begin(), eos.end(), next) == eos.end()) {
+            candidate->input = next;
+            if (!early) mx::async_eval(candidate->prediction);
+            pending_ = std::move(candidate);
+        } else if (early) {
+            (void)candidate->prediction.item<uint32_t>(); // charge unused work to this request
+        }
+        cache_ = std::move(active);
+        pos_ = after;
+        if (stats) {
+            stats->greedy_queued = early || pending_.has_value();
+            stats->greedy_reused = matched;
+        }
+        return next;
+    }
+
     bool advance(const int* ids, int count, int* next, StepStats* stats, bool read_logits) {
         if (stats) *stats = {};
         const auto start = Clock::now();
         cancelled_ = false;
-        require(ids && count > 0 && count <= info_.max_seq_len - pos_, "invalid Gemma 4 input or context overflow");
-        for (int i = 0; i < count; ++i) require(ids[i] >= 0 && ids[i] < vocab, "invalid Gemma 4 token ID");
+        const int budget = std::exchange(remaining_, 0);
+        if (!ids || count <= 0 || count > info_.max_seq_len - pos_) {
+            discard();
+            throw std::invalid_argument("invalid Gemma 4 input or context overflow");
+        }
+        for (int i = 0; i < count; ++i) {
+            if (ids[i] < 0 || ids[i] >= vocab) {
+                discard();
+                throw std::invalid_argument("invalid Gemma 4 token ID");
+            }
+        }
         int i = 0;
         try {
+            if (pipeline_ && !read_logits && !cancel_ && (pending_ || (budget > 1 && pos_ + 1 < queue_limit))) {
+                *next = overlap(*ids, budget, stats);
+                i = count;
+            } else {
+                discard();
+            }
             while (i < count) {
                 if (count > 1 && cancel_ && cancel_()) {
                     reset();
@@ -276,7 +357,7 @@ class Gemma4 final : public Model {
                 const int remaining = count - i;
                 if (remaining > 1) {
                     const int n = std::min(remaining - 1, chunk);
-                    transformer(ids + i, n, true);
+                    transformer(array(ids + i, {1, n}, mx::int32), n, true, cache_, pos_);
                     Arrays state;
                     for (const auto& kv : cache_) {
                         state.push_back(*kv.key);
@@ -287,7 +368,7 @@ class Gemma4 final : public Model {
                     pos_ += n;
                     i += n;
                 } else {
-                    auto logits = transformer(ids + i, 1, false);
+                    auto logits = transformer(array(ids + i, {1, 1}, mx::int32), 1, false, cache_, pos_);
                     if (read_logits) output_ = mx::astype(logits, mx::float32);
                     if (next) {
                         auto winner = mx::argmax(logits);
@@ -316,11 +397,14 @@ class Gemma4 final : public Model {
 public:
     explicit Gemma4(const ModelLoadConfig& cfg) {
         const auto start = Clock::now();
+        const char* control = std::getenv("LUNAMICA_HT36_GEMMA_PIPELINE");
+        pipeline_ = control && std::string_view(control) == "1";
         const auto report = inspect_model_catalog(cfg.model_dir);
         require(report["gemma4_e2b_text_layout"].as_bool(), "requires the Gemma 4 E2B BF16 text layout");
         info_.arch = "gemma4";
         info_.model_dir = cfg.model_dir;
         info_.quant_desc = "E2B BF16 text, MLX GPU (experimental)";
+        if (pipeline_) info_.quant_desc += ", single-step greedy queue";
         info_.vocab_size = vocab;
         info_.hidden_size = hidden;
         info_.num_layers = info_.num_visits = layers;
@@ -335,15 +419,22 @@ public:
         read_weights(cfg.model_dir);
         info_.load_time_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
     }
+    // One call, one budget. Without an explicit horizon there is no new work.
+    void set_max_spec_tokens(int n) override { remaining_ = n; }
     const ModelInfo& info() const override { return info_; }
     int position() const override { return pos_; }
     void reset() override {
+        remaining_ = 0;
+        discard();
         cache_ = {};
         output_.reset();
         pos_ = 0;
         cancelled_ = false;
     }
-    void set_prefill_cancel_check(std::function<bool()> fn) override { cancel_ = std::move(fn); }
+    void set_prefill_cancel_check(std::function<bool()> fn) override {
+        discard();
+        cancel_ = std::move(fn);
+    }
     bool was_prefill_cancelled() const override { return cancelled_; }
     const float* forward(const int* ids, int n, int* next, StepStats* stats) override {
         if (!advance(ids, n, next, stats, true)) return nullptr;

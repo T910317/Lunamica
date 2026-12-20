@@ -553,6 +553,7 @@ int Cli::run() {
                 if (batch.empty()) break;
                 next_tok = batch.back();
             } else if (sampler.is_greedy()) {
+                if (info.arch == "gemma4") model->set_max_spec_tokens(rem_toks);
                 next_tok = model->forward_greedy(next_tok);
                 keep = emit_tok(next_tok);
             } else {
@@ -809,6 +810,7 @@ int Cli::chat() {
                     next_tok = batch.back();
                 } else if (sampler.is_greedy()) {
                     cached_ids.push_back(next_tok);
+                    if (info.arch == "gemma4") model->set_max_spec_tokens(rem_toks);
                     next_tok = model->forward_greedy(next_tok);
                     bool emitted_n = false;
                     keep = emit_chat(next_tok, emitted_n);

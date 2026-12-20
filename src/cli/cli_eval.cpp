@@ -543,6 +543,7 @@ int Cli::bench() {
             } else {
                 for (int i = 0; i < gen_tokens_bench && model->position() < info.max_seq_len; ++i) {
                     StepStats ds{};
+                    if (info.arch == "gemma4") model->set_max_spec_tokens(gen_tokens_bench - emitted);
                     tok_id = model->forward_greedy(tok_id, &ds);
                     ++emitted;
                     ++rounds;

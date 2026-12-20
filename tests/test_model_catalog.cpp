@@ -154,6 +154,13 @@ void dense() {
     auto r = f.inspect(cfg);
     check(r["quantization"]["bits"].as_int() == 4 && r["quantization"]["mode"].as_string() == "affine", "MLX");
     check(r["alog_format"][0].as_string() == "F32", "A_log storage");
+    check(r["status"].as_string() == "unsupported", "missing embedding gets no opt-in");
+    const auto complete = string(cfg).replace(cfg.find("\"hidden_size\""), 0, "\"vocab_size\":2,");
+    f.shard(header.substr(0, header.size() - 1) + R"(,
+        "model.embed_tokens.weight":{"dtype":"U32","shape":[2,8],"data_offsets":[132,196]},
+        "model.embed_tokens.scales":{"dtype":"BF16","shape":[2,1],"data_offsets":[196,200]}})", 200);
+    check(f.inspect(complete)["status"].as_string() == "requires_opt_in", "F32 requires opt-in");
+    f.shard(header, 132);
     check(r["terminator"].as_string() == "missing in model stop IDs", "EOS mismatch");
     check(f.inspect(string(cfg).replace(cfg.find(":4}}"), 2, ":[4,6]"))["terminator"].as_string() == "listed", "EOS");
     f.shard(string(header).replace(header.find("[16]"), 4, "[8,2]"), 132);

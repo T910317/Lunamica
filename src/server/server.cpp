@@ -3609,6 +3609,7 @@ bool GenerationRequest::run_locked() {
                                 st.state_tokens.push_back(next_tok);
                                 const auto single_tick = automatic.bypass ?
                                     SteadyClock::now() : SteadyClock::time_point{};
+                                if (st.gemma4) st.model.set_max_spec_tokens(eff_max_tokens - gen_count);
                                 next_tok = constrain_start(st.model.forward_greedy(next_tok),
                                                            fsm.state() == mi::text::OutputFsm::State::TEXT);
                                 if (automatic.bypass) {

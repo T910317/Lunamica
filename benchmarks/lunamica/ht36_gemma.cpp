@@ -56,8 +56,14 @@ Json run(const Json& r, mi::Model& model, const mi::Tokenizer& tok) {
     check(logits && stats.tokens_processed == int(input.size()), "partial prefill");
     std::string buffer, visible;
     bool stopped = false;
+    int queued = 0, reused = 0;
     for (int i = 0; i < cap; ++i) {
-        if (i) id = model.forward_greedy(id, &stats);
+        if (i) {
+            model.set_max_spec_tokens(int(cap) - i);
+            id = model.forward_greedy(id, &stats);
+            queued += int(stats.greedy_queued);
+            reused += int(stats.greedy_reused);
+        }
         times.emplace_back(seconds(start));
         check(id >= 0 && id < info.vocab_size, "invalid prediction");
         output.push_back(id);
@@ -70,7 +76,11 @@ Json run(const Json& r, mi::Model& model, const mi::Tokenizer& tok) {
         }
     }
     row["text"] = mi::text::sanitize_utf8(tok.decode(output, true));
+    check(model.position() == int(input.size() + output.size() - 1), "invalid final position");
+    model.reset(); // include any discarded candidate and its synchronization
     row["done"] = seconds(start);
+    row["queued"] = queued;
+    row["reused"] = reused;
     row["encoded"] = encoded;
     row["times"] = std::move(times);
     row["input"] = Json::Array(input.begin(), input.end());
@@ -78,8 +88,84 @@ Json run(const Json& r, mi::Model& model, const mi::Tokenizer& tok) {
     row["rendered"] = mi::text::sanitize_utf8(tok.decode(input));
     row["stop"] = stopped ? "eos" : "length";
     row["hits"] = 0;
-    check(model.position() == int(input.size() + output.size() - 1), "invalid final position");
     return row;
+}
+
+// Replay identical token histories via independent, ordinary forward() calls.
+// Compare the full vocabulary after a hit, a miss and an early change of path.
+void queue_controls(mi::Model& model) {
+    const bool enabled = model.info().quant_desc.find("greedy queue") != std::string::npos;
+    int used = 0, queued = 0, admitted = -1;
+    std::vector<int> ids(8192);
+    for (int i = 0; i < int(ids.size()); ++i) ids[i] = 256 + (i * 7193) % 130007;
+    ids[0] = 2;
+    const int size = model.info().vocab_size;
+    const auto begin = [&](int n) {
+        model.reset();
+        model.forward(ids.data(), n);
+    };
+    for (int n : {254, 510, 512, 2047, 8190, 8191}) {
+        begin(n);
+        mi::StepStats stats{};
+        model.set_max_spec_tokens(4);
+        const int a = model.forward_greedy(107, &stats);
+        const bool scheduled = stats.greedy_queued;
+        queued += scheduled;
+        if (scheduled && admitted < 0) admitted = n;
+        check(!stats.greedy_reused && model.position() == n + 1, "stale candidate");
+        if (!enabled || n >= 8191) check(!scheduled, "queue outside its allowed context");
+        model.set_max_spec_tokens(3);
+        const int b = model.forward_greedy(a, &stats);
+        check(stats.greedy_reused == scheduled, "candidate not consumed exactly once");
+        used += stats.greedy_reused;
+        const int different = (b + 1) % size;
+        model.set_max_spec_tokens(2);
+        const int c = model.forward_greedy(different, &stats);
+        check(!stats.greedy_reused && model.position() == n + 3, "wrong token accepted");
+        const int more[] = {c, 1234, 501};
+        auto* q = model.forward(more, 3);
+        const std::vector<float> values(q, q + size);
+        check(model.position() == n + 6, "queue advanced the history");
+        begin(n);
+        int ref = -1;
+        for (auto [input, expected] : {std::pair{107, a}, {a, b}, {different, c}}) {
+            model.forward(&input, 1, &ref);
+            check(ref == expected, "greedy position mismatch");
+        }
+        auto* ordinary = model.forward(more, 3);
+        check(std::equal(values.begin(), values.end(), ordinary), "KV mismatch after queued steps");
+    }
+    if (enabled) check(queued >= 2 && queued == used, "controls did not exercise the queue");
+    for (int mode = 0; mode < 3; ++mode) {
+        const int length = enabled ? admitted : 19;
+        begin(length);
+        mi::StepStats stats{};
+        model.set_max_spec_tokens(8);
+        const int pred = model.forward_greedy(107, &stats);
+        check(enabled == stats.greedy_queued, "discard test had no candidate");
+        if (mode == 0) {
+            model.reset();
+        } else if (mode == 1) {
+            bool rejected = false;
+            try { model.forward_greedy(-1); } catch (const std::invalid_argument&) { rejected = true; }
+            check(rejected && model.position() == length + 1, "invalid ID changed position");
+        } else {
+            model.set_prefill_cancel_check([] { return true; });
+            check(!model.forward(ids.data(), 2) && model.was_prefill_cancelled(), "failed to cancel prefill");
+            model.set_prefill_cancel_check({});
+        }
+        model.set_max_spec_tokens(1);
+        const int answer = model.forward_greedy(pred, &stats);
+        check(!stats.greedy_queued && !stats.greedy_reused, "unexpected queue after stop or error");
+        model.reset();
+        if (mode == 1) {
+            begin(length);
+            model.forward_greedy(107);
+        }
+        check(model.forward_greedy(pred) == answer, "recovery diverged from a fresh replay");
+    }
+    model.reset();
+    std::cerr << "queue controls passed, accepted " << used << " of " << queued << " eligible first steps\n";
 }
 
 void controls(mi::Model& model) {
@@ -103,7 +189,7 @@ void controls(mi::Model& model) {
           model.rewind_to(0), "reset or rewind failed");
     model.forward(ids.data(), 3, &b);
     check(a == b && a >= 0, "recovery failed");
-    model.reset();
+    queue_controls(model);
 }
 
 } // namespace
