@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 
 enum LocalFailure: LocalizedError, Equatable {
     case waiting, unrelated, timeout, disconnected, malformed
@@ -72,9 +73,42 @@ struct ReplySettings: Sendable, Equatable {
 
 // Keep the source separate from the conversation. Only the question changes between lookups.
 struct TableLookup {
-    var document = "" { didSet { answer = "" } }
-    var question = "" { didSet { answer = "" } }
-    var answer = ""
+    // One buffer per request. A stop can arrive between receiving text and the next UI update.
+    final class Pending: Sendable {
+        private let latest = Mutex("")
+        func record(_ snapshot: String) { latest.withLock { $0 = snapshot } }
+        var text: String { latest.withLock { $0 } }
+    }
+
+    var document = "" { didSet { if document != oldValue { reset() } } }
+    var question = "" { didSet { if question != oldValue { reset() } } }
+    private(set) var answer = ""
+    private(set) var interrupted = false
+    private var pending: Pending?
+
+    private mutating func reset() {
+        pending = nil
+        answer = ""
+        interrupted = false
+    }
+
+    mutating func begin() -> Pending {
+        reset()
+        let buffer = Pending()
+        pending = buffer
+        return buffer
+    }
+
+    mutating func refresh() {
+        if let pending { answer = pending.text }
+    }
+
+    mutating func finish(interrupted: Bool) {
+        guard let pending else { return }
+        answer = pending.text
+        self.interrupted = interrupted
+        self.pending = nil
+    }
 
     func request() -> [ChatLine]? {
         let q = question.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -18,7 +18,7 @@
 ./Lunamica.app/Contents/MacOS/lunamica inspect "$MODEL"
 ```
 
-`local_candidate` 列出初步符合本機版的張量配置。空值代表沒有確認符合的組合。舊版未標量化的 4-bit 匯出仍可由 GPU 載入器核實。`status` 也會包含研究後端，`load_approved` 和 `automatic` 不會因檢查而開啟。實際啟動時還會檢查權重、補丁和資源。
+`local_candidate` 列出初步符合本機版的張量配置。空值代表沒有確認符合的組合。研究檢查也會核對目錄中的額外權重。本機混合載入以索引列出的分片為準。舊版未標量化的 4-bit 匯出仍可由 GPU 載入器核實。`status` 也會包含研究後端，`load_approved` 和 `automatic` 不會因檢查而開啟。實際啟動時還會檢查權重、補丁和資源。
 
 ## 啟動與回退
 

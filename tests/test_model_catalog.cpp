@@ -209,7 +209,8 @@ void local_preflight() {
 
 void quantized() {
     Fixture f;
-    auto weights = [&](int bits, int gate_bits, const string& prefix) {
+    auto weights = [&](int bits, int gate_bits, const string& prefix, int groups = 1, int layers = 1,
+                       int head_bits = 0) {
         Json::Object header;
         int64_t offset = 0;
         auto tensor = [&](string name, string type, Json::Array shape) {
@@ -223,17 +224,25 @@ void quantized() {
             offset += size;
         };
         for (string key : {"model.embed_tokens", "lm_head"}) {
-            tensor(key + ".weight", "U32", {2, bits * 2});
-            tensor(key + ".scales", "BF16", {2, 1});
-            tensor(key + ".biases", "BF16", {2, 1});
+            const int width = key == "lm_head" && head_bits ? head_bits : bits;
+            tensor(key + ".weight", "U32", {2, width * 2 * groups});
+            tensor(key + ".scales", "BF16", {2, groups});
+            tensor(key + ".biases", "BF16", {2, groups});
         }
-        const string gate = "model.layers.0.mlp.switch_mlp.gate_proj";
-        tensor(gate + ".weight", "U32", {4, 1, gate_bits * 2});
-        tensor(gate + ".scales", "BF16", {4, 1, 1});
-        tensor(gate + ".biases", "BF16", {4, 1, 1});
+        for (int i = 0; i < layers; ++i) {
+            const string gate = "model.layers." + std::to_string(i) + ".mlp.switch_mlp.gate_proj";
+            tensor(gate + ".weight", "U32", {4, 1, gate_bits * 2 * groups});
+            tensor(gate + ".scales", "BF16", {4, 1, groups});
+            tensor(gate + ".biases", "BF16", {4, 1, groups});
+        }
         f.shard(Json(header).dump(), offset);
+        Json::Object map;
+        for (const auto& [key, _] : header) map[key] = "model.safetensors";
+        Json::Object index;
+        index["weight_map"] = map;
+        return Json(index).dump();
     };
-    weights(8, 6, "");
+    const string index = weights(8, 6, "");
     const string cfg = R"({"model_type":"qwen4_moe","num_hidden_layers":1,"hidden_size":64,"vocab_size":2,
         "num_experts":4,"num_experts_per_tok":2,"moe_intermediate_size":1,"quantization":{"bits":6,"group_size":64,
         "model.embed_tokens":{"bits":8,"group_size":64},"lm_head":{"bits":8,"group_size":64}}})";
@@ -242,6 +251,52 @@ void quantized() {
     check(r["quantization"]["overrides_by_bits"]["8"].as_int() == 2, "mixed precision overrides");
     check(r["local_candidate"].as_string() == "qwen4_affine_6_8bit_g64", "mixed local candidate");
     mi::validate_local_model(f.dir.string(), mi::parse_json(cfg), true);
+    // The local GPU loader accepts equivalent metadata and ignores files outside the index.
+    string failures;
+    auto accept = [&](const string& config, const char* label) {
+        f.write("config.json", config);
+        try {
+            mi::validate_local_model(f.dir.string(), mi::parse_json(config), false);
+        } catch (const std::runtime_error& e) {
+            failures += string(label) + ": " + e.what() + "\n";
+        }
+    };
+    auto reject = [&](const string& config, const char* label) {
+        f.write("config.json", config);
+        try {
+            mi::validate_local_model(f.dir.string(), mi::parse_json(config), false);
+        } catch (const std::runtime_error&) { return; }
+        throw std::runtime_error(label);
+    };
+    f.write("model.safetensors.index.json", index);
+    f.write("draft.safetensors", "unrelated");
+    accept(cfg, "indexed model with separate draft");
+    f.rejects(cfg); // Research inspection still requires the exact shard inventory.
+    fs::remove(f.dir / "draft.safetensors");
+    f.write("model.safetensors.index.json", string(index).replace(index.find("model.safetensors"), 17, "missing.safetensors"));
+    reject(cfg, "missing indexed shard");
+    fs::remove(f.dir / "model.safetensors.index.json");
+    f.shard(first, 4, "part-2.safetensors");
+    accept(cfg, "unindexed model with multiple shards");
+    f.rejects(cfg);
+    fs::remove(f.dir / "part-2.safetensors");
+    const string float_bits = string(cfg).replace(cfg.find(":6,"), 3, ":6.0,");
+    accept(float_bits, "integral floating bits");
+    check(f.inspect(float_bits)["local_candidate"].is_null(), "strict catalog requires integer bits");
+    accept(string(cfg).replace(cfg.find("64", cfg.find("group_size")), 2, "64.0"), "integral floating group size");
+    reject(string(cfg).replace(cfg.find(":6,"), 3, ":6.1,"), "fractional bits");
+    reject(string(cfg).replace(cfg.find("64", cfg.find("group_size")), 2, "64.1"), "fractional group size");
+    weights(8, 6, "", 32, 40);
+    const auto begin = cfg.find("num_hidden_layers") - 1;
+    const string defaults = string(cfg).erase(begin, cfg.find("vocab_size") - 1 - begin);
+    accept(defaults, "default hidden size and layer count");
+    weights(8, 6, "", 32, 39);
+    reject(defaults, "missing last default layer");
+    weights(8, 6, "", 1, 1, 6);
+    reject(cfg, "6-bit lm_head");
+    weights(6, 6, "", 1, 1, 8);
+    reject(cfg, "6-bit embedding");
+    if (!failures.empty()) throw std::runtime_error(failures);
     // A pure 6-bit export has exactly the same top-level width as the mixed
     // export. It must be rejected before constructing ANE projections.
     weights(6, 6, "");
@@ -255,6 +310,7 @@ void quantized() {
     check(rejected, "reject pure 6-bit before ANE startup");
     weights(8, 4, "");
     check(f.inspect(cfg)["local_candidate"].is_null(), "wrong routed gate width");
+    reject(cfg, "local accepted a 4-bit routed gate");
     check(f.inspect(string(cfg).replace(cfg.find(":6,"), 3, ":8,"))["status"].as_string() == "unsupported",
           "unsupported 8-bit export must still have a report");
     auto wrong = string(cfg).replace(cfg.find(":6,"), 3, ":4,");

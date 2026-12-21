@@ -275,8 +275,51 @@ struct Offline {
             try check(obj["tools"] == nil && obj["tool_choice"] == nil && obj["reasoning_effort"] as? String == "none",
                       "no tools or reasoning")
             try check(state.lookup.answer.isEmpty, "stale answer cleared")
-            state.lookup.answer = "002901"
+            let pending = state.lookup.begin()
+            pending.record("002901")
+            state.lookup.finish(interrupted: false)
+            state.cancelReply()
+            try check(!state.lookup.interrupted && state.lookup.answer == "002901", "idle stop keeps completed answer")
         }
+        // Cancel after a second fragment has arrived but before the next UI refresh.
+        let stopped = state.lookup.begin()
+        stopped.record("片")
+        state.lookup.refresh()
+        stopped.record("片段")
+        state.cancelReply()
+        state.setLookup(false)
+        state.setLookup(true)
+        try check(state.lookup.interrupted && state.lookup.answer == "片段", "stop preserves unpainted bytes and status")
+        try check(state.lookup.request()?.first?.text == document + "\n\n請反向輸出。", "partial answer never replayed")
+        let retryLookup = state.lookup.begin()
+        try check(!state.lookup.interrupted && state.lookup.answer.isEmpty, "same question retry clears prior result")
+        stopped.record("舊請求")
+        retryLookup.record("新答案")
+        state.lookup.finish(interrupted: false)
+        try check(!state.lookup.interrupted && state.lookup.answer == "新答案", "late fragments cannot affect retry")
+        state.lookup.begin().record("部分答案")
+        state.cancelReply()
+        state.lookup.question = "另一題"
+        try check(!state.lookup.interrupted && state.lookup.answer.isEmpty, "new question clears interrupted result")
+        state.lookup.begin().record("片段")
+        state.cancelReply()
+        state.lookup.document = document + "!"
+        try check(!state.lookup.interrupted && state.lookup.answer.isEmpty, "new document clears interrupted result")
+        state.lookup.document = document
+        let failedLookup = state.lookup.begin()
+        var broken = ReplyStream()
+        do {
+            let frame = #"data: {"choices":[{"delta":{"content":"測試字"}}]}"# + "\n\n"
+            try broken.append(Data(frame.utf8)) { failedLookup.record($0) }
+            _ = try broken.finish()
+            throw Failure(test: "truncated lookup succeeded")
+        } catch LocalFailure.malformed {
+            state.cancelReply()
+        }
+        try check(state.lookup.interrupted && state.lookup.answer == "測試字", "disconnect keeps partial lookup")
+        state.stop()
+        try check(!state.readingTable && state.lookup.interrupted && state.lookup.answer == "測試字",
+                  "stopping the engine retains the interrupted answer for copying")
         try rejects("lookup disallows multi-turn history") {
             _ = try LocalAPI.chatBody(model: "test", lines: lines, settings: .lookup)
         }
@@ -285,11 +328,12 @@ struct Offline {
                   "independent conversation and lookup")
         state.setLookup(true)
         state.clear()
-        try check(state.lookup.document.isEmpty && state.draft == "原本的對話草稿", "clear table only")
+        try check(state.lookup.document.isEmpty && state.lookup.answer.isEmpty && !state.lookup.interrupted &&
+                  state.draft == "原本的對話草稿", "clear table only")
         state.baseline()
         state.setLookup(true)
         try check(!state.readingTable && !state.allowsLookup && !state.options.documents, "rollback disables lookup")
-        print("PASS independent table mode, settings, two single-turn requests, reset and baseline")
+        print("PASS independent lookup, cancel, disconnect, no partial replay, retry, reset and baseline")
 
         let frames = [
             ": ping", "",
@@ -327,7 +371,7 @@ struct Offline {
             try rejects("invalid stream") { _ = try parse(bad) }
         }
         // The backend may send an SSE error after a 200 response and partial output.
-        let sampleDetail = "/fixture/sample-model/private key=secret\nprivate prompt"
+        let sampleDetail = "/fixture/sample-model\nprivate prompt\nsample-credential"
         for (message, expected) in [("out of memory", "記憶體不足"), ("Prompt length exceeds max_seq_len", "上下文"),
                                     ("qwen4: paged COW Radix KV pool exhausted (needed=3)", "KV 快取"),
                                     ("unknown failure", "重試")] {
@@ -340,7 +384,7 @@ struct Offline {
                 throw Failure(test: "missed late SSE error")
             } catch LocalFailure.message(let text) {
                 try check(partial == "測試字" && text.contains(expected) && text.count < 100 &&
-                          !text.contains("private") && !text.contains("secret") && !text.contains("/fixture"),
+                          !text.contains("private") && !text.contains("sample-credential") && !text.contains("/fixture"),
                           "safe, actionable late error")
             }
         }

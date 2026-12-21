@@ -58,7 +58,9 @@ Json optional_json(const fs::path& path) {
     return fs::exists(fs::symlink_status(path)) ? read_metadata(path) : Json();
 }
 
-std::vector<string> locate(const fs::path& dir, const Json& index) {
+enum class Inventory { Strict, LocalMixed };
+
+std::vector<string> locate(const fs::path& dir, const Json& index, Inventory inventory) {
     const auto& map = index["weight_map"];
     std::set<string> expected;
     if (!index.is_null()) {
@@ -73,12 +75,17 @@ std::vector<string> locate(const fs::path& dir, const Json& index) {
     for (const auto& entry : fs::directory_iterator(dir)) {
         if (entry.path().extension() != ".safetensors") continue;
         const auto name = entry.path().filename().string();
+        // The local Metal loader follows weight_map and ignores separate draft weights.
+        // Without an index it scans every non-MTP shard. Research catalogs stay exact.
+        if (inventory == Inventory::LocalMixed &&
+            (index.is_null() ? name.find("mtp") != string::npos : !expected.contains(name))) continue;
         if ((name == "model-mtp.safetensors" || name == "mtp.safetensors") && !expected.contains(name)) continue;
         require(model_file(entry.path()), "catalog: invalid shard file");
         files.insert(name);
     }
     require(!files.empty(), "catalog: missing weights");
-    require(index.is_null() ? files.size() == 1 : files == expected, "catalog: shard list mismatch");
+    require(index.is_null() ? (inventory == Inventory::LocalMixed || files.size() == 1) : files == expected,
+            "catalog: shard list mismatch");
     return {files.begin(), files.end()};
 }
 
@@ -96,9 +103,9 @@ int width(const string& dtype) {
     throw std::runtime_error("catalog: unsupported tensor dtype");
 }
 
-Tensors scan(const fs::path& dir, Json::Object& out) {
+Tensors scan(const fs::path& dir, Json::Object& out, Inventory inventory) {
     const auto index = optional_json(dir / "model.safetensors.index.json");
-    const auto files = locate(dir, index);
+    const auto files = locate(dir, index, inventory);
     const auto& map = index["weight_map"];
     Tensors all;
     Json::Object dtypes;
@@ -511,19 +518,11 @@ bool validate_local_config(const Json& cfg, bool needs_mixed) {
     return mixed;
 }
 
-void validate_local_model(const string& directory, const Json& cfg, bool needs_mixed) {
-    // Preserve the original 4-bit loader's legacy names and missing declarations.
-    if (!validate_local_config(cfg, needs_mixed)) return;
-    const auto report = inspect_model_catalog(directory);
-    require(report["local_candidate"].as_string() == "qwen4_affine_6_8bit_g64",
-            "需要 6-bit 專家、8-bit 詞嵌入和輸出層 (lm_head)。請選擇相容的混合 6/8-bit 權重。");
-}
-
 std::vector<string> catalog_shards(const string& dir) {
-    return locate(dir, optional_json(fs::path(dir) / "model.safetensors.index.json"));
+    return locate(dir, optional_json(fs::path(dir) / "model.safetensors.index.json"), Inventory::Strict);
 }
 
-Json inspect_model_catalog(const string& directory) {
+static Json inspect_catalog(const string& directory, Inventory inventory) {
     const fs::path dir(directory);
     const auto cfg = read_metadata(dir / "config.json");
     const auto& text = cfg.contains("text_config") ? cfg["text_config"] : cfg;
@@ -558,11 +557,16 @@ Json inspect_model_catalog(const string& directory) {
     }
     tokenizer_info(dir, cfg, text, tok_cfg, out);
     const auto& q = quantization(cfg, text, out);
-    const auto tensors = scan(dir, out);
+    const bool local_mixed = inventory == Inventory::LocalMixed;
+    if (local_mixed)
+        require(family == "qwen4_moe", "expected local Qwen4 model");
+    const auto tensors = scan(dir, out, inventory);
     const auto ntext = modalities(cfg, tensors, out);
     const auto& quant = out["quantization"];
-    const bool affine = quant["mode"].as_string() == "affine" && q["group_size"].is_int() &&
-                        q["group_size"].as_int() == 64 && q["bits"].is_int();
+    // Match ht_mixed exactly for numeric declarations. Never truncate fractional widths.
+    const bool affine = quant["mode"].as_string() == "affine" &&
+                        (local_mixed ? q["group_size"].as_double() == 64 && q["bits"].as_double() == 6
+                                     : q["group_size"].is_int() && q["group_size"].as_int() == 64 && q["bits"].is_int());
     const bool q4 = affine && q["bits"].as_int() == 4 && quant["overrides_by_bits"].as_object().empty();
     Json::Array notes;
     if (out["terminator"].as_string() != "listed") notes.emplace_back("verify tokenizer and stop IDs");
@@ -580,7 +584,7 @@ Json inspect_model_catalog(const string& directory) {
         notes.emplace_back("no native LFM2 backend");
     } else {
         bool candidate = false;
-        const auto h = text["hidden_size"].as_int(), vocab = text["vocab_size"].as_int();
+        const auto h = text["hidden_size"].as_int(local_mixed ? 2048 : 0), vocab = text["vocab_size"].as_int();
         auto packed = [&](const string& name, int bits) {
             return h > 0 && h % 64 == 0 && vocab > 0 &&
                    matches(tensors, name + ".weight", {vocab, h / (32 / bits)}, "U32") &&
@@ -605,13 +609,14 @@ Json inspect_model_catalog(const string& directory) {
                 out["conditions"] = std::move(notes);
                 return out;
             }
-            const bool mixed = validate_local_config(cfg, false);
+            const bool mixed = validate_local_config(cfg, local_mixed);
             const int bits = mixed ? 8 : 4;
             // Match the loader's defaults for omitted dimensions, retaining the
             // original null values in the report. Check them against the tensors.
             const auto output_rows = text["vocab_size"].as_int(248320);
             const auto experts = text["num_experts"].as_int(256), k = text["num_experts_per_tok"].as_int(8);
-            const auto layers = text["num_hidden_layers"].as_int(), ff = text["moe_intermediate_size"].as_int(512);
+            const auto layers = text["num_hidden_layers"].as_int(local_mixed ? 40 : 0);
+            const auto ff = text["moe_intermediate_size"].as_int(512);
             // Original VLM exports can carry 8-bit routers. The loader normalizes
             // those, but the output and routed projection widths must match on disk.
             const string prefix = !mixed && tensors.contains("language_model.lm_head.weight") ? "language_model." : "";
@@ -655,6 +660,18 @@ Json inspect_model_catalog(const string& directory) {
     }
     out["conditions"] = std::move(notes);
     return out;
+}
+
+Json inspect_model_catalog(const string& directory) {
+    return inspect_catalog(directory, Inventory::Strict);
+}
+
+void validate_local_model(const string& directory, const Json& cfg, bool needs_mixed) {
+    // Preserve the original 4-bit loader's legacy names and missing declarations.
+    if (!validate_local_config(cfg, needs_mixed)) return;
+    const auto report = inspect_catalog(directory, Inventory::LocalMixed);
+    require(report["local_candidate"].as_string() == "qwen4_affine_6_8bit_g64",
+            "需要 6-bit 專家、8-bit 詞嵌入和輸出層 (lm_head)。請選擇相容的混合 6/8-bit 權重。");
 }
 
 } // namespace mi

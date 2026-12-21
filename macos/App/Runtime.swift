@@ -592,10 +592,8 @@ final class Runtime: ObservableObject {
     func cancelReply() {
         reply?.cancel()
         reply = nil
-        if replying {
-            if readingTable { lookup.answer = "" }
-            else { ChatLine.interrupt(&chat, draft: &draft) }
-        }
+        if readingTable { lookup.finish(interrupted: true) }
+        else if replying { ChatLine.interrupt(&chat, draft: &draft) }
         replying = false
     }
 
@@ -604,14 +602,16 @@ final class Runtime: ObservableObject {
         let table = readingTable
         let settings: ReplySettings = table ? .lookup : chatSettings
         let lines: [ChatLine]
+        let pending: TableLookup.Pending?
         if table {
             guard allowsLookup, let request = lookup.request() else {
                 notice = "請先貼上文件並輸入問題。"
                 return
             }
-            lookup.answer = ""
+            pending = lookup.begin()
             lines = request
         } else {
+            pending = nil
             let input = draft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !input.isEmpty else { return }
             draft = ""
@@ -637,6 +637,7 @@ final class Runtime: ObservableObject {
                 }
                 return try api.chat(model: model.id, lines: lines, settings: settings) { part in
                     answer.append(part)
+                    pending?.record(answer)
                     let now = ContinuousClock.now
                     if now >= next {
                         writer.yield(answer)
@@ -648,11 +649,12 @@ final class Runtime: ObservableObject {
                 do {
                     for await answer in parts {
                         try Task.checkCancellation()
-                        if table { lookup.answer = answer }
+                        if table { lookup.refresh() }
                         else { chat[chat.count - 1].text = answer }
                     }
                     let clipped = try await work.value
                     try Task.checkCancellation()
+                    if table { lookup.finish(interrupted: false) }
                     reachedLimit = clipped
                     if clipped {
                         notice = table ? "回答已達 24 tokens。可改問一個更短的問題。"

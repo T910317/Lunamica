@@ -367,6 +367,14 @@ private struct Conversation: View {
             else if run.phase == .idle && !run.options.model.isEmpty && (run.chat.isEmpty || showModel) { ModelCheck() }
             else if run.chat.isEmpty { welcome }
             else { thread }
+            // If the child exits, table mode closes. Keep the fragment accessible without restarting.
+            if run.phase == .idle && run.lookup.interrupted && !run.lookup.answer.isEmpty {
+                DisclosureGroup("查表已中斷 · 查看未完成的片段") {
+                    Text(verbatim: run.lookup.answer).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 20).padding(.bottom, 10)
+            }
             if !run.notice.isEmpty {
                 HStack(alignment: .top) {
                     Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
@@ -401,14 +409,21 @@ private struct Conversation: View {
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.secondary.opacity(0.28)))
                 .disabled(run.replying)
-            Text("查表結果").font(.headline).padding(.top, 4)
+            HStack {
+                Text("查表結果").font(.headline)
+                if run.lookup.interrupted {
+                    Label("已中斷 · 回覆未完成", systemImage: "pause.circle")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.top, 4)
             if run.lookup.answer.isEmpty {
                 HStack {
                     if run.replying {
                         ProgressView().controlSize(.small)
                         Text(run.since, style: .timer).monospacedDigit()
                     } else {
-                        Text("送出問題後，答案會顯示在這裡。")
+                        Text(run.lookup.interrupted ? "尚未收到答案，請重試。" : "送出問題後，答案會顯示在這裡。")
                     }
                 }.foregroundStyle(.secondary)
             } else {
