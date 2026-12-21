@@ -3,7 +3,7 @@ import Foundation
 import Synchronization
 
 enum LocalFailure: LocalizedError, Equatable {
-    case waiting, unrelated, timeout, disconnected, malformed
+    case waiting, unrelated, timeout, disconnected, malformed, reloadRequired
     case message(String)
 
     var errorDescription: String? {
@@ -13,13 +13,27 @@ enum LocalFailure: LocalizedError, Equatable {
         case .timeout: "等待回應逾時，請減少輸入或開新對話。"
         case .disconnected: "和本機引擎的連線中斷了。"
         case .malformed: "本機引擎的回應不完整。"
+        case .reloadRequired: "引擎需要重新載入。請按「用純 GPU 基準重啟」。這一題不會自動重送。"
         case .message(let text): text
         }
+    }
+
+    // Only a protocol marker at the start of the server's error may retire
+    // this session. A model reply, path or echoed prompt is not a marker.
+    static func serverFailure(_ message: String, prefix: String) -> LocalFailure {
+        if message.hasPrefix("reload_required:") { return .reloadRequired }
+        return .message(prefix + engineReason(message))
     }
 
     // Engine diagnostics can include paths, request text or credentials. Only display fixed labels.
     static func engineReason(_ diagnostic: String) -> String {
         let text = diagnostic.prefix(4096).lowercased()
+        if text.hasPrefix("reload_required:") || text.contains("ane did not drain") {
+            return LocalFailure.reloadRequired.localizedDescription
+        }
+        if text.contains("ane prefill") && (text.contains("timeout") || text.contains("timed out")) {
+            return "讀取長文時加速運算逾時。請用純 GPU 基準重啟，確認工具是否已執行後再試。"
+        }
         if ["max_seq_len", "no room for a reply", "context length", "context window"].contains(where: text.contains) {
             return "上下文已滿。請縮短輸入或開新對話。"
         }
@@ -337,8 +351,8 @@ struct LocalAPI: Sendable {
                 let error: Details
             }
             let problem = try? JSONDecoder().decode(Problem.self, from: remainder)
-            let reason = problem.map { LocalFailure.engineReason($0.error.message) } ?? "請求失敗，請再試一次。"
-            throw LocalFailure.message("HTTP \(status) · \(reason)")
+            guard let problem else { throw LocalFailure.message("HTTP \(status) · 請求失敗，請再試一次。") }
+            throw LocalFailure.serverFailure(problem.error.message, prefix: "HTTP \(status) · ")
         }
     }
 }
@@ -372,7 +386,7 @@ struct ReplyStream {
             if payload == Data("[DONE]".utf8) { done = true; continue }
             guard let frame = try? JSONDecoder().decode(Frame.self, from: payload) else { throw LocalFailure.malformed }
             if let problem = frame.error {
-                throw LocalFailure.message("回覆中斷。\(LocalFailure.engineReason(problem.message))")
+                throw LocalFailure.serverFailure(problem.message, prefix: "回覆中斷。")
             }
             guard let choices = frame.choices else { throw LocalFailure.malformed }
             for choice in choices {

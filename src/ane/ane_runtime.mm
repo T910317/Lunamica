@@ -300,19 +300,29 @@ bool detect_mil_layout(const std::string& mlmodelc_dir,
     return parsed;
 }
 
-void monotonic_signal_shared_event(id shared_event, uint64_t val, std::mutex& mtx) noexcept {
-    if (shared_event == nil || val == 0u) return;
+bool monotonic_signal_shared_event(id shared_event, uint64_t val, std::mutex& mtx) noexcept {
+    if (val == 0u) return true;
+    if (shared_event == nil) return false;
     try {
         std::lock_guard<std::mutex> lk(mtx);
-        @try {
-            id<MTLSharedEvent> ev = (id<MTLSharedEvent>)shared_event;
-            if (ev.signaledValue < val) {
-                ev.signaledValue = val;
+        id<MTLSharedEvent> ev = (id<MTLSharedEvent>)shared_event;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            @try {
+                if (ev.signaledValue < val) ev.signaledValue = val;
+                return true;
+            } @catch (NSException*) {
+                if (!attempt) std::fprintf(stderr, "[ane] shared event exception; checking publication\n");
             }
+        }
+        // The final setter can also throw after signalling. Never write a third time.
+        @try {
+            return ev.signaledValue >= val;
         } @catch (NSException*) {
+            return false;
         }
     } catch (...) {
     }
+    return false;
 }
 
 } // namespace mi

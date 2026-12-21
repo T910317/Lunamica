@@ -69,6 +69,9 @@ public:
 
     virtual const ModelInfo& info() const = 0;
 
+    // Sticky for this instance. May be queried by /health without the model lock.
+    virtual bool reload_required() const noexcept { return false; }
+
     // Resets the KV, recurrent and conv caches to position 0.
     virtual void reset() = 0;
 

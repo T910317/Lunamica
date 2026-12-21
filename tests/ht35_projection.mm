@@ -1,14 +1,37 @@
 // Standalone synthetic projection lifecycle check. Run tests/ht35_projection.py.
 #import <CoreML/CoreML.h>
+#include "ane_runtime.hpp"
+#include "ane_prefill_watch.hpp"
 #include "qwen4_ane.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unistd.h>
+
+// Only exercise the two selectors used by the monotonic event publisher.
+@interface SyntheticEvent : NSObject
+@property(nonatomic) uint64_t signaledValue;
+@property(nonatomic) unsigned attempts;
+@property(nonatomic) unsigned failures;
+@property(nonatomic) unsigned storeOnAttempt;
+@end
+
+@implementation SyntheticEvent
+- (void)setSignaledValue:(uint64_t)value {
+    ++_attempts;
+    if (_attempts <= _failures) {
+        if (_storeOnAttempt == _attempts) _signaledValue = value;
+        @throw [NSException exceptionWithName:@"TestSignal" reason:nil userInfo:nil];
+    }
+    _signaledValue = value;
+}
+@end
 
 namespace {
 using A = q4m::AneProj;
@@ -16,6 +39,9 @@ enum class Fault { None, ObjectiveC, Cpp, Backing, BadInput, Hold };
 std::atomic<Fault> fault{Fault::None};
 dispatch_semaphore_t entered = dispatch_semaphore_create(0);
 dispatch_semaphore_t resume = dispatch_semaphore_create(0);
+dispatch_semaphore_t skipped = dispatch_semaphore_create(0);
+int drains = 0;
+bool short_drain = false;
 void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
@@ -25,6 +51,17 @@ void wait_for(dispatch_semaphore_t s) {
 }
 
 namespace q4m {
+std::chrono::milliseconds projection_test_drain_budget() {
+    ++drains;
+    return std::chrono::milliseconds(short_drain ? 200 : 5000);
+}
+void projection_test_skipped() { dispatch_semaphore_signal(skipped); }
+void projection_test_callback() {
+    if (fault.exchange(Fault::None) == Fault::Hold) {
+        dispatch_semaphore_signal(entered);
+        wait_for(resume);
+    }
+}
 void projection_test_call(id<MLFeatureProvider> __strong& provider, MLPredictionOptions* __strong& options) {
     switch (fault.exchange(Fault::None)) {
         case Fault::ObjectiveC: [NSException raise:@"TestException" format:@"test projection"]; break;
@@ -42,12 +79,32 @@ int main(int argc, char** argv) {
         try {
             const bool timeout = argc == 9 && std::string(argv[1]) == "serve";
             check(argc == 2 || timeout, "expected synthetic pack directory");
+            std::mutex signals;
+            SyntheticEvent* event = [SyntheticEvent new];
+            event.failures = 1;
+            mi::monotonic_signal_shared_event(event, 7, signals);
+            check(event.signaledValue == 7 && event.attempts == 2, "transient event exception lost a signal");
+            mi::monotonic_signal_shared_event(event, 3, signals);
+            check(event.signaledValue == 7 && event.attempts == 2, "event went backwards");
+            event.storeOnAttempt = 3;
+            event.failures = 3;
+            mi::monotonic_signal_shared_event(event, 8, signals);
+            check(event.signaledValue == 8 && event.attempts == 3, "event retried an already completed write");
+            event.failures = 12;
+            check(!mi::monotonic_signal_shared_event(event, 9, signals) && event.attempts == 5 &&
+                  event.signaledValue == 8, "permanent signal failure hidden or unbounded retry");
+            check(!mi::monotonic_signal_shared_event(nil, 1, signals), "nil event accepted");
+            event.storeOnAttempt = 7;
+            check(mi::monotonic_signal_shared_event(event, 9, signals) && event.attempts == 7 &&
+                  event.signaledValue == 9, "final write succeeded before throwing");
             if (timeout)
                 setenv("LUNAMICA_HT35_LOCAL_DEADLINE_PID", std::to_string(getpid()).c_str(), 1);
             id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
             check(dev != nil, "Metal required");
             const uint32_t channels[A::PLANES] = {16, 16, 16, 16, 16};
-            A a(dev, argv[timeout ? 2 : 1], "f16", {false}, channels, 96, true, 32, 0, true);
+            auto model = std::make_unique<A>(dev, argv[timeout ? 2 : 1], "f16", std::vector<bool>{false},
+                                             channels, 96, true, 32, 0, true);
+            A& a = *model;
             check(a.subs() == 3 && a.rows() == 32 && a.has_sh() && a.has_out(), "fixture shape");
             const auto configured = std::getenv("LUNAMICA_HT35_PROJ_WORKERS");
             const auto serial = a.routed_queue();
@@ -96,7 +153,67 @@ int main(int argc, char** argv) {
             };
             batch(false);
             batch(true);
-            if (!std::getenv("LUNAMICA_HT35_PROJ_WORKERS")) return 0;
+            if (!configured) {
+                // A real Metal waiter can block before the unwind that drains
+                // Core ML. Always return the held completion after a short delay.
+                fault = Fault::Hold;
+                const auto pending = send(2, A::PACK_OUT);
+                wait_for(entered);
+                auto retired = std::make_shared<std::atomic<bool>>(false);
+                q4m::AnePrefillWatch watch(retired);
+                id<MTLCommandQueue> queue = [dev newCommandQueue];
+                id<MTLCommandBuffer> cb = [queue commandBuffer];
+                [cb encodeWaitForEvent:(id<MTLSharedEvent>)a.ane_event(2) value:pending];
+                [cb commit];
+                bool observed = false;
+                std::thread rescue([&] {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(450));
+                    observed = retired->load(std::memory_order_acquire);
+                    dispatch_semaphore_signal(resume);
+                });
+                a.report_stall(3, 12, 30);
+                a.release_waits();
+                [cb waitUntilCompleted];
+                rescue.join();
+                a.abandon();
+                check(observed && !watch.complete() && cb.status == MTLCommandBufferStatusCompleted,
+                      "blocked Metal wait never exposed retirement before drain");
+
+                // Pause a real, successful Core ML callback after its backing check.
+                // A later cancelled listener must not signal past the live owner.
+                fault = Fault::Hold;
+                const auto at = send(0, A::PACK_IN);
+                wait_for(entered);
+                const auto next = send(0, A::PACK_SH, false);
+                a.release_waits();
+                id<MTLSharedEvent> done = a.ane_event(0);
+                const bool direct = done.signaledValue >= at;
+                [(id<MTLSharedEvent>)a.gpu_event(0) setSignaledValue:next];
+                wait_for(skipped);
+                const bool listener = done.signaledValue >= at;
+                dispatch_semaphore_signal(resume);
+                a.abandon();
+                check(!direct && !listener, "async cancellation published before last callback");
+                check(a.usable(), "async cancellation failed to drain");
+                wait(0, next);
+                batch(false);
+                // Force drain expiry, then destroy the model while one real
+                // callback still owns Impl. Keep only its event for observation.
+                short_drain = true;
+                const int before = drains;
+                fault = Fault::Hold;
+                const auto late = send(0, A::PACK_IN);
+                wait_for(entered);
+                a.abandon();
+                check(!a.usable() && done.signaledValue < late, "timeout reopened or published a live slot");
+                a.abandon();
+                model.reset();
+                dispatch_semaphore_signal(resume);
+                check(drains == before + 1, "teardown restarted the drain budget");
+                check([done waitUntilSignaledValue:late timeoutMS:5000], "lost callback after destruction");
+                std::puts("PASS async cancellation, skipped listener, drain, reuse and late teardown");
+                return 0;
+            }
             for (auto f : {Fault::ObjectiveC, Fault::Cpp, Fault::Backing, Fault::BadInput}) {
                 const auto before = a.completed();
                 fault = f;

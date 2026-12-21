@@ -329,6 +329,7 @@ impl Local {
                 .join("Library/Caches/Lunamica")
                 .join(format!("f16-256-{id:016x}"));
             cmd.env("LUNAMICA_MIXED_ANE", "1")
+                .env("LUNAMICA_LOCAL_ANE_PID", std::process::id().to_string())
                 .env("LUNAMICA_MIXED_ANE_SHARED", "1")
                 .env("LUNAMICA_MIXED_ANE_LONG", "1")
                 .arg("--ane-models")
@@ -423,6 +424,7 @@ mod tests {
     fn options(input: &[&str]) -> (Vec<String>, BTreeMap<String, String>) {
         let mut cmd = Command::new("mometal");
         cmd.env("LUNAMICA_HT35_TAIL", "1")
+            .env("LUNAMICA_LOCAL_ANE_PID", "inherited")
             .env("LUNAMICA_HT35_WIDE", "1")
             .env("LUNAMICA_HT35_FINAL", "1")
             .env("LUNAMICA_HT35_PROJ_WORKERS", "2")
@@ -447,6 +449,14 @@ mod tests {
             })
             .collect();
         (args, vars)
+    }
+    #[test]
+    fn local_ane_watch_belongs_to_the_exec_process_only() {
+        for mode in ["gpu", "baseline", "ane"] {
+            let (_, env) = options(&["--model", "x", "--adapter", "b", "--mode", mode]);
+            let pid = (mode == "ane").then(|| std::process::id().to_string());
+            assert_eq!(env.get("LUNAMICA_LOCAL_ANE_PID"), pid.as_ref());
+        }
     }
     #[test]
     fn opt_in_projection_limits_and_exact_tail() {

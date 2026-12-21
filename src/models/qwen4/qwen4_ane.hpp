@@ -45,6 +45,8 @@ public:
     // Successful Core ML callbacks writing the requested IOSurface. Excludes load, warmup and ping.
     uint64_t completed() const;
     bool usable() const;
+    // Numeric snapshot only. Collect before cancellation advances event values.
+    void report_stall(unsigned lanes, size_t index, size_t count) const;
     // Borrow exactly one of this model's serial projection queues in
     // bounded HT35 mode. Unbounded (including stock) returns nil.
     dispatch_queue_t routed_queue() const;
@@ -69,8 +71,8 @@ public:
     // Close prediction admission and release GPU waits after a failure. Call abandon() before reuse.
     void release_waits();
     // After a prefill call stopped part-way (its command buffers ended or waited for): raises the gpu events to the last
-    // values handed out, so the packs queued for command buffers that were never committed run now instead of during a
-    // later call, waits until no pack is running (up to 30 s), releases the GPU waits and clears the error.
+    // values handed out so queued listeners can cancel. Drain once (up to 30 s). A timed-out instance stays
+    // unusable even after late callbacks finish. Only the last writer can release its slot's deferred GPU waits.
     void abandon();
     // Lightweight synchronous ping of layer 0 on slot 0 sub 0 to keep the ANE awake between turns.
     void ping();
@@ -78,6 +80,7 @@ public:
 private:
     struct Impl;
     std::shared_ptr<Impl> impl_;
+    bool drain_failed_ = false; // model thread only, like the event counters
     int rows_ = 256, subs_ = 2;
     bool has_sh_ = false, has_out_ = false;
     double load_ms_ = 0.0;

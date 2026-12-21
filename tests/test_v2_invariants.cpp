@@ -18,6 +18,8 @@
 #include "runtime.hpp"
 #include "sampler.hpp"
 #include "server.hpp"
+#include "server_state.hpp"
+#include <future>
 #include "spec_engine.hpp"
 #include "spec_runner.hpp"
 
@@ -1071,6 +1073,23 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
         std::array<float, 272> scores{};
         int pos = 0;
     public:
+        int forwards = 0, restores = 0, clears = 0;
+        enum class Fault { None, Drained, Stuck };
+        Fault fault = Fault::None;
+        bool retired = false, fail_cleanup = false;
+        std::atomic<int>* retire_while_queued = nullptr;
+        bool reload_required() const noexcept override {
+            return retire_while_queued ? retire_while_queued->fetch_add(1) > 0 : retired;
+        }
+        int restore_best_ram_snapshot(const std::vector<int>&, std::vector<int>&,
+                                      const std::vector<uint64_t>&, std::vector<uint64_t>*) override {
+            ++restores;
+            return 0;
+        }
+        void clear_ram_snapshots() override {
+            ++clears;
+            if (fail_cleanup) throw std::runtime_error("synthetic cleanup detail");
+        }
         int decoded = 0;
         bool slow = true;
         int open = -1, close_think = -1, starts = 0;
@@ -1100,6 +1119,12 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
         }
         int position() const override { return pos; }
         const float* forward(const int* ids, int n, int* best, mi::StepStats*) override {
+            ++forwards;
+            if (fault != Fault::None) {
+                retired = fault == Fault::Stuck;
+                fault = Fault::None;
+                throw std::runtime_error("synthetic GPU timeout");
+            }
             if (n == 1 && ids[0] == 'A') {
                 ++decoded;
                 if (slow) std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -1131,6 +1156,22 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
     mi::ServerConfig cfg{};
     cfg.model_id = "stub-q4";
     cfg.enable_keep_warm = false;
+    {
+        mi::server_detail::ServerState shared(stub, tok, cfg, cfg.model_id);
+        std::atomic<int> polls{0};
+        stub.retire_while_queued = &polls;
+        std::unique_lock held(shared.infer_mtx);
+        auto waiter = std::async(std::launch::async, [&] {
+            return shared.wait_for_inference().owns_lock();
+        });
+        const auto status = waiter.wait_for(std::chrono::seconds(2));
+        held.unlock(); // never leave a failed assertion waiting on a thread
+        const auto acquired = waiter.get();
+        stub.retire_while_queued = nullptr;
+        check(status == std::future_status::ready && !acquired && polls.load() >= 2,
+              "retirement_interrupts_already_queued_request");
+        check(shared.wait_for_inference().owns_lock(), "ordinary_model_lock_granted");
+    }
     const std::string beat = ": keep-alive\n\n";
     const std::string done = "data: [DONE]\n\n";
     constexpr auto open_key = "LUNAMICA_TOOL_OPEN";
@@ -1138,7 +1179,8 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
     const std::string old_open = saved ? saved : "";
     const bool had_open = saved != nullptr;
     ::unsetenv(open_key);
-    auto run = [&](bool forced, bool cancel, const std::string& custom = "") {
+    auto run = [&](bool forced, bool cancel, const std::string& custom = "",
+                   const std::string& route = "/v1/chat/completions") {
         stub.reset();
         stub.slow = forced && custom.empty();
         int fd[2];
@@ -1150,7 +1192,8 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
             + R"("stream":true,"temperature":0,"reasoning_effort":"none","stream_options":{"include_usage":true},)"
             + R"("tools":[{"type":"function","function":{"name":"read"}}],)"
             + (forced ? R"("tool_choice":"required","max_tokens":17})" : R"("tool_choice":"none","max_tokens":3})");
-        const auto request = "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+        const auto request = route == "/health" ? std::string("GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            : "POST " + route + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
             "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
         std::thread server([&] { mi::serve_single_http_connection(stub, tok, cfg, fd[0], false); });
         check(mi::server_detail::send_str(fd[1], request), "tool_stream_request_sent");
@@ -1235,6 +1278,43 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
     stub.script = tok.encode("\n<function=other>\n</function>\n</tool_call>", true);
     check(request(100, named, false, false, 0).starts_with("HTTP/1.1 502") && stub.starts == 1,
           "opener_does_not_supply_or_rewrite_function_name");
+    // A failed drain persists across reset and new connections. A tool request
+    // must fail once, without replay or a second HTTP status inside the stream.
+    const int before = stub.forwards, cleared = stub.clears;
+    stub.fault = PlainText::Fault::Stuck;
+    const std::string marker = "\"message\":\"reload_required";
+    const auto failed = request(100, named, true, false, 0);
+    const auto error = failed.find("data: {\"error\":");
+    check(failed.starts_with("HTTP/1.1 200") && error != std::string::npos &&
+          failed.find(marker) != std::string::npos && failed.find("synthetic GPU timeout") == std::string::npos &&
+          failed.find("data: ", error + 1) == failed.find(done) && failed.find(done) == failed.size() - done.size() &&
+          failed.find("HTTP/1.1", 1) == std::string::npos && failed.find("\"tool_calls\"") == std::string::npos &&
+          stub.forwards == before + 1 && stub.clears == cleared + 1, "reload_single_stream_error_no_replay");
+    const int probes = stub.restores;
+    const auto health = run(false, false, "", "/health");
+    check(health.starts_with("HTTP/1.1 503") && health.find("\"status\":\"reload_required\"") != std::string::npos,
+          "reload_unhealthy_after_reset");
+    for (auto route : {"/v1/chat/completions", "/v1/prewarm", "/v1/messages/prewarm"}) {
+        auto wire = run(false, false, R"({"messages":[{"role":"user","content":"Hi"}],"max_tokens":1,"stream":true})", route);
+        check(wire.starts_with("HTTP/1.1 503") && wire.find(marker) != std::string::npos &&
+              wire.find("data: ") == std::string::npos && stub.forwards == before + 1 && stub.restores == probes &&
+              stub.clears == cleared + 1, "reload_reject_before_cache_and_forward");
+    }
+    const std::string short_body = R"({"messages":[{"role":"user","content":"Hi"}],"max_tokens":1})";
+    for (auto route : {"/v1/chat/completions", "/v1/prewarm"}) {
+        stub = PlainText{};
+        stub.fault = PlainText::Fault::Stuck;
+        stub.fail_cleanup = true;
+        const auto wire = run(false, false, short_body, route);
+        check(wire.starts_with("HTTP/1.1 503") && wire.find(marker) != std::string::npos &&
+              wire.find("synthetic") == std::string::npos && stub.forwards == 1 && stub.clears == 1,
+              "reload_first_http_fault_even_when_cleanup_throws");
+    }
+    stub = PlainText{};
+    stub.fault = PlainText::Fault::Drained;
+    const auto transient = run(false, false, short_body);
+    check(transient.starts_with("HTTP/1.1 500") && transient.find(marker) == std::string::npos &&
+          run(false, false, short_body).starts_with("HTTP/1.1 200"), "drained_error_allows_next_request");
     if (had_open) ::setenv(open_key, old_open.c_str(), 1);
     else ::unsetenv(open_key);
     if (had_flag) ::setenv(key, previous.c_str(), 1);

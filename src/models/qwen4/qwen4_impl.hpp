@@ -480,6 +480,7 @@ struct Qwen4Model::Impl {
     // ANE prefill (Qwen4AneConfig): the packs, and the activations of the second and third chunks in flight (the first
     // uses e, h, x, y, inject above).
     std::unique_ptr<q4m::AneProj> ane;
+    std::shared_ptr<std::atomic<bool>> ane_retired = std::make_shared<std::atomic<bool>>(false);
     std::unique_ptr<q4m::Ht35Bridge> ht35;
     int ane_min = 640;
     bool ane_long_only = false;

@@ -266,6 +266,7 @@ public:
     ~Qwen4Model() override;
 
     const ModelInfo& info() const override;
+    bool reload_required() const noexcept override;
     void reset() override;
     bool rewind_to(int target_pos) override;
     int position() const override;

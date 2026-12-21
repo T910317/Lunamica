@@ -372,6 +372,27 @@ struct Offline {
         }
         // The backend may send an SSE error after a 200 response and partial output.
         let sampleDetail = "/fixture/sample-model\nprivate prompt\nsample-credential"
+        let fatal = "reload_required: ANE prefill did not drain. Restart the engine."
+        try check(LocalFailure.engineReason(fatal + " timeout " + sampleDetail).contains("純 GPU 基準"),
+                  "a retired model needs a restart even if the original error was a timeout")
+        try check(LocalFailure.engineReason("normal timeout").contains("減少輸入"),
+                  "a normal request timeout does not retire a working engine")
+        try check(LocalFailure.serverFailure(fatal, prefix: "HTTP 503 · ") == .reloadRequired &&
+                  LocalFailure.serverFailure("error reading " + fatal, prefix: "") != .reloadRequired,
+                  "only a server marker retires the model")
+        try check(LocalFailure.engineReason("Metal qwen4 ANE prefill failed (code=2 [Timeout])")
+                  .contains("純 GPU 基準"), "diagnose a device timeout separately from request limits")
+        let retiredBody = try JSONSerialization.data(withJSONObject: ["error": ["message": fatal + " " + sampleDetail]])
+        var interruptedReply = ReplyStream()
+        var seen = ""
+        do {
+            let input = Data((frames[4] + "\r\ndata: ").utf8) + retiredBody + Data("\r\n\r\ndata: [DONE]\r\n".utf8)
+            for b in input { try interruptedReply.append(Data([b])) { seen += $0 } }
+            throw Failure(test: "missed reload marker")
+        } catch let failure as LocalFailure {
+            try check(failure == .reloadRequired && seen == "測試字" && failure.localizedDescription.contains("純 GPU 基準")
+                      && !failure.localizedDescription.contains("sample-model"), "late reload indication")
+        }
         for (message, expected) in [("out of memory", "記憶體不足"), ("Prompt length exceeds max_seq_len", "上下文"),
                                     ("qwen4: paged COW Radix KV pool exhausted (needed=3)", "KV 快取"),
                                     ("unknown failure", "重試")] {

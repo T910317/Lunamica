@@ -77,7 +77,18 @@ struct ServerState {
     std::string model_id;
     const bool gemma4;
     PrefixCacheManager disk_cache;
-    std::mutex infer_mtx;
+    std::timed_mutex infer_mtx;
+    using InferenceLock = std::unique_lock<std::timed_mutex>;
+
+    // Do not time out a healthy queue. A stalled owner can still hold its
+    // device resources when the per-batch watchdog retires the instance.
+    InferenceLock wait_for_inference() {
+        InferenceLock lock(infer_mtx, std::defer_lock);
+        while (!model.reload_required()) {
+            if (lock.try_lock_for(std::chrono::milliseconds(500))) break;
+        }
+        return lock;
+    }
     // Only the counts are read before taking infer_mtx. All other fields
     // belong to the model lock, including the condition variable predicate.
     std::atomic<int> night_short_waiting{0};
@@ -87,7 +98,7 @@ struct ServerState {
     uint64_t night_timed_through = 0; // guarded by infer_mtx
     uint64_t night_interactive_through = 0;
     std::chrono::steady_clock::time_point night_issued{}, night_deadline{};
-    std::condition_variable night_cv;
+    std::condition_variable_any night_cv;
     bool night_invite = false;
     bool night_interactive = false;
     int64_t night_loan_us = 0;

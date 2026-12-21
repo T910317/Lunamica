@@ -5,6 +5,10 @@
 
 namespace mi {
 
+bool Qwen4Model::reload_required() const noexcept {
+    return impl_->ane_retired->load(std::memory_order_acquire);
+}
+
 void Qwen4Model::reset() {
     Impl& I = *impl_;
     I.wait_mtp_step();   // a draft step still on the GPU (none outside mtp_round)
@@ -65,6 +69,9 @@ void Qwen4Model::Impl::reset_state() {
 // A call that throws after it started changing the state leaves it part-way: the GPU work it committed is done (run_chunk
 // and run_pair wait for it as they unwind), so the model starts over from an empty sequence.
 void Qwen4Model::Impl::fail_reset() {
+    // Nested prefill unwind has finished abandon(). Never expose temporary
+    // cancellation to health checks or revive this instance on a late callback.
+    if (ane && !ane->usable()) ane_retired->store(true, std::memory_order_release);
     try {
         wait_mtp_step();
     } catch (...) {

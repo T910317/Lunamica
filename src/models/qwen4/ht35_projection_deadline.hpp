@@ -1,20 +1,6 @@
 #pragma once
 
-#include <algorithm>
-#include <atomic>
-#include <charconv>
-#include <chrono>
-#include <cstdlib>
-#include <cstring>
-#include <crt_externs.h>
-#include <dispatch/dispatch.h>
-#include <iterator>
-#include <limits.h>
-#include <mach-o/dyld.h>
-#include <memory>
-#include <mutex>
-#include <string_view>
-#include <unistd.h>
+#include "local_ane_process.hpp"
 
 namespace q4m {
 
@@ -27,23 +13,10 @@ inline bool ht35_local_deadline_allowed(unsigned width) noexcept {
     };
     const auto workers = env("LUNAMICA_HT35_PROJ_WORKERS");
     if (width < 1 || width > 3 || workers.size() != 1 || workers[0] != char('0' + width) ||
-        env("LUNAMICA_HT35").empty() || env("LUNAMICA_LOCAL") != "1" ||
+        env("LUNAMICA_HT35").empty() ||
         env("LUNAMICA_HT35_LOCAL_DEADLINE") != "1" || std::getenv("LUNAMICA_APP_PARENT"))
         return false;
-    char pid[32];
-    const auto id = std::to_chars(std::begin(pid), std::end(pid), ::getpid());
-    if (id.ec != std::errc{} || env("LUNAMICA_HT35_LOCAL_DEADLINE_PID") !=
-        std::string_view(pid, size_t(id.ptr - pid))) return false;
-    char path[PATH_MAX];
-    uint32_t len = sizeof(path);
-    if (_NSGetExecutablePath(path, &len)) return false;
-    const auto* slash = std::strrchr(path, '/');
-    if (std::strcmp(slash ? slash + 1 : path, "mometal")) return false;
-    const int n = *_NSGetArgc();
-    char** args = *_NSGetArgv();
-    return n >= 9 && !std::strcmp(args[1], "serve") && !std::strcmp(args[3], "--model-name") &&
-           !std::strcmp(args[4], "lunamica-qwen4") && !std::strcmp(args[n-4], "--host") &&
-           !std::strcmp(args[n-3], "127.0.0.1") && !std::strcmp(args[n-2], "--port");
+    return local_ane_process("LUNAMICA_HT35_LOCAL_DEADLINE_PID");
 }
 
 class Ht35ProjectionDeadline {
@@ -104,8 +77,8 @@ public:
     // Called under admission after the drain loop. Also cover expiry if the
     // system dispatches the timer late. A drained batch invalidates its ticket.
     template<class State>
-    void finish_locked(State& state) {
-        if (!state.in_flight.load(std::memory_order_acquire)) {
+    void finish_locked(State& state, bool allow_reuse = true) {
+        if (allow_reuse && !state.in_flight.load(std::memory_order_acquire)) {
             armed_ = false;
             state.batch_failed.store(false);
             state.cancelled.store(false, std::memory_order_release);

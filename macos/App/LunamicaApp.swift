@@ -164,7 +164,7 @@ private struct Sidebar: View {
             case .ready: ("啟動引擎", "play.fill", run.options.port == nil)
             }
         case .loading: ("取消啟動", "stop.fill", false)
-        case .online: ("停止引擎", "stop.fill", false)
+        case .online, .reloadRequired: ("停止引擎", "stop.fill", false)
         case .stopping: (run.retryStop ? "再次停止引擎" : "正在停止…", "stop.fill", !run.retryStop)
         }
     }
@@ -290,6 +290,7 @@ private struct Status: View {
         case .idle: ("未啟動", .secondary)
         case .loading: ("載入中", .orange)
         case .online: ("運作中", .mica)
+        case .reloadRequired: ("需重載", .orange)
         case .stopping: (run.retryStop ? "尚未停止" : "停止中", .secondary)
         }
         HStack(spacing: 5) {
@@ -367,8 +368,8 @@ private struct Conversation: View {
             else if run.phase == .idle && !run.options.model.isEmpty && (run.chat.isEmpty || showModel) { ModelCheck() }
             else if run.chat.isEmpty { welcome }
             else { thread }
-            // If the child exits, table mode closes. Keep the fragment accessible without restarting.
-            if run.phase == .idle && run.lookup.interrupted && !run.lookup.answer.isEmpty {
+            // Keep an interrupted lookup accessible even after switching to the GPU baseline.
+            if !run.readingTable && run.lookup.interrupted && !run.lookup.answer.isEmpty {
                 DisclosureGroup("查表已中斷 · 查看未完成的片段") {
                     Text(verbatim: run.lookup.answer).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)

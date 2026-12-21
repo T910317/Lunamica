@@ -51,6 +51,7 @@ struct AneProj::Impl {
     std::string err;
     std::atomic<int> in_flight{0};
     std::atomic<bool> cancelled{false};
+    std::atomic<bool> signal_failed{false};
     std::atomic<uint64_t> completed{0};
 
     // Opt-in for routed experiments. The existing event listener never waits
@@ -75,6 +76,11 @@ struct AneProj::Impl {
     std::mutex admission;
     bool writing[kSlots] = {};
     uint64_t deferred[kSlots] = {};
+    struct LastAsync {
+        int layer = -1, kind = -1;
+        uint64_t wait = 0;
+        std::weak_ptr<std::atomic<int>> pending;
+    } last[kSlots]; // under admission; never own a callback or its buffers
     Ht35ProjectionDeadline deadline;
 
     void configure_workers() {
@@ -209,7 +215,8 @@ struct AneProj::Impl {
         if (err.empty()) err = e;
     }
     void raise(id<MTLSharedEvent> ev, uint64_t v) {
-        mi::monotonic_signal_shared_event(ev, v, ev_mtx);
+        if (!mi::monotonic_signal_shared_event(ev, v, ev_mtx) && !signal_failed.exchange(true))
+            std::fprintf(stderr, "[qwen4] ANE shared event publication failed; reload required\n");
     }
     ~Impl() {
         for (auto& P : planes) mi::destroy_ane_io_plane(P);
@@ -379,10 +386,13 @@ AneProj::AneProj(id<MTLDevice> dev, const std::string& dir, const std::string& f
     for (int s = 0; s < kSlots; ++s) {
         I.gpu_ev[s] = [dev newSharedEvent];
         I.ane_ev[s] = [dev newSharedEvent];
+        if (!I.gpu_ev[s] || !I.ane_ev[s]) throw std::runtime_error("qwen4: cannot create shared events");
     }
     I.queue = dispatch_queue_create("mometal.qwen4.ane", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT,
                                                                                                     QOS_CLASS_USER_INTERACTIVE, 0));
+    if (!I.queue) throw std::runtime_error("qwen4: cannot create ANE listener queue");
     I.listener = [[MTLSharedEventListener alloc] initWithDispatchQueue:I.queue];
+    if (!I.listener) throw std::runtime_error("qwen4: cannot create ANE listener");
 
     // Warm up every pack once in parallel across distinct (slot, sub) IOSurfaces so the ANE compiles and caches every
     // program and we verify CoreML writes directly into each IOSurface output backing.
@@ -439,13 +449,44 @@ dispatch_queue_t AneProj::routed_queue() const {
 }
 
 uint64_t AneProj::completed() const { return impl_->completed.load(std::memory_order_relaxed); }
-bool AneProj::usable() const { return !impl_->cancelled.load(std::memory_order_acquire); }
+bool AneProj::usable() const {
+    return !impl_->cancelled.load(std::memory_order_acquire) &&
+           !impl_->signal_failed.load(std::memory_order_acquire);
+}
+
+void AneProj::report_stall(unsigned lanes, size_t index, size_t count) const {
+    const auto& p = impl_;
+    std::fprintf(stderr, "[qwen4-stall] lanes=%u cb=%zu/%zu outstanding=%d workers=%u signal_error=%d\n",
+                 lanes, index, count, p->in_flight.load(), p->width, int(p->signal_failed.load()));
+    for (int s = 0; s < kSlots; ++s) {
+        Impl::LastAsync last;
+        bool writer;
+        {
+            std::unique_lock<std::mutex> lk(p->admission, std::try_to_lock);
+            if (!lk) return;
+            writer = p->writing[s];
+            last = p->last[s];
+        }
+        const auto pending = last.pending.lock();
+        @try {
+            // Observations can advance between reads. Do not treat them as a barrier.
+            std::fprintf(stderr, "[qwen4-stall] slot=%d writer=%d layer=%d kind=%d left=%d "
+                         "admitted=%llu gpu=%llu/%llu ane=%llu/%llu\n",
+                         s, int(writer), last.layer, last.kind, pending ? pending->load() : -1,
+                         last.wait, p->gpu_ev[s].signaledValue, gpu_val_[s],
+                         p->ane_ev[s].signaledValue, ane_val_[s]);
+        } @catch (NSException*) {
+            std::fprintf(stderr, "[qwen4-stall] slot=%d event_read_failed\n", s);
+        }
+    }
+}
 
 std::string AneProj::take_error() {
     impl_->report_workers();
     std::lock_guard<std::mutex> lk(impl_->err_mtx);
     std::string e;
     e.swap(impl_->err);
+    if (impl_->signal_failed.load(std::memory_order_acquire)) return "ANE event failed; reload required";
     return e;
 }
 
@@ -454,29 +495,36 @@ void AneProj::release_waits() {
     // admission first so their notifications cannot start new predictions
     // on the same per-slot IOSurfaces. Only a successful drain reopens it.
     impl_->deadline.cancel(impl_);
-    for (int s = 0; s < kSlots; ++s) {
-        if (impl_->width) impl_->publish(s, ane_val_[s], false);
-        else impl_->raise(impl_->ane_ev[s], ane_val_[s]);
-    }
+    for (int s = 0; s < kSlots; ++s) impl_->publish(s, ane_val_[s], false);
 }
 
 void AneProj::abandon() {
+    // A late listener or callback owns a shared_ptr to Impl. Never restart
+    // the drain budget on teardown or let late completion reopen this model.
+    if (drain_failed_) return;
     Impl& I = *impl_;
     // Set cancelled BEFORE raising gpu_ev so queued listeners short-circuit instead of firing
     // concurrent CoreML predictions against the same per-slot IOSurfaces.
     I.deadline.cancel(impl_);
     for (int s = 0; s < kSlots; ++s) I.raise(I.gpu_ev[s], gpu_val_[s]);
+#ifdef HT35_PROJECTION_TEST
+    extern std::chrono::milliseconds projection_test_drain_budget();
+    const auto deadline = std::chrono::steady_clock::now() + projection_test_drain_budget();
+#else
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+#endif
     while (I.in_flight.load(std::memory_order_acquire) > 0 && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    if (I.in_flight.load(std::memory_order_acquire) > 0)
+    const int remaining = I.in_flight.load(std::memory_order_acquire);
+    drain_failed_ = remaining > 0;
+    if (drain_failed_)
         std::fprintf(stderr, "[qwen4] ANE: %d pack runs still in flight after a failed prefill\n",
-                     I.in_flight.load(std::memory_order_acquire));
+                     remaining);
     release_waits();
     const auto err = take_error();
     if (I.width && !err.empty()) std::fprintf(stderr, "[ht35-proj-error] during drain: %s\n", err.c_str());
     std::lock_guard<std::mutex> lk(I.admission);
-    I.deadline.finish_locked(I);
+    I.deadline.finish_locked(I, !drain_failed_);
 }
 
 void AneProj::ping() {
@@ -496,7 +544,6 @@ void AneProj::submit(int layer, int slot, int n_subs, uint64_t wait, uint64_t si
     if (layer < 0 || size_t(layer) >= vec.size() || slot < 0 || slot >= kSlots || n_subs < 1 || n_subs > subs_)
         throw std::out_of_range("AneProj::submit: bad layer, kind, slot or sub-block count");
     Impl::Pack* pk = &vec[size_t(layer)];
-    id<MTLSharedEvent> done_ev = I->ane_ev[slot];
     I->in_flight.fetch_add(1, std::memory_order_acq_rel);
     @try {
         [I->gpu_ev[slot] notifyListener:I->listener atValue:wait block:^(id<MTLSharedEvent>, uint64_t) {
@@ -511,15 +558,35 @@ void AneProj::submit(int layer, int slot, int n_subs, uint64_t wait, uint64_t si
                 });
                 return;
             }
-            if (I->cancelled.load(std::memory_order_acquire)) {
-                I->raise(done_ev, signal);
+            // Async sub-blocks share one slot lease through the final callback.
+            // Never hold admission while submitting to Core ML or signalling Metal.
+            bool owner = false, overlap = false;
+            auto left = std::make_shared<std::atomic<int>>(n_subs);
+            {
+                std::lock_guard<std::mutex> lk(I->admission);
+                if (!I->cancelled.load(std::memory_order_acquire) && !I->batch_failed.load()) {
+                    if (I->writing[slot]) {
+                        I->batch_failed.store(true);
+                        overlap = true;
+                    } else {
+                        owner = I->writing[slot] = true;
+                        I->last[slot] = {layer, int(kind), wait, left};
+                    }
+                }
+            }
+            if (!owner) {
+                if (overlap) I->fail("concurrent async projections attempted on the same slot");
+                I->publish(slot, signal, false);
+#ifdef HT35_PROJECTION_TEST
+                extern void projection_test_skipped();
+                projection_test_skipped();
+#endif
                 I->in_flight.fetch_sub(1, std::memory_order_acq_rel);
                 return;
             }
-            auto left = std::make_shared<std::atomic<int>>(n_subs);
-            auto finish_one = [I, left, done_ev, signal]() {
+            auto finish_one = [I, left, slot, signal]() {
                 if (left->fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                    I->raise(done_ev, signal);
+                    I->publish(slot, signal, true);
                     I->in_flight.fetch_sub(1, std::memory_order_acq_rel);
                 }
             };
@@ -536,8 +603,13 @@ void AneProj::submit(int layer, int slot, int n_subs, uint64_t wait, uint64_t si
                             if (r == nil) I->fail(pk->label + " pack: " + mi::ane_ns_err_str(e));
                             else if (!mi::same_backing_iosurface([r featureValueForName:@"y"].multiArrayValue.pixelBuffer, want))
                                 I->fail(pk->label + " pack: CoreML did not write into the output backing");
-                            else
+                            else {
                                 I->completed.fetch_add(1, std::memory_order_relaxed);
+#ifdef HT35_PROJECTION_TEST
+                                extern void projection_test_callback();
+                                projection_test_callback();
+#endif
+                            }
                         } @catch (NSException* ex) {
                             I->fail(pk->label + " pack exception: " + mi::ane_ns_ex_str(ex));
                         }

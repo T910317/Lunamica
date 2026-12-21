@@ -139,7 +139,7 @@ struct NightTurn {
     bool interactive = false;
     int64_t loan_us = 0;
     SteadyClock::time_point started{};
-    NightTurn(ServerState& s, std::unique_lock<std::mutex>& lk, NightShortWait& ticket) : st(s) {
+    NightTurn(ServerState& s, ServerState::InferenceLock& lk, NightShortWait& ticket) : st(s) {
         if (st.night_invite) {
             st.night_cv.wait(lk, [&] {
                 return !st.night_invite || ticket.withdrawn() ||
@@ -161,7 +161,7 @@ struct NightTurn {
     }
     // Retire this permit once. Wake the prefill owner, then compete for the
     // ordinary lock, never for a second invitation. No waiter owns a KV pointer.
-    void park(std::unique_lock<std::mutex>& lk) {
+    void park(ServerState::InferenceLock& lk) {
         if (!interactive || !guest || !st.night_invite || !st.night_interactive || st.night_done)
             throw std::logic_error("interactive: invalid handoff");
         guest = interactive = false;
@@ -177,7 +177,7 @@ struct NightTurn {
     }
 };
 
-bool night_handoff(ServerState& st, std::unique_lock<std::mutex>& lk, int64_t loan_us,
+bool night_handoff(ServerState& st, ServerState::InferenceLock& lk, int64_t loan_us,
                    SteadyClock::time_point priced_at, int drain_left, int spare_left,
                    const ProgressWindow& window, bool sampled, uint64_t advance_cutoff, bool& offered) {
     if (st.night_invite || !st.night_short_waiting.load(std::memory_order_acquire)) return false;
@@ -715,6 +715,18 @@ void reset_model_state(ServerState& st) {
     st.cached_position.store(0, std::memory_order_relaxed);
 }
 
+constexpr const char* reload_message = "reload_required: ANE prefill unavailable. Restart the engine.";
+
+// Do not lose a terminal failure (or send a second response) if cleanup also fails.
+void reset_after_failure(ServerState& st) {
+    try {
+        reset_model_state(st);
+    } catch (...) {
+        if (!st.model.reload_required()) throw;
+        std::fprintf(stderr, "[mometal] reload_required: model cleanup failed\n");
+    }
+}
+
 // Result of a prewarm. Filled in under infer_mtx; serialized and sent after infer_mtx is released.
 struct PrewarmOutcome {
     bool is_error = false;
@@ -866,6 +878,10 @@ void handle_prewarm_request(ServerState& st, int fd, const std::string& body, bo
     };
 
     // Return before taking infer_mtx if an inference request is already waiting or the client has gone.
+    if (st.model.reload_required()) {
+        send_err(503, "Service Unavailable", "overloaded_error", reload_message);
+        return;
+    }
     if (should_cancel()) {
         send_prewarm_ok("preempted", 0, 0, st.cached_position.load(std::memory_order_relaxed));
         return;
@@ -1072,7 +1088,11 @@ void handle_prewarm_request(ServerState& st, int fd, const std::string& body, bo
 
     PrewarmOutcome outcome;
     {
-        std::unique_lock<std::mutex> infer_lk(st.infer_mtx);
+        auto infer_lk = st.wait_for_inference();
+        if (!infer_lk.owns_lock()) {
+            send_err(503, "Service Unavailable", "overloaded_error", reload_message);
+            return;
+        }
         struct PrewarmGuards {
             ServerState& st;
             ~PrewarmGuards() {
@@ -1083,15 +1103,19 @@ void handle_prewarm_request(ServerState& st, int fd, const std::string& body, bo
         } guards{st};
 
         // Check again once the lock is held, so a request that arrived in the meantime is not delayed.
-        if (should_cancel()) {
+        if (st.model.reload_required()) {
+            outcome = PrewarmOutcome::error(503, "Service Unavailable", "overloaded_error", reload_message);
+        } else if (should_cancel()) {
             outcome = PrewarmOutcome::done("preempted", 0, 0, st.model.position());
         } else {
             bool model_dirty = false;
             try {
                 outcome = prewarm_locked(model_dirty);
             } catch (...) {
-                if (model_dirty) reset_model_state(st);
-                outcome = PrewarmOutcome::error(500, "Internal Server Error", "api_error", current_exception_message());
+                if (model_dirty) reset_after_failure(st);
+                outcome = st.model.reload_required()
+                    ? PrewarmOutcome::error(503, "Service Unavailable", "overloaded_error", reload_message)
+                    : PrewarmOutcome::error(500, "Internal Server Error", "api_error", current_exception_message());
             }
         }
     } // infer_lk is released here, before JSON serialization and the blocking send()
@@ -1111,11 +1135,13 @@ bool handle_health(ServerState& st, int fd, const std::string& method, const std
                                   /*head_only=*/false, /*timeout_ms=*/30000, keep_alive);
     }
     Json::Object obj;
-    obj["status"] = "ok";
+    const bool retired = st.model.reload_required();
+    obj["status"] = retired ? "reload_required" : "ok";
     obj["arch"] = st.model.info().arch;
     obj["model"] = st.model_id;
     obj["position"] = st.cached_position.load(std::memory_order_relaxed);
-    return send_json_response(fd, 200, "OK", Json(std::move(obj)).dump(), cors,
+    return send_json_response(fd, retired ? 503 : 200, retired ? "Service Unavailable" : "OK",
+                              Json(std::move(obj)).dump(), cors,
                               /*head_only=*/(method == "HEAD"), /*timeout_ms=*/30000, keep_alive);
 }
 
@@ -1278,6 +1304,15 @@ struct GenerationRequest {
 
     bool parse(std::string& body);
     bool run_locked();
+    bool defer_reload_if_required() {
+        if (!st.model.reload_required()) return false;
+        has_deferred_error = true;
+        deferred_err_status = 503;
+        deferred_err_status_text = "Service Unavailable";
+        deferred_err_anth_type = "overloaded_error";
+        deferred_err_msg = reload_message;
+        return true;
+    }
     bool send_response();
 
     void send_api_error(int status, const char* status_text, const char* anth_type, const std::string& msg) {
@@ -1642,6 +1677,7 @@ bool GenerationRequest::parse(std::string& body) {
 // Prefill and decode under infer_mtx. Streams tokens as they are produced and leaves the final frames and the
 // non-streaming response in the *_out members.
 bool GenerationRequest::run_locked() {
+    if (defer_reload_if_required()) return true;  // a blocked GPU may still own infer_mtx
     // Count this request as waiting before taking infer_mtx, so a running /prewarm stops and releases the lock.
     struct UrgentWaitGuard {
         std::atomic<int>& counter;
@@ -1713,7 +1749,8 @@ bool GenerationRequest::run_locked() {
         !st.disk_cache.enabled();
     PrefixWaiter waiter(st, pre_prompt_ids, night_shared || night_late, wave_lookup);
     // infer_mtx serializes all model, vision and state access across connections.
-    std::unique_lock<std::mutex> infer_lk(st.infer_mtx);
+    auto infer_lk = st.wait_for_inference();
+    if (!infer_lk.owns_lock()) return defer_reload_if_required();
     NightTurn turn(st, infer_lk, short_ticket);
     if (trace_turn) {
         receipt.wait_us = std::chrono::duration_cast<std::chrono::microseconds>(SteadyClock::now() - queued_at).count();
@@ -1736,6 +1773,7 @@ bool GenerationRequest::run_locked() {
                      static_cast<long long>(turn.loan_us));
     waiter.leave(); // pre_prompt_ids is about to be moved
     urgent_guard.release();
+    if (defer_reload_if_required()) return true;
     struct ReqEndGuard {
         ServerState& st;
         ~ReqEndGuard() {
@@ -2560,6 +2598,8 @@ bool GenerationRequest::run_locked() {
                                     } else {
                                         handed = handoff();
                                     }
+                                    // A guest may have retired the model while we yielded.
+                                    if (defer_reload_if_required()) return true;
                                     // Never salvage from another request's live state.
                                     if (prefill_aborted || check_prefill_cancel()) {
                                         prefill_aborted = true;
@@ -3443,6 +3483,7 @@ bool GenerationRequest::run_locked() {
                                     deferred_err_msg = "Server shutting down";
                                     return true;
                                 }
+                                if (defer_reload_if_required()) return true;
                                 model_dirty = true;
                                 const auto p = restore_prefix_state(st, expected, {}, true, model_dirty);
                                 if (p.start_idx < 0 || size_t(p.start_idx) > expected.size() ||
@@ -3764,7 +3805,8 @@ bool GenerationRequest::run_locked() {
             }
         }
     } catch (...) {
-        if (model_dirty) reset_model_state(st);
+        if (model_dirty) reset_after_failure(st);
+        if (defer_reload_if_required()) return true;
         has_deferred_error = true;
         deferred_err_status = 500;
         deferred_err_status_text = "Internal Server Error";
@@ -4282,14 +4324,18 @@ void handle_connection(ServerState& st, int fd, bool allow_keep_alive = false,
             std::fprintf(stderr, "[mometal] GPU/inference fault on %s: %s (resetting model state)\n",
                          route.c_str(), ex.what());
             {
-                std::lock_guard<std::mutex> lk(st.infer_mtx);
-                try { reset_model_state(st); } catch (...) {}
+                auto lk = st.wait_for_inference();
+                if (lk.owns_lock() && !st.model.reload_required()) {
+                    try { reset_model_state(st); } catch (...) {}
+                }
             }
             // Only send an HTTP 503 response if headers were not already written (never corrupt an open SSE stream).
             if (fd >= 0 && !gen.headers_sent) {
+                const std::string reason = st.model.reload_required()
+                    ? reload_message : std::string("GPU inference fault: ") + ex.what();
                 const std::string err_body = gen.is_anthropic
-                    ? make_anthropic_error_json(std::string("GPU inference fault: ") + ex.what(), "overloaded_error")
-                    : make_openai_error_json(std::string("GPU inference fault: ") + ex.what(), "server_error");
+                    ? make_anthropic_error_json(reason, "overloaded_error")
+                    : make_openai_error_json(reason, "server_error");
                 send_json_response(fd, 503, "Service Unavailable", err_body, cors);
                 drain_and_halfclose_on_error(fd);
             }
@@ -4314,8 +4360,8 @@ void handle_connection(ServerState& st, int fd, bool allow_keep_alive = false,
         if (gen.want_disk_save && gen.conn_ok &&
             st.urgent_requests.load(std::memory_order_acquire) == 0 &&
             !g_shutdown_requested.load(std::memory_order_relaxed)) {
-            std::unique_lock<std::mutex> dlk(st.infer_mtx, std::try_to_lock);
-            if (dlk.owns_lock() &&
+            ServerState::InferenceLock dlk(st.infer_mtx, std::try_to_lock);
+            if (dlk.owns_lock() && !st.model.reload_required() &&
                 st.urgent_requests.load(std::memory_order_acquire) == 0 &&
                 !g_shutdown_requested.load(std::memory_order_relaxed) &&
                 static_cast<int>(st.state_tokens.size()) >= st.cfg.min_disk_cache_tokens &&
@@ -4546,8 +4592,8 @@ void run_http_server(Model& model, const Tokenizer& tok, const ServerConfig& cfg
                     if (since_kw_ms >= kw_period_ms && wake_idle_ms >= kw_period_ms) {
                         kw_lk.unlock();
                         {
-                            std::unique_lock<std::mutex> lk(st->infer_mtx, std::try_to_lock);
-                            if (lk.owns_lock() &&
+                            ServerState::InferenceLock lk(st->infer_mtx, std::try_to_lock);
+                            if (lk.owns_lock() && !st->model.reload_required() &&
                                 !g_shutdown_requested.load(std::memory_order_relaxed) &&
                                 st->urgent_requests.load(std::memory_order_acquire) == 0) {
                                 last_keep_warm_ns = wake_ns;

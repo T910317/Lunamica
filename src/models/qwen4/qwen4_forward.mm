@@ -1,5 +1,6 @@
 #include "qwen4_impl.hpp"
 #include "ht35_finish.hpp"
+#include "ane_prefill_watch.hpp"
 #include "../../core/kv_window.hpp"
 
 namespace mi {
@@ -464,6 +465,7 @@ void Qwen4Model::Impl::dump_alloc(uint32_t M) {
 void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, bool last, double* gpu_ms,
                                 const float* const* vis_ptrs, const int* pos3d_host,
                                 id pos3d_buf, size_t pos3d_off, int end_rope_delta) {
+    q4m::AnePrefillWatch watch(ane_retired);
     q4m::AneProj& A = *ane;
     const uint64_t completed0 = A.completed();
     const uint32_t D = dims.D, HC = dims.HC;
@@ -788,6 +790,7 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
     while (tail.status != MTLCommandBufferStatusCompleted && tail.status != MTLCommandBufferStatusError) {
         if (std::chrono::steady_clock::now() > deadline) {
+            A.report_stall(2, cbs.size()-1, cbs.size());
             if (ht35) ht35->abandon();
             A.release_waits();
             [tail waitUntilCompleted];
@@ -795,8 +798,10 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
         }
         std::this_thread::sleep_for(std::chrono::microseconds(200));
     }
-    for (id<MTLCommandBuffer> b : cbs) {
+    for (size_t i = 0; i < cbs.size(); ++i) {
+        id<MTLCommandBuffer> b = cbs[i];
         [b waitUntilCompleted];
+        if (b.status == MTLCommandBufferStatusError) A.report_stall(2, i, cbs.size());
         MetalContext::check_command_buffer(b, "qwen4 ANE prefill");
     }
     // The command buffers wait on the ANE: count the span from the first start to the last end.
@@ -852,6 +857,7 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
         df.kv_len = static_cast<int>(df_first_pos + df_total_cap);
     }
     mtp_after(last, false);
+    if (!watch.complete()) throw std::runtime_error("qwen4: ANE prefill timed out; reload required");
     if (dumping) dump_files(tokens, MA + MB);
 }
 
@@ -862,6 +868,7 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
 void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, uint32_t M2, bool last, double* gpu_ms,
                                   const float* const* vis_ptrs, const int* pos3d_host,
                                   id pos3d_buf, size_t pos3d_off, int end_rope_delta) {
+    q4m::AnePrefillWatch watch(ane_retired);
     q4m::AneProj& A = *ane;
     const uint64_t completed0 = A.completed();
     const uint32_t R = static_cast<uint32_t>(A.rows());
@@ -1231,6 +1238,7 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
     while (tail.status != MTLCommandBufferStatusCompleted && tail.status != MTLCommandBufferStatusError) {
         if (std::chrono::steady_clock::now() > deadline) {
+            A.report_stall(3, cbs.size()-1, cbs.size());
             if (ht35) ht35->abandon();
             A.release_waits();
             [tail waitUntilCompleted];
@@ -1238,8 +1246,10 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
         }
         std::this_thread::sleep_for(std::chrono::microseconds(200));
     }
-    for (id<MTLCommandBuffer> b : cbs) {
+    for (size_t i = 0; i < cbs.size(); ++i) {
+        id<MTLCommandBuffer> b = cbs[i];
         [b waitUntilCompleted];
+        if (b.status == MTLCommandBufferStatusError) A.report_stall(3, i, cbs.size());
         MetalContext::check_command_buffer(b, "qwen4 ANE prefill");
     }
     const double wall_ms = (cbs.back().GPUEndTime - cbs.front().GPUStartTime) * 1000.0;
@@ -1308,6 +1318,7 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
         df.kv_len = static_cast<int>(df_first_pos + df_total_cap);
     }
     mtp_after(last, false);
+    if (!watch.complete()) throw std::runtime_error("qwen4: ANE prefill timed out; reload required");
     if (dumping) dump_files(tokens, M0 + M1 + M2);
     if (finish.chunks) {
         std::fprintf(stderr, "[ht35-final] chunks=%u moe_rows=%u routed_slots=%u shared_gpu_rows=%u "
@@ -1369,6 +1380,7 @@ void Qwen4Model::Impl::dump_files(const int* tokens, uint32_t M) {
 
 const float* Qwen4Model::forward(const int* tokens, int n_tokens, int* out_argmax, StepStats* stats) {
     Impl& I = *impl_;
+    if (reload_required()) throw std::runtime_error("qwen4: ANE prefill retired; reload required");
     if (tokens == nullptr || n_tokens <= 0) throw std::invalid_argument("qwen4: forward needs at least one token");
     if (static_cast<int64_t>(I.pos) + n_tokens > I.ctx_limit)
         throw std::runtime_error("qwen4: the context would reach " + std::to_string(I.pos + n_tokens) + " tokens; the limit is " +
@@ -1625,6 +1637,7 @@ const float* Qwen4Model::forward_multimodal(const int* tokens, int n_tokens, con
                                             int* out_argmax, StepStats* stats) {
     if (images.empty()) return forward(tokens, n_tokens, out_argmax, stats);
     Impl& I = *impl_;
+    if (reload_required()) throw std::runtime_error("qwen4: ANE prefill retired; reload required");
     if (tokens == nullptr || n_tokens <= 0) throw std::invalid_argument("qwen4: forward_multimodal needs at least one token");
     if (static_cast<int64_t>(I.pos) + n_tokens > I.ctx_limit)
         throw std::runtime_error("qwen4: the context would reach " + std::to_string(I.pos + n_tokens) + " tokens; the limit is " +

@@ -283,7 +283,7 @@ private final class StartupTail: @unchecked Sendable {
 
 @MainActor
 final class Runtime: ObservableObject {
-    enum Phase { case idle, loading, online, stopping }
+    enum Phase { case idle, loading, online, reloadRequired, stopping }
     enum Selection {
         case empty, checking, invalid(String), ready(ModelPreview)
     }
@@ -484,7 +484,7 @@ final class Runtime: ObservableObject {
         readingTable = false
         options.restoreBaseline()
         notice = ""
-        if phase == .online || phase == .loading { stop(restart: true) }
+        if phase == .online || phase == .loading || phase == .reloadRequired { stop(restart: true) }
     }
 
     func stop(restart: Bool = false) {
@@ -548,7 +548,9 @@ final class Runtime: ObservableObject {
         child = nil
         model = nil
         api = nil
-        if !expected {
+        if !expected && process.terminationReason == .exit && process.terminationStatus == 125 && options.mode == .ane {
+            notice = "長文運算停止回應，引擎已退出。請選「回到純 GPU 基準」再啟動。這一題不會自動重送。"
+        } else if !expected {
             let detail = tail?.take() ?? ""
             notice = "引擎已結束（\(process.terminationStatus)）。" +
                 (detail.isEmpty ? "請檢查模型、補丁和可用記憶體。" : LocalFailure.engineReason(detail))
@@ -666,6 +668,10 @@ final class Runtime: ObservableObject {
                     guard !Task.isCancelled else { return }
                     notice = (error as? LocalFailure)?.localizedDescription ?? "回覆中斷，請重試。"
                     cancelReply()
+                    if error as? LocalFailure == .reloadRequired {
+                        readingTable = false
+                        phase = .reloadRequired
+                    }
                 }
             } onCancel: { work.cancel() }
         }

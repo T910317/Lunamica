@@ -54,8 +54,9 @@ bool detect_mil_layout(const std::string& mlmodelc_dir,
                        bool& out_conv4d,
                        uint32_t* out_out_channels = nullptr);
 
-// Advances `shared_event.signaledValue` monotonically to at least `val` under `mtx`.
-void monotonic_signal_shared_event(id shared_event, uint64_t val, std::mutex& mtx) noexcept;
+// A producer may have already published the value when its setter threw.
+// Recheck under the same lock. Return false if publication cannot be confirmed.
+bool monotonic_signal_shared_event(id shared_event, uint64_t val, std::mutex& mtx) noexcept;
 
 // Safe UTF-8 extractors for NSError* and NSException*.
 std::string ane_ns_err_str(id err, const char* fallback = "unknown error");

@@ -34,10 +34,10 @@ def offline(root):
         before = time.monotonic()
         p = subprocess.run([executable, verb, "fixture", "--model-name", "lunamica-qwen4",
                             "--host", host, "--port", "8089"], cwd=root, env=env, timeout=4)
-        expected = 124 if case == "hang" else 0
+        expected = {"hang": 124, "watch-hang": 125}.get(case, 0)
         assert p.returncode == expected, (case, changes, p.returncode)
         if expected:
-            assert time.monotonic() - before >= 0.19, "deadline fired before grace"
+            assert time.monotonic() - before >= (0.19 if expected == 124 else 0.47), "deadline fired before grace"
 
     for case in ("hang", "active", "idle", "no-writer", "gone", "reuse", "again",
                  "published", "revoked", "late-enable", "unbounded"):
@@ -53,6 +53,18 @@ def offline(root):
     run("disabled", verb="run")
     run("disabled", host="0.0.0.0")
     print("PASS local projection deadline, stale generation, drain, scope and PID guards")
+    for k in ("LUNAMICA_HT35", "LUNAMICA_HT35_PROJ_WORKERS", "LUNAMICA_HT35_LOCAL_DEADLINE"):
+        base.pop(k)
+    base.update(LUNAMICA_LOCAL_ANE_PID="self", LUNAMICA_MIXED_ANE="1")
+    for case in ("hang", "gone", "released", "done", "revoked", "late", "unwind"):
+        run("watch-" + case)
+    for key, value in [("LUNAMICA_LOCAL", "0"), ("LUNAMICA_MIXED_ANE", None),
+                       ("LUNAMICA_LOCAL_ANE_PID", None), ("LUNAMICA_LOCAL_ANE_PID", "0")]:
+        run("watch-disabled", **{key: value})
+    run("watch-disabled", executable=other)
+    run("watch-disabled", verb="run")
+    run("watch-disabled", host="0.0.0.0")
+    print("PASS pair/triple prefill watchdog, healthy, stale, late-release and process guards")
 
 
 def build(probe):
@@ -85,6 +97,10 @@ def check(probe, root):
                    for line in proc.stderr.splitlines() if line.startswith("[ht35-proj] ")]
         if width is None:
             assert not batches
+            assert "[qwen4-stall] lanes=3 cb=12/30" in proc.stderr
+            assert "[qwen4-stall] slot=2 writer=1 layer=0 kind=2" in proc.stderr
+            assert "PASS async cancellation" in proc.stdout and "1 pack runs still in flight" in proc.stderr, proc
+            print(proc.stdout.strip())
             continue
         assert len(batches) == 8 and "PASS projection" in proc.stdout, proc
         for t in batches:
