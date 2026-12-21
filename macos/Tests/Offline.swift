@@ -249,7 +249,25 @@ struct Offline {
         print("PASS solve opt-in, lookup isolation, fragmented answer, history, empty limit, stop and retirement")
     }
 
+    static func manualPaths() throws {
+        let model = "/Model data/繁體 日文 $MODEL 'A' %20"
+        let patch = "/Other data/v3.2 (copy)"
+        let path = try LaunchOptions.manualFolder(model + "/\r\n")
+        try check(path == model, "model path changed")
+        let options = LaunchOptions(model: path, adapter: try LaunchOptions.manualFolder(patch))
+        let args = try options.arguments()
+        try check(Array(args.prefix(5)) == ["local", "--model", model, "--adapter", patch],
+                  "two paths must remain separate literal arguments")
+        for input in ["", "/", "//example/folder", "/../bad", "/a/./b", "relative", "~/Name",
+                      "/a\n/b", "/a\0/b", "file:///folder", "https://example.org", "/a\tb",
+                      "/" + String(repeating: "a", count: 1024)] {
+            try rejects("malformed manual path") { _ = try LaunchOptions.manualFolder(input) }
+        }
+        print("PASS manual path selection, Unicode, literal arguments and invalid input")
+    }
+
     @MainActor static func main() async throws {
+        try manualPaths()
         try await files()
         try endpointProof()
         try solving()

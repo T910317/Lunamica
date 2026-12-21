@@ -52,6 +52,13 @@ private extension Color {
 
 private struct Sidebar: View {
     @EnvironmentObject private var run: Runtime
+    @State private var pathTarget: PathTarget?
+
+    private struct PathTarget: Identifiable {
+        let title: String
+        let adapter: Bool
+        var id: Bool { adapter }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -147,6 +154,57 @@ private struct Sidebar: View {
         }
         .background(.regularMaterial)
         .onAppear { run.inspect() }
+        .sheet(item: $pathTarget) { target in
+            PathEditor(target: target, path: target.adapter ? run.options.adapter : run.options.model)
+        }
+    }
+
+    private struct PathEditor: View {
+        @EnvironmentObject private var run: Runtime
+        @Environment(\.dismiss) private var dismiss
+        let target: PathTarget
+        @State var path: String
+        @State private var message = ""
+        @FocusState private var editing: Bool
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("\(target.title)資料夾路徑").font(.headline)
+                Text("在 Finder 選取資料夾，按 ⌥⌘C 複製完整路徑，再貼到下方。")
+                    .foregroundStyle(.secondary)
+                TextField("完整路徑", text: $path)
+                    .accessibilityLabel("\(target.title)資料夾路徑")
+                    .focused($editing)
+                    .disabled(run.phase != .idle)
+                    .onChange(of: path) { _, _ in message = "" }
+                    .onSubmit { apply() }
+                if !message.isEmpty {
+                    Text(message).font(.callout).foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Spacer()
+                    Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("套用") { apply() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(run.phase != .idle)
+                }
+            }
+            .padding(20)
+            .frame(width: 460)
+            .onAppear { editing = true }
+        }
+
+        private func apply() {
+            guard run.phase == .idle else { return }
+            do {
+                try run.useFolderPath(path, adapter: target.adapter)
+                dismiss()
+            } catch {
+                message = error.localizedDescription
+                editing = true
+            }
+        }
     }
 
     private var modeDescription: String {
@@ -177,10 +235,16 @@ private struct Sidebar: View {
         let required = adapter && run.options.mode == .ane
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Text(title).fontWeight(.medium)
+                Text(title).fontWeight(.medium).fixedSize()
                 Text(adapter ? (required ? "必選" : "選填") : "Qwen4 MoE")
                     .font(.caption).foregroundStyle(.secondary)
-                Spacer()
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                Spacer(minLength: 2)
+                Button("輸入路徑") {
+                    pathTarget = PathTarget(title: title, adapter: adapter)
+                }
+                .buttonStyle(.link).font(.caption).fixedSize()
+                .accessibilityLabel("輸入\(title)資料夾路徑")
                 if !path.isEmpty {
                     Button("移除") {
                         if adapter { run.clearAdapter() } else { run.clearModel() }

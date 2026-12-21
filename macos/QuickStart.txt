@@ -1,4 +1,4 @@
-Lunamica　0.2.0-beta.1 (206) · 試用候選版
+Lunamica　0.2.0-beta.1 (207) · 試用候選版
 讓每個人都玩得起 Local AI。
 
 適用 Apple Silicon、macOS 15 以上。程式已編譯好，無須安裝 Python、Rust、Xcode 或其他推理引擎。
@@ -16,6 +16,9 @@ Lunamica　0.2.0-beta.1 (206) · 試用候選版
 第一次開啟
 1. 解壓縮後打開 Lunamica.app。可以把整個 App 移到「應用程式」再開啟。
 2. 選取含 config.json、tokenizer.json 和所有 .safetensors 的模型資料夾，等候檢查。
+   如果「選擇」按鈕不能按，回到 Finder 選取資料夾，按 ⌥⌘C 複製完整路徑。
+   在 App 的「MLX 模型」或「v3.2 繁中補丁」旁按「輸入路徑」，貼上後按「套用」。
+   設定路徑只會檢查檔案，啟動前請核對模型和補丁。
 3. 原版 4-bit 選 GPU 並留空補丁。混合 6/8-bit 可選取含 adapter_config.json 及
    adapter_model.safetensors 的 v3.2 補丁目錄。若模型在外接磁碟，請保持連接。
 4. 先用 GPU、32K，按「啟動引擎」，等到顯示「運作中」再輸入問題。啟動時需載入權重，

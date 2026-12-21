@@ -85,6 +85,22 @@ struct LaunchOptions: Equatable, Sendable {
     }
     var displayModel: String { URL(fileURLWithPath: model).lastPathComponent }
 
+    // A Finder path is a literal argument. Never expand shell syntax or parse it as a URL.
+    // Keep disk checks in the existing asynchronous inspection and launch preflight.
+    static func manualFolder(_ input: String) throws -> String {
+        var path = input.trimmingCharacters(in: .newlines)
+        guard path.hasPrefix("/"), !path.hasPrefix("//"), path.utf8.count < 1024,
+              !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            throw LocalFailure.message("請貼上以 / 開頭的單一資料夾路徑，不需加引號。")
+        }
+        if path.last == "/" { path.removeLast() }
+        guard !path.isEmpty, !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else {
+            throw LocalFailure.message("請指定存放模型或補丁的資料夾。")
+        }
+        return path
+    }
+
+
     mutating func restoreBaseline() {
         mode = .baseline
         documents = false
@@ -336,12 +352,24 @@ final class Runtime: ObservableObject {
         panel.prompt = "選擇"
         panel.treatsFilePackagesAsDirectories = true
         guard panel.runModal() == .OK, let url = panel.url, url.isFileURL else { return }
-        if adapter { options.adapter = url.path }
-        else if options.model != url.path {
+        chooseFolder(url.path, adapter: adapter)
+    }
+
+    func useFolderPath(_ input: String, adapter: Bool) throws {
+        guard phase == .idle, !quitting else {
+            throw LocalFailure.message("請先停止引擎再變更資料夾。")
+        }
+        chooseFolder(try LaunchOptions.manualFolder(input), adapter: adapter)
+    }
+
+    private func chooseFolder(_ path: String, adapter: Bool) {
+        guard phase == .idle, !quitting else { return }
+        if adapter { options.adapter = path }
+        else if options.model != path {
             readingTable = false
             lookup = TableLookup()
             clear()
-            options.model = url.path
+            options.model = path
         }
         rememberFolders()
     }
