@@ -660,11 +660,24 @@ bool Qwen4Model::capture_ram_snapshot(const std::vector<int>& tokens, const std:
             MemoryGovernor::instance().pressure() == MemoryPressureLevel::NORMAL;
         auto quota = mi::document_budget(retain ? depth : 1, Impl::MAX_RAM_SNAPSHOTS,
                                          extra_budget, I.ctx_limit, I.pos);
-        const bool move_old = retain && I.edit_snapshot.valid &&
+        const char* wave = std::getenv("LUNAMICA_DOCUMENT_WAVE");
+        const int revised = retain && depth == 4 && wave && !std::strcmp(wave, "1")
+            ? mi::revised_document_slot(I.ram_snapshots, I.edit_snapshot, I.prior_documents,
+                                        tokens, I.rope_delta, quota) : -1;
+        if (revised >= 0) {
+            const auto& old = revised ? I.prior_documents[size_t(revised - 1)] : I.edit_snapshot;
+            mi::remember_replaced_parents(I.superseded_parents, I.ram_snapshots, old);
+        }
+        const bool move_old = revised != 0 && retain && I.edit_snapshot.valid &&
             mi::edit_has_parent(I.ram_snapshots, I.edit_snapshot) && quota.reserve(I.edit_snapshot.position);
         size_t kept = 0;
-        for (auto& entry : I.prior_documents) {
+        for (size_t i = 0; i < I.prior_documents.size(); ++i) {
+            auto& entry = I.prior_documents[i];
             if (!entry.valid) continue;
+            if (revised == int(i + 1)) {
+                I.discard_side(entry, "revised-document");
+                continue;
+            }
             if (!retain || !mi::edit_has_parent(I.ram_snapshots, entry) || !quota.reserve(entry.position)) {
                 I.discard_side(entry, retain ? "retention-budget-or-parent" : "rotation-off");
                 continue;
@@ -682,7 +695,7 @@ bool Qwen4Model::capture_ram_snapshot(const std::vector<int>& tokens, const std:
                 std::fprintf(stderr, "[document-depth] requested=%d retained=%zu\n", depth, kept + 1);
             }
         }
-        if (I.edit_snapshot.valid) I.discard_edit_snapshot();
+        if (I.edit_snapshot.valid) I.discard_edit_snapshot(revised == 0 ? "revised-document" : "clear");
     } else {
         const size_t candidate = mi::state_bank::select_capture_slot(
             I.ram_snapshots, max_slots_by_budget, [](const Impl::RamSnapshot& s) { return s.valid; });
@@ -693,7 +706,8 @@ bool Qwen4Model::capture_ram_snapshot(const std::vector<int>& tokens, const std:
             mi::document_slots(std::getenv("LUNAMICA_DOCUMENT_PAIR"), std::getenv("LUNAMICA_DOCUMENT_SLOTS")) == 4) {
             if (const char* option = std::getenv("LUNAMICA_DOCUMENT_PARENTS"); option && !std::strcmp(option, "1")) {
                 const size_t chosen = mi::retain_one_parent(I.ram_snapshots, target_idx, I.edit_snapshot,
-                                                          I.prior_documents, tokens, I.rope_delta);
+                                                          I.prior_documents, tokens, I.rope_delta,
+                                                          I.superseded_parents);
                 if (chosen != target_idx) {
                     if (const char* v = std::getenv("MM_NIGHT_TRACE"); v && !std::strcmp(v, "1"))
                         std::fprintf(stderr, "[document-parents] original=%zu chosen=%zu\n", target_idx, chosen);
@@ -1056,6 +1070,7 @@ void Qwen4Model::clear_ram_snapshots() {
         I.mtp_pool.release_pages(s.mtp_page_slots);
     }
     I.ram_snapshots.clear();
+    I.superseded_parents = {};
     if (I.kv_pool.total_token_capacity() > 8192u) I.trim_empty_kv_slabs(1u, /*is_mtp=*/false);
     if (I.mtp.on && I.mtp_pool.total_token_capacity() > 8192u) I.trim_empty_kv_slabs(1u, /*is_mtp=*/true);
 }

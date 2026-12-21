@@ -1067,6 +1067,124 @@ void test_wave5a_state_radix_and_io() {
 
 // Exercise the real stream writer/decoder without an inference backend. A forced
 // call with plain text must stay private while the client can still detect progress.
+void test_document_replacement() {
+    struct Text {
+        int position;
+        std::vector<int> tokens;
+        int rope_delta = 0;
+        bool valid = true;
+        uint64_t transient = 0;
+        std::vector<uint64_t> image_hashes{};
+        int pin_priority = 1;
+        uint64_t last_used_seq = 0;
+        mi::SnapshotHold hold{};
+    };
+    constexpr int length = 16320;
+    constexpr int full = 4 * (length + 256);
+    auto doc = [](int key) { return Text{length, std::vector<int>(length, key)}; };
+    auto current = doc(1);
+    std::array<Text, 3> previous{doc(2), doc(3), doc(4)};
+    std::vector<Text> ring{current, previous[0], previous[1], previous[2]};
+    for (auto& r : ring) {
+        r.tokens.push_back(8);
+        ++r.position;
+    }
+    auto edited = doc(3).tokens;
+    edited[9000] = 9;
+    const auto target = [&](int ctx = full, int budget = 10) {
+        return mi::revised_document_slot(ring, current, previous, edited, 0,
+                                         mi::document_budget(4, 6, budget, ctx, length));
+    };
+    check(target() == 2, "full_wave_prefers_edited_version_over_unrelated_lru");
+    check(target(full-1) == -1 && target(full, 9) == -1, "edited_wave_cannot_expand_budget");
+    auto query = edited;
+    query.push_back(10);
+    check(!mi::edit_matches(previous[1], query, false), "edit_hint_cannot_authorize_cache_hit");
+    previous[0].valid = false;
+    check(target() == -1, "partial_document_set_keeps_rotation");
+    previous[0].valid = true;
+    previous[2].image_hashes.push_back(1);
+    check(target() == -1, "image_wave_keeps_rotation");
+    previous[2].image_hashes.clear();
+    previous[2].rope_delta = 1;
+    check(target() == -1, "rope_wave_keeps_rotation");
+    previous[2].rope_delta = 0;
+    ring[3].transient = 1;
+    check(target() == -1, "missing_parent_keeps_rotation");
+    ring[3].transient = 0;
+    edited[9000] = 3;
+    check(target() == -1, "duplicate_wave_has_no_replacement");
+    edited[4096] = 7;
+    check(target() == -1, "early_divergence_keeps_rotation");
+    edited[4096] = 3;
+    edited[9000] = 9;
+    previous[0] = doc(3);
+    previous[0].tokens[10000] = 77;
+    ring[1].tokens = previous[0].tokens;
+    ring[1].tokens.push_back(8);
+    check(target() == -1, "ambiguous_wave_keeps_rotation");
+    ring[1].tokens = doc(2).tokens;
+    ring[1].tokens.push_back(8);
+    int correct = 0;
+    std::array<int, 4> order{1, 2, 3, 4};
+    do {
+        std::array<int, 4> next{1, 2, 3, 4};
+        do {
+            current = doc(order[3]);
+            for (size_t i = 0; i < 3; ++i) previous[i] = doc(order[2-i]);
+            auto locate = [&](int id) {
+                if (current.tokens.front() == id) return 0;
+                for (int i = 0; i < 3; ++i) if (previous[i].tokens.front() == id) return i + 1;
+                return -1;
+            };
+            for (auto key : next) {
+                int slot = locate(key);
+                if (key == 3) {
+                    if (slot >= 0 && target() == slot) ++correct;
+                    break;
+                }
+                if (slot > 0) mi::promote_document(current, previous, size_t(slot-1));
+            }
+        } while (std::next_permutation(next.begin(), next.end()));
+    } while (std::next_permutation(order.begin(), order.end()));
+    check(correct == 576, "edited_wave_all_cold_and_lookup_permutations", correct);
+
+    // A->B->D->C, then two edits of C. Ordinary slots contain the
+    // unique parents A, B, D and three parents of superseded C versions.
+    auto parent = [](Text v, int seq) {
+        v.tokens.push_back(seq);
+        ++v.position;
+        v.last_used_seq = seq;
+        return v;
+    };
+    current = doc(3);
+    previous = {doc(1), doc(2), doc(4)};
+    auto first = current;
+    first.tokens[9000] = 9;
+    auto second = first;
+    second.tokens[9000] = 10;
+    ring = {parent(previous[0], 1), parent(previous[1], 2), parent(current, 3),
+            parent(current, 4), parent(previous[2], 5), parent(first, 6)};
+    auto incoming = parent(second, 7);
+    mi::SupersededParents superseded{};
+    auto choose = [&] {
+        return mi::retain_one_parent(ring, 0, second, previous, incoming.tokens, 0, superseded);
+    };
+    check(choose() == 0, "unknown_parent_cannot_be_evicted_in_place_of_another");
+    mi::remember_replaced_parents(superseded, ring, current);
+    mi::remember_replaced_parents(superseded, ring, first);
+    check(choose() == 2, "repeated_edit_reuses_parent_of_a_superseded_version");
+    ring[2].last_used_seq = 13;
+    check(choose() == 3, "access_invalidates_replacement_hint");
+    ring[3].pin_priority = 2;
+    check(choose() == 5, "priority_beats_replacement_hint");
+    ring[5].hold.readers = 1;
+    check(choose() == 0, "do_not_redirect_around_a_held_slot");
+    ring[5].hold.readers = 0;
+    ring[5].last_used_seq = 16;
+    check(choose() == 0, "never_reinterpret_stale_slot_as_a_document");
+}
+
 void test_held_tool_stream(const mi::Tokenizer& tok) {
     class PlainText final : public mi::Model {
         mi::ModelInfo meta;
@@ -1077,9 +1195,11 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
         enum class Fault { None, Drained, Stuck };
         Fault fault = Fault::None;
         bool retired = false, fail_cleanup = false;
-        std::atomic<int>* retire_while_queued = nullptr;
+        std::atomic<int>* observed_polls = nullptr;
+        std::atomic<bool>* retire_while_queued = nullptr;
         bool reload_required() const noexcept override {
-            return retire_while_queued ? retire_while_queued->fetch_add(1) > 0 : retired;
+            if (observed_polls) observed_polls->fetch_add(1);
+            return retire_while_queued ? retire_while_queued->load() : retired;
         }
         int restore_best_ram_snapshot(const std::vector<int>&, std::vector<int>&,
                                       const std::vector<uint64_t>&, std::vector<uint64_t>*) override {
@@ -1158,18 +1278,34 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
     cfg.enable_keep_warm = false;
     {
         mi::server_detail::ServerState shared(stub, tok, cfg, cfg.model_id);
-        std::atomic<int> polls{0};
-        stub.retire_while_queued = &polls;
-        std::unique_lock held(shared.infer_mtx);
-        auto waiter = std::async(std::launch::async, [&] {
-            return shared.wait_for_inference().owns_lock();
-        });
-        const auto status = waiter.wait_for(std::chrono::seconds(2));
-        held.unlock(); // never leave a failed assertion waiting on a thread
-        const auto acquired = waiter.get();
-        stub.retire_while_queued = nullptr;
-        check(status == std::future_status::ready && !acquired && polls.load() >= 2,
-              "retirement_interrupts_already_queued_request");
+        for (bool retire : {true, false}) {
+            std::atomic<int> polls{0};
+            std::atomic<bool> stopped{false};
+            stub.observed_polls = &polls;
+            stub.retire_while_queued = &stopped;
+            std::unique_lock held(shared.infer_mtx);
+            auto waiter = std::async(std::launch::async, [&] {
+                return shared.wait_for_inference().owns_lock();
+            });
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+            while (polls.load() < 3 && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            const bool blocked = polls.load() >= 3 &&
+                waiter.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout;
+            stopped.store(retire);
+            const auto status = waiter.wait_for(std::chrono::milliseconds(retire ? 2000 : 15));
+            held.unlock(); // never leave a failed assertion waiting on a thread
+            const auto acquired = waiter.get();
+            stub.retire_while_queued = nullptr;
+            stub.observed_polls = nullptr;
+            if (retire) {
+                check(blocked && status == std::future_status::ready && !acquired,
+                      "retirement_interrupts_already_queued_request");
+            } else {
+                check(blocked && status == std::future_status::timeout && acquired,
+                      "healthy_request_waits_across_poll_intervals");
+            }
+        }
         check(shared.wait_for_inference().owns_lock(), "ordinary_model_lock_granted");
     }
     const std::string beat = ": keep-alive\n\n";
@@ -2094,6 +2230,7 @@ void test_lfm3_chat_template_and_fsm() {
 
 int main() {
     test_qwen4_chat_prefix();
+    test_document_replacement();
     test_dense_cache_markers();
     test_qwen4_chat_tools();
     test_fc_registry_unique();

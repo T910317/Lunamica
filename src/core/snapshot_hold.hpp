@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -162,13 +163,59 @@ bool edit_matches(const Slot& edit, const Tokens& target, bool images) noexcept 
            edit.tokens.size() < target.size() && std::equal(edit.tokens.begin(), edit.tokens.end(), target.begin());
 }
 
+// The oldest document can still be waiting in the same wave. For a full
+// four-slot set only, prefer replacing a unique similar version when all
+// three other entries would fit. This is an eviction hint only. Restores
+// always check the complete prefix and parent, including all edited tokens.
+template<class Ring, class Slot, class Array, class Tokens>
+int revised_document_slot(const Ring& ring, const Slot& current, const Array& prior,
+                          const Tokens& incoming, int rope, DocumentBudget room) noexcept {
+    constexpr size_t anchor = 8192;
+    if (prior.size() != 3 || room.left != 3 || incoming.size() <= anchor) return -1;
+    int same = -1;
+    for (int i = 0; i < 4; ++i) {
+        const auto& entry = i ? prior[i - 1] : current;
+        if (!entry.valid || entry.position <= 0 || size_t(entry.position) != incoming.size() ||
+            entry.tokens.size() != incoming.size() || entry.rope_delta != rope ||
+            !entry.image_hashes.empty() || entry.transient) return -1;
+        if (!std::equal(incoming.begin(), incoming.begin() + anchor, entry.tokens.begin())) continue;
+        if (same >= 0 || entry.tokens == incoming) return -1;
+        same = i;
+    }
+    if (same < 0) return -1;
+    for (int i = 0; i < 4; ++i) {
+        const auto& entry = i ? prior[i - 1] : current;
+        if ((i != same && !room.reserve(entry.position)) || !edit_has_parent(ring, entry)) return -1;
+    }
+    return same;
+}
+
+// Keep only the use sequence of a positively identified old parent.
+// Touching or recycling the ordinary slot automatically invalidates it.
+using SupersededParents = std::array<uint64_t, 6>;
+
+template<class Ring, class Slot>
+void remember_replaced_parents(SupersededParents& tags, const Ring& ring, const Slot& old) noexcept {
+    if (ring.size() != tags.size() || !old.valid || !old.image_hashes.empty() ||
+        old.position <= 0 || size_t(old.position) != old.tokens.size()) return;
+    for (size_t i = 0; i < ring.size(); ++i) {
+        const auto& s = ring[i];
+        if (s.valid && !s.transient && !s.hold.readers && s.pin_priority == 1 &&
+            s.rope_delta == old.rope_delta && s.position > old.position &&
+            s.position - old.position <= 256 && size_t(s.position) == s.tokens.size() &&
+            s.image_hashes.empty() && edit_matches(old, s.tokens, false))
+            tags[i] = s.last_used_seq;
+    }
+}
+
 // An optional tie-break for four rotating documents. Each short turn can
 // have two ordinary snapshots (N-1 and post-reply), but the ring holds six.
 // Only prefer a redundant parent over a sole one. Never evict unrelated
 // chat or a higher-priority entry. Failure returns the original choice.
 template<class Ring, class Slot, class Array, class Tokens>
 size_t retain_one_parent(const Ring& ring, size_t selected, const Slot& current,
-                         const Array& prior, const Tokens& incoming, int rope) noexcept {
+                         const Array& prior, const Tokens& incoming, int rope,
+                         const SupersededParents& superseded = {}) noexcept {
     if (selected >= ring.size() || ring.size() != 6 || prior.size() != 3 ||
         ring[selected].pin_priority != 1 || !current.valid) return selected;
     for (const auto& s : prior) if (!s.valid) return selected;
@@ -201,7 +248,8 @@ size_t retain_one_parent(const Ring& ring, size_t selected, const Slot& current,
     if (!needed(selected)) return selected;
     size_t best = ring.size();
     for (size_t i = 0; i < ring.size(); ++i) {
-        if (!refs[i] || ring[i].pin_priority != 1 || needed(i)) continue;
+        const bool replaced = superseded[i] && superseded[i] == ring[i].last_used_seq;
+        if ((!refs[i] && !replaced) || ring[i].pin_priority != 1 || needed(i)) continue;
         if (best == ring.size() || ring[i].last_used_seq < ring[best].last_used_seq) best = i;
     }
     return best == ring.size() ? selected : best;

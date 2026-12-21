@@ -337,6 +337,7 @@ struct Qwen4Model::Impl {
     // Bounded alternative documents, newest first. The owner, pages and
     // pending blit move together under infer_mtx. No ordinary chat entries.
     std::array<RamSnapshot, 3> prior_documents;
+    mi::SupersededParents superseded_parents{};
     bool has_prior() const noexcept {
         for (const auto& s : prior_documents) if (s.valid) return true;
         return false;
