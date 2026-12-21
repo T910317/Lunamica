@@ -1,17 +1,21 @@
-Lunamica　0.2.0-alpha.2
+Lunamica　0.2.0-beta.1 · 試用候選版
 讓每個人都玩得起 Local AI。
 
 適用 Apple Silicon、macOS 15 以上。程式已編譯好，無須安裝 Python、Rust、Xcode 或其他推理引擎。
-本包只含程式，請自備相容的 Qwen4 MoE MLX 模型。要用繁中補丁，另備相容的輸出層 PEFT。
+本包只含程式，請自備相容的 Qwen4 MoE MLX 模型。要用繁中補丁，另備相容的 v3.2 輸出層 PEFT。
+模型、補丁都留在原資料夾。程式不會幫你下載、改寫或轉檔。
 
 選模型前先看容量
 測過的 mlx-community/Qwen4-35B-A3B-4bit 權重分片合計約 29.95 GiB，
 混合 6/8-bit g64 的版本約 43.82 GiB。這是實測檔案大小，無法當作最低記憶體需求。
-35B 實測使用 128 GiB 的 M4 Max。系統、引擎和長上下文都需要額外空間。
+35B 實測使用 128 GiB 的 M4 Max。App 會列出分片總量與一份滿窗 KV16 的估算。
+系統、運算暫存、快照與其他程式都另占空間。估算未超過 RAM 也可能載入失敗。
+同樣標示 6-bit，純 6-bit 和混合 6/8-bit 的輸出層不同。啟動時會核對實際權重。
+純 6-bit、純 8-bit、GGUF 及 Gemma 4 均不在本版 App 的支援範圍。
 
 第一次開啟
 1. 解壓縮後打開 Lunamica.app。可以把整個 App 移到「應用程式」再開啟。
-2. 選取含 config.json、tokenizer.json 和 .safetensors 的模型資料夾。
+2. 選取含 config.json、tokenizer.json 和所有 .safetensors 的模型資料夾，等候檢查。
 3. 原版 4-bit 選 GPU 並留空補丁。混合 6/8-bit 可選取含 adapter_config.json 及
    adapter_model.safetensors 的 v3.2 補丁目錄。若模型在外接磁碟，請保持連接。
 4. 先用 GPU、32K，按「啟動引擎」，等到顯示「運作中」再輸入問題。啟動時需載入權重，
@@ -20,7 +24,7 @@ Lunamica　0.2.0-alpha.2
 
 關於首次開啟的提示
 這是本機簽章的預覽版，沒有 Apple Developer ID 簽章或公證。
-請先確認檔案來自 T910317/Lunamica 的 GitHub Releases，並核對該版 SHA-256。
+請先核對交付來源與附帶的 SHA-256。正式下載以 T910317/Lunamica 的 Releases 為準。
 若 macOS 阻擋開啟，僅在確認來源可信後，依 Apple 說明在「系統設定」的
 「隱私權與安全性」處理這個 App 的提示。請勿停用全機安全機制。
 https://support.apple.com/zh-tw/guide/mac-help/mh40616/mac
@@ -36,7 +40,12 @@ https://support.apple.com/zh-tw/guide/mac-help/mh40616/mac
 ．只提供本機 API，預設 http://127.0.0.1:8089/v1，模型名稱 lunamica-qwen4。
   同一台 Mac 的其他程式也可以連線。請在可信任的環境使用，退出 App 會停止服務。
 
-使用說明、驗收結果與限制
-https://github.com/T910317/Lunamica/releases/tag/v0.2.0-alpha.2
+中斷、更新與回退
+．按「停止」中斷回答後，仍能複製已收到的文字。這一輪不會跟著下一題送出。
+  等候回覆時若已輸入下一題，草稿會保留。遇到長度限制請縮短輸入或另開對話。
+．更新前先結束舊版，留好原本的 App 和模型。將新版解壓到另一個資料夾再打開。
+  兩版共用先前選取的資料夾，啟動前請確認模型及補丁。不要同時啟動兩版引擎。
+．需要退回時，結束本版，打開原本的 App，重選原模型與補丁。
+  上一版可到 https://github.com/T910317/Lunamica/releases/tag/v0.2.0-alpha.2 取得。
 
 App 內 Contents/Resources/ 保留授權文件與必要聲明。

@@ -15,7 +15,13 @@ struct Offline {
         throw Failure(test: name)
     }
 
-    static func files() throws {
+    static func rejects(_ name: String, mentioning text: String, _ test: () throws -> Void) throws {
+        do { try test() }
+        catch LocalFailure.message(let reason) where reason.contains(text) { return }
+        throw Failure(test: name)
+    }
+
+    @MainActor static func files() async throws {
         let fm = FileManager.default
         let temp = ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()
         let dir = URL(fileURLWithPath: temp, isDirectory: true)
@@ -29,16 +35,85 @@ struct Offline {
 
         var pick = LaunchOptions(model: model.path)
         try rejects("missing weights") { try pick.validateFiles() }
+        let gguf = model.appendingPathComponent("model.gguf")
+        try Data().write(to: gguf)
+        try rejects("GGUF", mentioning: "GGUF") { try pick.validateFiles() }
+        try fm.removeItem(at: gguf)
         // File presence only. No tensor data, no model load and no socket operations.
         try Data("{}".utf8).write(to: model.appendingPathComponent("tokenizer.json"))
-        let empty = dir.appendingPathComponent("empty")
-        try Data().write(to: empty)
-        try fm.createSymbolicLink(at: model.appendingPathComponent("model.safetensors"), withDestinationURL: empty)
+        let blob = dir.appendingPathComponent("blob")
+        try Data(count: 1024).write(to: blob)
+        try fm.createSymbolicLink(at: model.appendingPathComponent("model.safetensors"), withDestinationURL: blob)
         let config = model.appendingPathComponent("config.json")
         try Data("invalid".utf8).write(to: config)
         try rejects("invalid config") { try pick.validateFiles() }
-        try Data(#"{"quantization":{"bits":4}}"#.utf8).write(to: config)
-        try pick.validateFiles()
+        func writeConfig(_ json: String) throws { try Data(json.utf8).write(to: config) }
+        for family in ["gemma4", "gemma4_text"] {
+            try writeConfig(#"{"model_type":"\#(family)"}"#)
+            try rejects("research only", mentioning: "Gemma 4 E2B") { try pick.validateFiles() }
+        }
+        for bad in [#"{}"#, #"{"model_type":"qwen3_5"}"#,
+                    #"{"model_type":"qwen4_moe","text_config":{"model_type":"lfm3"}}"#] {
+            try writeConfig(bad)
+            try rejects("unsupported family", mentioning: "Qwen4 MoE") { try pick.validateFiles() }
+        }
+        try writeConfig(#"{"model_type":"qwen4_moe"}"#)
+        try check(try pick.validateFiles().format == .undeclared, "legacy layout deferred to engine")
+        let q4 = #"{"model_type":"qwen4_moe","quantization":{"bits":4,"group_size":64}}"#
+        try writeConfig(q4)
+        let state = Runtime()
+        state.options = LaunchOptions(model: dir.path)
+        let obsolete = state.inspect()
+        state.options = pick
+        await state.inspect()?.value
+        await obsolete?.value
+        guard case .ready(let current) = state.selection, current.format == .q4 else {
+            throw Failure(test: "older selection overwrote the new one")
+        }
+        let report = try pick.validateFiles()
+        try check(report.format == .q4 && report.shards == 1 && report.weightBytes == 1024, "Q4 size follows symlink")
+        try check(report.kvBytes(contextK: 32) == 671_088_640 && report.kvBytes(contextK: 192) == 4_026_531_840,
+                  "KV16, ten full-attention layers, two KV heads, 256 dimensions")
+        let estimate = try ModelPreview(format: .q4, weightBytes: 30 << 30, shards: 7, text: [:])
+        try check(estimate.share(contextK: 32, physical: 32 << 30) == 30.625 / 32 &&
+                  estimate.share(contextK: 192, physical: 32 << 30) > 1, "advisory uses RAM and selected window")
+        try check(estimate.kvBytes(contextK: Int.max) == estimate.kvBytes(contextK: 192), "bounded estimate")
+        for bits in [2, 3, 5, 8] {
+            try rejects("unsupported bits") { try pick.validateQuantization(["quantization": ["bits": bits]]) }
+        }
+        try rejects("bad Q4 mode") { try pick.validateQuantization(["quantization": ["bits": 4, "mode": "mxfp4"]]) }
+        try rejects("bad Q4 group") { try pick.validateQuantization(["quantization": ["bits": 4, "group_size": 32]]) }
+        try rejects("non-MLX Q4") { try pick.validateQuantization(["quantization_config": ["bits": 4, "quant_method": "gptq"]]) }
+        try pick.validateQuantization(["quantization": ["bits": 4, "quant_method": "mlx"]])
+        try rejects("bad nested quantization") {
+            try pick.validateQuantization(["text_config": ["quantization": ["bits": 6, "group_size": 64]]])
+        }
+        try rejects("conflicting text_config") {
+            try pick.validateQuantization(["quantization": ["bits": 4], "text_config": ["quantization": ["bits": 8]]])
+        }
+        let index = model.appendingPathComponent("model.safetensors.index.json")
+        try Data(count: 2048).write(to: model.appendingPathComponent("model-mtp.safetensors"))
+        try check(try pick.validateFiles().weightBytes == 1024, "unindexed draft ignored")
+        for invalid in [#"{}"#, #"{"weight_map":{"a":"../blob.safetensors"}}"#,
+                        #"{"weight_map":{"a":"missing.safetensors"}}"#] {
+            try Data(invalid.utf8).write(to: index)
+            try rejects("incomplete or unsafe index") { try pick.validateFiles() }
+        }
+        let part = model.appendingPathComponent("part.safetensors")
+        let map = #"{"weight_map":{"a":"model.safetensors","b":"model.safetensors","c":"part.safetensors"}}"#
+        try Data(map.utf8).write(to: index)
+        try Data(count: 16).write(to: part)
+        let indexed = try pick.validateFiles()
+        try check(indexed.shards == 2 && indexed.weightBytes == 1040, "unique indexed files only")
+        try Data().write(to: part)
+        try rejects("truncated after selection") { try pick.validateFiles() }
+        await state.inspect()?.value
+        guard case .invalid = state.selection else { throw Failure(test: "stale preview after removing a shard") }
+        state.options = LaunchOptions()
+        await state.inspect()?.value
+        guard case .empty = state.selection else { throw Failure(test: "cleared preview") }
+        try fm.removeItem(at: index)
+        try fm.removeItem(at: part)
         try pick.validateQuantization([:]) // GPU without a patch defers unknown metadata to the engine.
         pick.adapter = patch.path
         try rejects("4-bit with PEFT") { try pick.validateFiles() }
@@ -57,19 +132,36 @@ struct Offline {
         try rejects("bad layer") {
             try pick.validateQuantization(["quantization": ["bits": 6, "group_size": 64, "layer": ["bits": 8]]])
         }
-        let mixed = #"{"quantization_config":{"bits":6,"group_size":64,"layer":{"mode":"affine","bits":8,"group_size":64}}}"#
+        let mixed = """
+        {"model_type":"qwen4_moe_text","text_config":{"model_type":"qwen4_moe","num_hidden_layers":2,
+        "layer_types":["linear_attention","indexed_attention"],"max_position_embeddings":32768},
+        "quantization_config":{"bits":6,"group_size":64,"layer":{"mode":"affine","bits":8,"group_size":64}}}
+        """
         try Data(mixed.utf8).write(to: config)
         try rejects("missing adapter") { try pick.validateFiles() }
         let adapterConfig = patch.appendingPathComponent("adapter_config.json")
-        try Data().write(to: patch.appendingPathComponent("adapter_model.safetensors"))
+        try Data(count: 16).write(to: patch.appendingPathComponent("adapter_model.safetensors"))
         try Data("{}".utf8).write(to: adapterConfig)
         try rejects("adapter metadata") { try pick.validateFiles() }
-        let header = #"{"base_model_name_or_path":"Qwen/Qwen4-35B-A3B","peft_type":"LORA","target_modules":["lm_head"]}"#
+        let header = """
+        {"base_model_name_or_path":"Qwen/Qwen4-35B-A3B","peft_type":"LORA","target_modules":["lm_head"],
+         "r":1,"lora_alpha":1,"lora_dropout":0,"inference_mode":true,"fan_in_fan_out":false,"bias":"none"}
+        """
+        try Data(header.replacingOccurrences(of: "lm_head", with: "mlp").utf8).write(to: adapterConfig)
+        try rejects("wrong patch target") { try pick.validateFiles() }
         try Data(header.utf8).write(to: adapterConfig)
         try pick.validateFiles()
         pick.mode = .ane
+        let twoLayer = try pick.validateFiles()
+        try check(twoLayer.format == .mixed && twoLayer.kvBytes(contextK: 192) == 67_108_864,
+                  "indexed attention and model context cap")
+        pick.adapter = ""
+        try rejects("NPU without patch at selection") { try pick.validateFiles() }
+        pick.mode = .gpu
         try pick.validateFiles()
-        print("PASS local file checks, symlink, GPU 4-bit, mixed metadata and PEFT selection")
+        try writeConfig(#"{"model_type":"qwen4_moe","full_attention_interval":0}"#)
+        try rejects("invalid layer interval") { try pick.validateFiles() }
+        print("PASS model family, shard index and symlinks, Q4, mixed PEFT, context cap and KV16 estimates")
     }
 
     static func endpointProof() throws {
@@ -95,8 +187,8 @@ struct Offline {
         print("PASS listener, exact accepted client and unrelated TCP endpoints")
     }
 
-    @MainActor static func main() throws {
-        try files()
+    @MainActor static func main() async throws {
+        try await files()
         try endpointProof()
         var pick = LaunchOptions()
         try check(pick.mode == .gpu && !pick.documents && pick.contextK == 32 && pick.port == 8089, "defaults")
@@ -203,7 +295,7 @@ struct Offline {
             ": ping", "",
             #"data: {"choices":[{"delta":{"role":"assistant","content":""}}]}"#,
             #"data: {"choices":[{"delta":{"reasoning_content":"private"}}]}"#,
-            #"data: {"choices":[{"delta":{"content":"月雲母"}}]}"#,
+            #"data: {"choices":[{"delta":{"content":"測試字"}}]}"#,
             #"data: {"choices":[{"delta":{"content":"\n🌙 "}}]}"#,
             #"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
             #"data: {"choices":[],"usage":{}}"#,
@@ -217,7 +309,7 @@ struct Offline {
                 for i in stride(from: 0, to: fixture.count, by: step) {
                     try stream.append(fixture[i..<min(i + step, fixture.count)]) { text += $0 }
                 }
-                try check(try !stream.finish() && text == "月雲母\n🌙 ", "fragmented stream")
+                try check(try !stream.finish() && text == "測試字\n🌙 ", "fragmented stream")
             }
         }
         func parse(_ input: String) throws -> Bool {
@@ -234,6 +326,37 @@ struct Offline {
         ] {
             try rejects("invalid stream") { _ = try parse(bad) }
         }
-        print("PASS app defaults, local launch, rollback, chat history, 14 fragmented SSE cases, 8 bad streams")
+        // The backend may send an SSE error after a 200 response and partial output.
+        let sampleDetail = "/fixture/sample-model/private key=secret\nprivate prompt"
+        for (message, expected) in [("out of memory", "記憶體不足"), ("Prompt length exceeds max_seq_len", "上下文"),
+                                    ("qwen4: paged COW Radix KV pool exhausted (needed=3)", "KV 快取"),
+                                    ("unknown failure", "重試")] {
+            let data = try JSONSerialization.data(withJSONObject: ["error": ["message": message + " " + sampleDetail]])
+            let failed = Data((frames[4] + "\r\ndata: ").utf8) + data + Data("\r\n\r\ndata: [DONE]\r\n".utf8)
+            var stream = ReplyStream()
+            var partial = ""
+            do {
+                for byte in failed { try stream.append(Data([byte])) { partial += $0 } }
+                throw Failure(test: "missed late SSE error")
+            } catch LocalFailure.message(let text) {
+                try check(partial == "測試字" && text.contains(expected) && text.count < 100 &&
+                          !text.contains("private") && !text.contains("secret") && !text.contains("/fixture"),
+                          "safe, actionable late error")
+            }
+        }
+        var interrupted = lines + [ChatLine(isUser: false, text: "未完成的回答")]
+        var draft = ""
+        ChatLine.interrupt(&interrupted, draft: &draft)
+        let question = ChatLine(isUser: true, text: "另一題")
+        let retry = try LocalAPI.chatBody(model: "test", lines: interrupted + [question])
+        let object = try JSONSerialization.jsonObject(with: retry) as? [String: Any]
+        let clean = object?["messages"] as? [[String: String]]
+        try check(draft == lines.last?.text && clean?.dropFirst().compactMap { $0["content"] } ==
+                  [lines[0].text, lines[1].text, question.text], "retry restores input and omits failed pair only")
+        draft = "未送出的草稿"
+        interrupted = lines + [ChatLine(isUser: false, text: "")]
+        ChatLine.interrupt(&interrupted, draft: &draft)
+        try check(draft == "未送出的草稿", "failed reply never overwrites a new draft")
+        print("PASS app defaults, rollback, chat, 14 fragmented SSE cases, 8 bad streams, safe late errors and retry")
     }
 }

@@ -174,24 +174,102 @@ void dense() {
     check(f.inspect(cfg)["status"].as_string() == "unsupported", "custom tokenizer");
 }
 
+void local_preflight() {
+    const auto q4 = mi::parse_json(R"({"model_type":"qwen4_moe_text","text_config":{"model_type":"qwen4_moe"},
+        "quantization_config":{"bits":4,"group_size":64,"model.layers.0.mlp.gate":{"bits":8,"group_size":64}}})");
+    check(!mi::validate_local_config(q4, false), "original with quantized router");
+    check(!mi::validate_local_config(mi::parse_json(R"({"model_type":"qwen4_moe"})"), false),
+          "legacy layout must still reach the tensor loader");
+    const auto mixed = mi::parse_json(R"({"model_type":"qwen4_moe","num_hidden_layers":2,
+        "layer_types":["linear_attention","indexed_attention"],"quantization":{"bits":6,"group_size":64}})");
+    check(mi::validate_local_config(mixed, true) && mi::validate_local_config(mixed, false),
+          "packaged mixed fixture with or without PEFT");
+    auto rejects = [](const Json& cfg, bool needs_mixed = false) {
+        try {
+            (void)mi::validate_local_config(cfg, needs_mixed);
+        } catch (const std::runtime_error&) {
+            return;
+        }
+        throw std::runtime_error("accepted invalid local configuration");
+    };
+    rejects(q4, true);
+    for (const auto* bad : {
+        R"({"model_type":"gemma4_text"})", R"({"model_type":"qwen3_5"})",
+        R"({"model_type":"qwen4_moe","text_config":{"model_type":"gemma4"}})",
+        R"({"model_type":"qwen4_moe","quantization":{"bits":8,"group_size":64}})",
+        R"({"model_type":"qwen4_moe","quantization":{"bits":4,"group_size":32}})",
+        R"({"model_type":"qwen4_moe","quantization":{"bits":4,"group_size":64,"quant_method":"AWQ"}})",
+        R"({"model_type":"qwen4_moe","quantization":{"bits":4,"mode":"mxfp4"}})",
+        R"({"model_type":"qwen4_moe","text_config":{"quantization":{"bits":6,"group_size":64}}})",
+        R"({"model_type":"qwen4_moe","quantization":{"bits":6,"group_size":64,"layer":{"bits":8}}})",
+        R"({"model_type":"qwen4_moe","quantization":{"bits":4},"quantization_config":{"bits":8}})",
+        R"({"model_type":"qwen4_moe","full_attention_interval":0})"})
+        rejects(mi::parse_json(bad));
+}
+
 void quantized() {
     Fixture f;
-    f.shard(R"({"model.embed_tokens.weight":{"dtype":"U32","shape":[2,16],"data_offsets":[0,128]},
-        "model.embed_tokens.scales":{"dtype":"BF16","shape":[2,1],"data_offsets":[128,132]},
-        "lm_head.weight":{"dtype":"U32","shape":[2,16],"data_offsets":[132,260]},
-        "lm_head.scales":{"dtype":"BF16","shape":[2,1],"data_offsets":[260,264]}})", 264);
+    auto weights = [&](int bits, int gate_bits, const string& prefix) {
+        Json::Object header;
+        int64_t offset = 0;
+        auto tensor = [&](string name, string type, Json::Array shape) {
+            int64_t size = type == "U32" ? 4 : 2;
+            for (const auto& d : shape) size *= d.as_int();
+            Json::Object meta;
+            meta["dtype"] = type;
+            meta["shape"] = shape;
+            meta["data_offsets"] = Json::Array{offset, offset + size};
+            header[prefix + name] = std::move(meta);
+            offset += size;
+        };
+        for (string key : {"model.embed_tokens", "lm_head"}) {
+            tensor(key + ".weight", "U32", {2, bits * 2});
+            tensor(key + ".scales", "BF16", {2, 1});
+            tensor(key + ".biases", "BF16", {2, 1});
+        }
+        const string gate = "model.layers.0.mlp.switch_mlp.gate_proj";
+        tensor(gate + ".weight", "U32", {4, 1, gate_bits * 2});
+        tensor(gate + ".scales", "BF16", {4, 1, 1});
+        tensor(gate + ".biases", "BF16", {4, 1, 1});
+        f.shard(Json(header).dump(), offset);
+    };
+    weights(8, 6, "");
     const string cfg = R"({"model_type":"qwen4_moe","num_hidden_layers":1,"hidden_size":64,"vocab_size":2,
-        "num_experts":4,"num_experts_per_tok":2,"quantization":{"bits":6,"group_size":64,
+        "num_experts":4,"num_experts_per_tok":2,"moe_intermediate_size":1,"quantization":{"bits":6,"group_size":64,
         "model.embed_tokens":{"bits":8,"group_size":64},"lm_head":{"bits":8,"group_size":64}}})";
     auto r = f.inspect(cfg);
     check(r["status"].as_string() == "native_candidate", "mixed MoE preliminary candidate");
     check(r["quantization"]["overrides_by_bits"]["8"].as_int() == 2, "mixed precision overrides");
+    check(r["local_candidate"].as_string() == "qwen4_affine_6_8bit_g64", "mixed local candidate");
+    mi::validate_local_model(f.dir.string(), mi::parse_json(cfg), true);
+    // A pure 6-bit export has exactly the same top-level width as the mixed
+    // export. It must be rejected before constructing ANE projections.
+    weights(6, 6, "");
+    check(f.inspect(cfg)["local_candidate"].is_null(), "pure 6-bit must not match mixed");
+    bool rejected = false;
+    try {
+        mi::validate_local_model(f.dir.string(), mi::parse_json(cfg), true);
+    } catch (const std::runtime_error& e) {
+        rejected = string(e.what()).find("8-bit") != string::npos;
+    }
+    check(rejected, "reject pure 6-bit before ANE startup");
+    weights(8, 4, "");
+    check(f.inspect(cfg)["local_candidate"].is_null(), "wrong routed gate width");
+    check(f.inspect(string(cfg).replace(cfg.find(":6,"), 3, ":8,"))["status"].as_string() == "unsupported",
+          "unsupported 8-bit export must still have a report");
     auto wrong = string(cfg).replace(cfg.find(":6,"), 3, ":4,");
     check(f.inspect(wrong)["status"].as_string() == "unsupported", "incorrect packing");
     f.rejects(string(cfg).replace(cfg.rfind(":8,"), 3, ":3,"));
+    const string original = R"({"model_type":"qwen4_moe","num_hidden_layers":1,"hidden_size":64,"vocab_size":2,
+        "num_experts":4,"num_experts_per_tok":2,"moe_intermediate_size":1,
+        "quantization":{"bits":4,"group_size":64,"language_model.model.layers.0.mlp.gate":{"bits":8,"group_size":64}}})";
+    weights(4, 4, "language_model.");
+    check(f.inspect(original)["local_candidate"].as_string() == "qwen4_affine_4bit_g64", "original VLM router");
+    check(f.inspect(cfg)["local_candidate"].is_null(), "mixed metadata on original tensors");
     const string mx = R"({"model_type":"gemma4_text","num_hidden_layers":42,"hidden_size":2560,
         "quantization_config":{"mode":"mxfp8","bits":8,"group_size":32}})";
     auto g = f.inspect(mx);
+    check(g["local_candidate"].is_null(), "Gemma cannot run in local mode");
     check(g["status"].as_string() == "reference_only" && g["quantization"]["mode"].as_string() == "mxfp8" &&
           !g["gemma4_e2b_text_layout"].as_bool(), "MXFP8 mistaken for BF16");
 }
@@ -337,6 +415,7 @@ int main(int argc, char** argv) {
         index_and_layout();
         malformed();
         dense();
+        local_preflight();
         quantized();
         gemma_config();
         check(argc <= 2, "expected at most one local E2B folder");

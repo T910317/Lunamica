@@ -28,7 +28,7 @@ struct LunamicaApp: App {
         .restorationBehavior(.disabled)
         .commands {
             CommandGroup(replacing: .help) {
-                Button("Lunamica使用說明") {
+                Button("Lunamica 使用說明") {
                     if let url = Bundle.main.url(forResource: "QuickStart", withExtension: "txt") {
                         NSWorkspace.shared.open(url)
                     }
@@ -70,7 +70,7 @@ private struct Sidebar: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
                     folderRow("MLX 模型", adapter: false)
-                    folderRow("v3.2 錯字補丁", adapter: true)
+                    folderRow("v3.2 繁中補丁", adapter: true)
                     Divider()
                     HStack {
                         Text("推理模式")
@@ -82,24 +82,27 @@ private struct Sidebar: View {
                         .onChange(of: run.options.mode) { _, mode in
                             if mode == .baseline { run.options.documents = false }
                             if mode != .ane { run.options.metalTiles = false }
+                            run.inspect()
                         }
                     }
+                    Text(modeDescription)
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if run.options.mode == .ane {
                         Toggle("HT35 Metal 分塊加速（實驗）", isOn: $run.options.metalTiles)
-                            .help("調整 GPU 處理專家的分塊大小。只適用混合 6/8-bit 與 v3.2 補丁。")
-                        Text("限混合 6/8-bit 搭配 v3.2 補丁。首次啟動會在本機建立約 2.64 GiB 投影檔，可能需要幾分鐘。")
-                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            .help("調整 GPU 處理專家的分塊方式。取消勾選後重啟即可還原。")
                     }
                     VStack(alignment: .leading, spacing: 7) {
-                        Text("上下文長度")
+                        Text("上下文長度 · KV16")
                         Picker("上下文長度", selection: $run.options.contextK) {
                             ForEach(LaunchOptions.windows, id: \.self) { Text("\($0)K").tag($0) }
                         }
                         .labelsHidden().pickerStyle(.segmented)
+                        Text("對話紀錄、這次的輸入和回覆共用上限。")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     Toggle("最多保留四份文件快照（實驗）", isOn: $run.options.documents)
                         .disabled(run.options.mode == .baseline)
-                        .help("適用於反覆查詢相同長文件。只在記憶體內保留符合條件的快照。")
+                        .help("額外在記憶體保留長文件快照，供「單次查表」反覆使用。空間不足時會重算。")
                     HStack {
                         Text("連接埠")
                         Spacer()
@@ -117,32 +120,52 @@ private struct Sidebar: View {
             }
             Divider()
             VStack(spacing: 11) {
+                if case .invalid(let reason) = run.selection, !run.chat.isEmpty && run.phase == .idle {
+                    Text(reason).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
                 Button {
-                    if run.phase == .idle { run.start() } else { run.stop() }
+                    if run.phase != .idle { run.stop() }
+                    else if case .invalid = run.selection { run.notice = ""; run.inspect() }
+                    else { run.start() }
                 } label: {
-                    Label(startTitle, systemImage: run.phase == .idle ? "play.fill" : "stop.fill")
+                    Label(action.title, systemImage: action.icon)
                         .fontWeight(.medium).frame(maxWidth: .infinity)
                 }
                 .controlSize(.large).buttonStyle(.borderedProminent)
-                .disabled((run.phase == .stopping && !run.retryStop) || (run.phase == .idle && run.options.port == nil))
+                .disabled(action.disabled)
                 Button { run.baseline() } label: {
                     Label(run.phase == .idle ? "回到純 GPU 基準" : "用純 GPU 基準重啟", systemImage: "arrow.uturn.backward")
                 }
                 .buttonStyle(.link).font(.callout)
                 .disabled(run.phase == .stopping || run.options.mode == .baseline)
-                .help("保留模型、補丁、上下文與連接埠，關閉實驗加速。")
+                .help("保留模型、補丁、KV16、上下文和連接埠，停用 NPU、快速核心、研究排程與文件快照。")
             }
             .padding(17)
         }
         .background(.regularMaterial)
+        .onAppear { run.inspect() }
     }
 
-    private var startTitle: String {
+    private var modeDescription: String {
+        switch run.options.mode {
+        case .gpu: "使用 GPU 快速核心。前綴快取能重用相同的對話開頭，減少重算。"
+        case .ane: "保留 GPU 和前綴快取。長文的部分投影和共享專家交給 Core ML，實際裝置由系統決定。35B 實測投影檔約 2.64 GiB。"
+        case .baseline: "保留模型、補丁和 KV16，停用 NPU、快速核心、研究排程與文件快照。"
+        }
+    }
+
+    private var action: (title: String, icon: String, disabled: Bool) {
         switch run.phase {
-        case .idle: run.options.model.isEmpty ? "選擇模型並啟動" : "啟動引擎"
-        case .loading: "取消啟動"
-        case .online: "停止引擎"
-        case .stopping: run.retryStop ? "再次停止引擎" : "正在停止…"
+        case .idle:
+            switch run.selection {
+            case .empty: ("選擇模型資料夾…", "folder", false)
+            case .checking: ("正在檢查檔案…", "arrow.clockwise", true)
+            case .invalid: ("重新檢查", "arrow.clockwise", false)
+            case .ready: ("啟動引擎", "play.fill", run.options.port == nil)
+            }
+        case .loading: ("取消啟動", "stop.fill", false)
+        case .online: ("停止引擎", "stop.fill", false)
+        case .stopping: (run.retryStop ? "再次停止引擎" : "正在停止…", "stop.fill", !run.retryStop)
         }
     }
 
@@ -152,7 +175,7 @@ private struct Sidebar: View {
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Text(title).fontWeight(.medium)
-                Text(adapter ? (required ? "必選" : "選填") : "Qwen4-35B-A3B")
+                Text(adapter ? (required ? "必選" : "選填") : "Qwen4 MoE")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if !path.isEmpty {
@@ -179,7 +202,84 @@ private struct Sidebar: View {
             .buttonStyle(.plain)
             .accessibilityLabel("選擇\(title)資料夾")
             .help(path.isEmpty ? "可用 ⇧⌘G 前往指定資料夾" : path)
+            if adapter {
+                Text("限混合 6/8-bit。PEFT 在輸出層調整選字，保留原始權重。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
+    }
+}
+
+private struct ModelCheck: View {
+    @EnvironmentObject private var run: Runtime
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                switch run.selection {
+                case .empty, .checking:
+                    ProgressView("正在檢查本機檔案…").frame(maxWidth: .infinity)
+                case .invalid(let reason):
+                    Label("請調整模型設定", systemImage: "exclamationmark.triangle")
+                        .font(.title2.weight(.semibold))
+                    Text(reason).lineSpacing(3).textSelection(.enabled)
+                    Text("更換資料夾或推理模式後會自動檢查。若已補齊檔案，請按「重新檢查」。")
+                        .foregroundStyle(.secondary)
+                case .ready(let info):
+                    HStack {
+                        Label("Qwen4 MoE · \(info.format.rawValue)", systemImage: "cpu")
+                            .font(.title2.weight(.semibold))
+                        Spacer()
+                        Button("重新檢查", systemImage: "arrow.clockwise") { run.inspect() }
+                            .labelStyle(.iconOnly).buttonStyle(.borderless).help("重新檢查模型檔案")
+                    }
+                    Text(run.options.displayModel).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                    memory(info)
+                    switch info.format {
+                    case .q4:
+                        Text("4-bit 使用 GPU，補丁欄請留空。啟動時引擎會再核對權重格式。")
+                    case .mixed:
+                        Text("只支援混合 6/8-bit。啟動時引擎會確認詞嵌入和輸出層是否為 8-bit。")
+                    case .undeclared:
+                        Text("設定檔未標示量化位元。請先確認是 MLX 4-bit，啟動時再由引擎核對。")
+                    }
+                }
+            }
+            .frame(maxWidth: 460, alignment: .leading).padding(24)
+            .frame(maxWidth: .infinity)
+        }
+        .defaultScrollAnchor(.center, for: .alignment)
+    }
+
+    @ViewBuilder private func memory(_ info: ModelPreview) -> some View {
+        let tokens = info.tokens(contextK: run.options.contextK)
+        let kv = info.kvBytes(contextK: run.options.contextK)
+        let physical = ProcessInfo.processInfo.physicalMemory
+        let share = info.share(contextK: run.options.contextK, physical: physical)
+        VStack(alignment: .leading, spacing: 11) {
+            LabeledContent("權重檔案（\(info.shards) 個分片）", value: capacity(info.weightBytes))
+            LabeledContent("KV16 用滿 \(tokens) tokens 時", value: "約 " + capacity(kv))
+            Divider()
+            LabeledContent("這台 Mac 的統一記憶體總量", value: capacity(physical))
+        }
+        .monospacedDigit().padding(15)
+        .background(Color.mica.opacity(0.065), in: RoundedRectangle(cornerRadius: 12))
+        if share >= 0.9 {
+            Label {
+                Text("權重檔與滿載 KV 合計約為記憶體容量的 \(share, format: .percent.precision(.fractionLength(0)))。建議改用較小的權重，或縮短上下文。")
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+        }
+        Text("KV16 以 16 位元保存注意力的鍵和值。這裡只估算一份 KV，權重檔大小也不等於實際用量。系統、引擎暫存、索引與快照都需要額外記憶體。")
+            .font(.callout).foregroundStyle(.secondary).lineSpacing(3)
+    }
+
+    private func capacity(_ bytes: UInt64) -> String {
+        let unit: UInt64 = 1 << 30
+        if bytes > 0 && bytes < 1_048_576 { return "小於 1 MiB" }
+        if bytes < unit { return String(format: "%.0f MiB", Double(bytes) / 1_048_576) }
+        return String(format: bytes % unit == 0 ? "%.0f GiB" : "%.2f GiB", Double(bytes) / Double(unit))
     }
 }
 
@@ -206,6 +306,7 @@ private struct Conversation: View {
     @FocusState private var composing: Bool
     @State private var copied = false
     @State private var follow = true
+    @State private var showModel = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -235,6 +336,12 @@ private struct Conversation: View {
                 if let window = run.model?.context_length {
                     Text("\(window / 1024)K").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                 }
+                if run.phase == .idle && !run.chat.isEmpty {
+                    Button(showModel ? "回到對話" : "模型資訊", systemImage: showModel ? "bubble.left" : "info.circle") {
+                        showModel.toggle()
+                    }
+                    .help("保留對話，切換模型檢查結果與記憶體估算")
+                }
                 Button { run.clear(); composing = true } label: {
                     Label(run.readingTable ? "清空查表" : "新對話", systemImage: "square.and.pencil")
                 }
@@ -257,6 +364,7 @@ private struct Conversation: View {
                 .background(Color.mica.opacity(0.055))
             }
             if run.readingTable { table }
+            else if run.phase == .idle && !run.options.model.isEmpty && (run.chat.isEmpty || showModel) { ModelCheck() }
             else if run.chat.isEmpty { welcome }
             else { thread }
             if !run.notice.isEmpty {
@@ -274,7 +382,10 @@ private struct Conversation: View {
             composer
         }
         .background(Color(nsColor: .textBackgroundColor))
-        .onChange(of: run.phase) { _, phase in if phase == .online { composing = true } }
+        .onChange(of: run.phase) { _, phase in
+            showModel = false
+            if phase == .online { composing = true }
+        }
     }
 
     private var table: some View {
@@ -330,9 +441,7 @@ private struct Conversation: View {
                         sample("寫段程式", "寫一個 Python 函式，保留順序並移除清單中的重複值。")
                     }
                 } else {
-                    Text(run.options.model.isEmpty
-                         ? "在左邊選擇本機 Qwen4 模型資料夾，再啟動引擎。\n需要自己準備 MLX 權重，Lunamica不會下載模型。"
-                         : "模型已選好。按左下角的「啟動引擎」就能開始。\n如果不確定怎麼設定，建議先使用 GPU。")
+                    Text("請選擇本機 Qwen4 MoE 的 MLX 模型資料夾。\n支援 4-bit 或混合 6/8-bit，第一次建議用 GPU、32K。\nLunamica 不會自動下載模型。")
                         .lineSpacing(4).foregroundStyle(.secondary)
                 }
             }
@@ -357,7 +466,15 @@ private struct Conversation: View {
                                 Image(systemName: "moon.fill").foregroundStyle(Color.mica).padding(7)
                                     .background(Color.mica.opacity(0.1), in: Circle())
                             }
-                            if line.text.isEmpty {
+                            if line.interrupted && !line.isUser {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    if !line.text.isEmpty {
+                                        Text(verbatim: line.text).font(.system(size: 15)).lineSpacing(4).textSelection(.enabled)
+                                    }
+                                    Label("回覆中斷，這一輪不會加入後續對話。", systemImage: "pause.circle")
+                                        .font(.callout).foregroundStyle(.secondary)
+                                }
+                            } else if line.text.isEmpty {
                                 ProgressView().controlSize(.small).padding(.top, 5)
                                 Text(run.since, style: .timer).monospacedDigit().foregroundStyle(.secondary).padding(.top, 4)
                             } else {
@@ -388,7 +505,7 @@ private struct Conversation: View {
 
     private var composer: some View {
         let input = run.readingTable ? $run.lookup.question : $run.draft
-        let hint = run.readingTable ? "請輸入這次的查表問題" : (run.phase == .online ? "傳訊息給Lunamica" : "啟動後即可輸入訊息")
+        let hint = run.readingTable ? "請輸入這次的查表問題" : (run.phase == .online ? "傳訊息給 Lunamica" : "啟動後即可輸入訊息")
         return VStack(spacing: 10) {
             HStack(alignment: .bottom, spacing: 10) {
                 TextField(hint, text: input, axis: .vertical)

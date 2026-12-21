@@ -8,12 +8,36 @@ enum LocalFailure: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .waiting: "引擎還沒就緒，請稍後再試。"
-        case .unrelated: "無法確認這個連線屬於Lunamica，已停止傳送。請換一個連接埠。"
+        case .unrelated: "無法確認這個連線屬於 Lunamica，已停止傳送。請換一個連接埠。"
         case .timeout: "等待回應逾時，請減少輸入或開新對話。"
         case .disconnected: "和本機引擎的連線中斷了。"
         case .malformed: "本機引擎的回應不完整。"
         case .message(let text): text
         }
+    }
+
+    // Engine diagnostics can include paths, request text or credentials. Only display fixed labels.
+    static func engineReason(_ diagnostic: String) -> String {
+        let text = diagnostic.prefix(4096).lowercased()
+        if ["max_seq_len", "no room for a reply", "context length", "context window"].contains(where: text.contains) {
+            return "上下文已滿。請縮短輸入或開新對話。"
+        }
+        if text.contains("kv pool exhausted") || text.contains("kv cache capacity") {
+            return "KV 快取空間不足。請縮短輸入或關閉文件快照後重啟。"
+        }
+        if ["out of memory", "bad_alloc", "cannot allocate", "failed to allocate", "memory limit"].contains(where: text.contains) {
+            return "記憶體不足。請關閉其他模型，或縮短上下文後重啟。"
+        }
+        if text.contains("timeout") || text.contains("timed out") {
+            return "引擎逾時。請減少輸入後重試。"
+        }
+        if text.contains("peft") || text.contains("lora") {
+            return "請核對輸出層補丁，或移除補丁後改用 GPU。"
+        }
+        if ["embed_tokens", "lm_head", "embedding", "quantization", "safetensors"].contains(where: text.contains) {
+            return "請確認權重為完整的 MLX 4-bit 或混合 6/8-bit。純 6-bit 不適用。"
+        }
+        return "請重試，或改用純 GPU 基準。"
     }
 }
 
@@ -21,6 +45,22 @@ struct ChatLine: Identifiable, Sendable {
     let id = UUID()
     let isUser: Bool
     var text: String
+    var interrupted = false
+
+    // Keep an interrupted answer visible for copying, but never replay either half of that turn.
+    static func interrupt(_ lines: inout [ChatLine], draft: inout String) {
+        let end = lines.count
+        guard end >= 2, lines[end - 2].isUser, !lines[end - 1].isUser else { return }
+        if draft.isEmpty {
+            draft = lines[end - 2].text
+            if lines[end - 1].text.isEmpty {
+                lines.removeLast(2)
+                return
+            }
+        }
+        lines[end - 2].interrupted = true
+        lines[end - 1].interrupted = true
+    }
 }
 
 struct ReplySettings: Sendable, Equatable {
@@ -70,7 +110,7 @@ struct LocalAPI: Sendable {
             throw LocalFailure.message("單次查表一次只能送出一題。")
         }
         var messages = [["role": "system", "content": "請使用台灣繁體中文回答，除非使用者明確指定其他語言。"]]
-        for line in lines {
+        for line in lines where !line.interrupted {
             messages.append(["role": line.isUser ? "user" : "assistant", "content": line.text])
         }
         return try JSONSerialization.data(withJSONObject: [
@@ -263,7 +303,7 @@ struct LocalAPI: Sendable {
                 let error: Details
             }
             let problem = try? JSONDecoder().decode(Problem.self, from: remainder)
-            let reason = problem.map { String($0.error.message.prefix(240)) } ?? "請求失敗，請再試一次。"
+            let reason = problem.map { LocalFailure.engineReason($0.error.message) } ?? "請求失敗，請再試一次。"
             throw LocalFailure.message("HTTP \(status) · \(reason)")
         }
     }
@@ -276,7 +316,9 @@ struct ReplyStream {
             let delta: Delta?
             let finish_reason: String?
         }
+        struct Problem: Decodable { let message: String }
         let choices: [Choice]?
+        let error: Problem?
     }
 
     private var pending = Data()
@@ -294,7 +336,10 @@ struct ReplyStream {
             if payload.last == 13 { payload = payload.dropLast() }
             guard !done else { throw LocalFailure.malformed }
             if payload == Data("[DONE]".utf8) { done = true; continue }
-            let frame = try JSONDecoder().decode(Frame.self, from: payload)
+            guard let frame = try? JSONDecoder().decode(Frame.self, from: payload) else { throw LocalFailure.malformed }
+            if let problem = frame.error {
+                throw LocalFailure.message("回覆中斷。\(LocalFailure.engineReason(problem.message))")
+            }
             guard let choices = frame.choices else { throw LocalFailure.malformed }
             for choice in choices {
                 if let delta = choice.delta?.content, !delta.isEmpty {

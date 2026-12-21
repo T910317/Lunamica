@@ -2,6 +2,8 @@
 #include "model_family.hpp"
 #include "../models/qwen4/ht_config.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -476,6 +478,47 @@ bool dense_layout(const Json& t, const Tensors& all, Json::Object& out, Json::Ar
 
 } // namespace
 
+bool validate_local_config(const Json& cfg, bool needs_mixed) {
+    const auto& text = cfg.contains("text_config") ? cfg["text_config"] : cfg;
+    require(model_family(cfg["model_type"].as_string()).id == Family::qwen4 && text.is_object() &&
+            (!text.contains("model_type") || model_family(text["model_type"].as_string()).id == Family::qwen4),
+            "本機模式僅支援 Qwen4 MoE。請選擇相容的 MLX 模型資料夾。");
+    require(!text["tie_word_embeddings"].as_bool(), "Qwen4 需要獨立的 lm_head，請選擇未共用輸出層的權重。");
+    if (text["layer_types"].as_array().empty() && text.contains("full_attention_interval")) {
+        const auto& interval = text["full_attention_interval"];
+        require(interval.is_int() && interval.as_int() > 0 && interval.as_int() <= INT32_MAX, "請核對 config.json 的 full_attention_interval，必須為正整數。");
+    }
+    // Only top-level declarations enable the mixed kernels. Original exports
+    // may omit quantization or use higher precision routers normalized on load.
+    const bool mixed = q4m::ht_mixed(cfg);
+    for (const auto* parent : {&cfg, &text}) {
+        for (const auto* key : {"quantization", "quantization_config"}) {
+            const auto& q = (*parent)[key];
+            if (q.is_null()) continue;
+            auto method = q["quant_method"].as_string();
+            std::transform(method.begin(), method.end(), method.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            require(method != "awq" && method != "gptq" && method != "bitsandbytes" &&
+                    method != "mxfp4" && method != "nvfp4",
+                    "Unsupported quantization. 請選擇 MLX affine 權重。");
+            require(q.is_object() && (!q.contains("bits") || q["bits"].as_double() == (mixed ? 6 : 4)) &&
+                    (!q.contains("group_size") || q["group_size"].as_double() == 64) &&
+                    (!q.contains("mode") || q["mode"].as_string() == "affine"),
+                    "請核對 config.json，僅支援 MLX affine 4-bit 或混合 6/8-bit，每組 64。混合設定須放在最外層。");
+        }
+    }
+    require(!needs_mixed || mixed, "NPU 與輸出層補丁限混合 6/8-bit 模型。4-bit 請使用 GPU 並清除補丁。");
+    return mixed;
+}
+
+void validate_local_model(const string& directory, const Json& cfg, bool needs_mixed) {
+    // Preserve the original 4-bit loader's legacy names and missing declarations.
+    if (!validate_local_config(cfg, needs_mixed)) return;
+    const auto report = inspect_model_catalog(directory);
+    require(report["local_candidate"].as_string() == "qwen4_affine_6_8bit_g64",
+            "需要 6-bit 專家、8-bit 詞嵌入和輸出層 (lm_head)。請選擇相容的混合 6/8-bit 權重。");
+}
+
 std::vector<string> catalog_shards(const string& dir) {
     return locate(dir, optional_json(fs::path(dir) / "model.safetensors.index.json"));
 }
@@ -490,6 +533,7 @@ Json inspect_model_catalog(const string& directory) {
     out["model_type"] = type;
     out["family"] = family;
     out["declared_dtype"] = text.contains("dtype") ? text["dtype"] : text["torch_dtype"];
+    out["local_candidate"] = Json(); // Separate packaged local policy from research backend recognition.
     out["automatic"] = false;
     out["load_approved"] = false;
     out["gemma4_e2b_text_layout"] = false;
@@ -556,14 +600,42 @@ Json inspect_model_catalog(const string& directory) {
             }
             notes.emplace_back("verify Qwen dense affine 4-bit g64 and output parity");
         } else if (family == "qwen4_moe") {
-            const bool mixed = affine && q["bits"].as_int() == 6 && q4m::ht_mixed(cfg);
+            if (!affine || (q["bits"].as_int() != 4 && q["bits"].as_int() != 6) || text["tie_word_embeddings"].as_bool()) {
+                notes.emplace_back("requires Qwen4 affine 4-bit or mixed 6/8-bit g64 and an independent lm_head");
+                out["conditions"] = std::move(notes);
+                return out;
+            }
+            const bool mixed = validate_local_config(cfg, false);
             const int bits = mixed ? 8 : 4;
-            candidate = (q4 || mixed) && embedding(bits) &&
-                        (packed("lm_head", bits) || packed("language_model.lm_head", bits)) &&
-                        !text["tie_word_embeddings"].as_bool() &&
-                        text["num_experts"].as_int() > 0 && text["num_experts_per_tok"].as_int() > 0 &&
-                        text["num_experts_per_tok"].as_int() <= text["num_experts"].as_int();
-            notes.emplace_back("verify Qwen4 expert layout, precision overrides and PEFT separately");
+            // Match the loader's defaults for omitted dimensions, retaining the
+            // original null values in the report. Check them against the tensors.
+            const auto output_rows = text["vocab_size"].as_int(248320);
+            const auto experts = text["num_experts"].as_int(256), k = text["num_experts_per_tok"].as_int(8);
+            const auto layers = text["num_hidden_layers"].as_int(), ff = text["moe_intermediate_size"].as_int(512);
+            // Original VLM exports can carry 8-bit routers. The loader normalizes
+            // those, but the output and routed projection widths must match on disk.
+            const string prefix = !mixed && tensors.contains("language_model.lm_head.weight") ? "language_model." : "";
+            auto matrix = [&](const string& name, Shape rows, int width) {
+                auto weights = rows;
+                weights.push_back(h / 32 * width);
+                rows.push_back(h / 64);
+                return matches(tensors, prefix + name + ".weight", weights, "U32") &&
+                       matches(tensors, prefix + name + ".scales", rows, "BF16") &&
+                       matches(tensors, prefix + name + ".biases", rows, "BF16");
+            };
+            candidate = h > 0 && h % 64 == 0 && output_rows > 0 && layers > 0 && ff > 0 &&
+                        k > 0 && k <= experts && matrix("model.embed_tokens", {output_rows}, bits) &&
+                        matrix("lm_head", {output_rows}, bits);
+            for (int64_t i = 0; candidate && i < layers; ++i)
+                candidate = matrix("model.layers." + std::to_string(i) + ".mlp.switch_mlp.gate_proj",
+                                   {experts, ff}, mixed ? 6 : 4);
+            if (candidate) {
+                out["local_candidate"] = mixed ? "qwen4_affine_6_8bit_g64" : "qwen4_affine_4bit_g64";
+                notes.emplace_back(mixed ? "GPU or baseline. ANE requires a compatible lm_head PEFT. Verify v3.2 separately"
+                                         : "GPU or baseline only. Omit --adapter");
+            } else {
+                notes.emplace_back("check Qwen4 affine g64 metadata, embedding, lm_head and routed gate projections");
+            }
         } else if (family == "lfm3") {
             const auto& types = text["layer_types"].as_array();
             candidate = q4 && embedding(4) &&

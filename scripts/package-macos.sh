@@ -12,7 +12,7 @@ fi
 export MACOSX_DEPLOYMENT_TARGET=15.0
 export COPYFILE_DISABLE=1
 version=$(plutil -extract LunamicaVersion raw macos/Info.plist)
-[[ "$version" == 0.2.0-alpha.2 ]]
+[[ "$version" == 0.2.0-beta.1 ]]
 name="Lunamica-v$version-macos-arm64"
 out="${1:-artifacts}"
 mkdir -p "$out"
@@ -33,7 +33,7 @@ fi
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$root=."$'\x1f'"--remap-path-prefix=$build=./build"$'\x1f'"--remap-path-prefix=$HOME=./user"
 cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
     -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-    -DLUNAMICA_PORTABLE=ON -DLUNAMICA_RUST=ON
+    -DLUNAMICA_PORTABLE=ON -DLUNAMICA_RUST=ON -DLUNAMICA_MLX_ROOT:PATH=
 cmake --build "$build" --parallel "${JOBS:-4}" --target lunamica
 [[ $("$build/lunamica" --version) == "Lunamica $version" ]]
 install -m 755 "$build/lunamica" "$build/mometal" "$bin/"

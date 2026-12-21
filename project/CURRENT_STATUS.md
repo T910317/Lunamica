@@ -1,4 +1,8 @@
-# Lunamica HT36 研究分支
+# Lunamica 開發狀態
+
+## v0.2.0-beta.1 候選
+
+[本機候選範圍](../docs/development/beta1.md)以 Alpha.2 為對照。App 優先支援 Qwen4 原版 4-bit 及混合 6/8-bit 加輸出層補丁。新增啟動前檢查、容量提示、串流錯誤分類與中斷後重試。HT36 模型辨識已整合，Gemma 文字與自動裝置分配不在 App 的支援清單。以下保留研究歷史。
 
 <!-- ht36-loader -->
 ## 第二階段

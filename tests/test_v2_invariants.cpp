@@ -725,7 +725,60 @@ void test_32slab_mask_invariant() {
     check(shaders_clean, "offline_shaders_use_canonical_32slab_kv_codec");
 }
 
+// A retained prefix and a candidate compete for the last physical page.
+// Check actual pool metadata, not GPU buffer copying or recurrent state.
+bool candidate_tail_recovery(int start) {
+    mi::RadixKvPool pool;
+    std::vector<uint32_t> saved, pressure;
+    std::vector<mi::RadixKvPool::CowCopyOp> ops;
+    auto first_slab = [](uint32_t slab, uint32_t) { return slab == 0; };
+    std::vector<int> ids(start);
+    for (int i = 0; i < start; ++i) ids[i] = 100 + i;
+    if (!pool.ensure_writable_range(saved, 0, start, ops, first_slab)) return false;
+    pool.commit_tokens(saved, 0, ids.data(), start);
+    const auto original = pool.page(saved.back());
+    const int fill = int(pool.free_pages() - 1) * 32;
+    if (!pool.ensure_writable_range(pressure, 0, fill, ops, first_slab) || pool.free_pages() != 1) return false;
+    auto intact = [&](uint32_t refs) {
+        const auto& tail = pool.page(saved.back());
+        return tail.block_tokens == original.block_tokens && tail.filled == original.filled &&
+               tail.sealed == original.sealed && pool.radix_indexed_pages() == size_t(start / 32) &&
+               std::all_of(saved.begin(), saved.end(), [&](uint32_t s) { return pool.page(s).refcnt == refs; });
+    };
+    auto branch = saved;
+    pool.retain_pages(branch);
+    const int remaining = 32 - start % 32;
+    // Fail after reserving a COW destination (or a fresh page at the aligned boundary).
+    if (pool.ensure_writable_range(branch, start, remaining + 1, ops, first_slab) ||
+        !ops.empty() || branch != saved || pool.free_pages() != 1 || !intact(2)) return false;
+    if (start % 32) {
+        if (!pool.ensure_writable_range(branch, start, 1, ops, first_slab) ||
+            ops.size() != 1 || ops.front().valid_tokens != uint32_t(start % 32) ||
+            branch.back() == saved.back() || pool.free_pages() != 0) return false;
+        pool.rollback_cow_ops(branch, ops);
+        if (!ops.empty() || branch != saved || pool.free_pages() != 1 || !intact(2)) return false;
+    }
+    // Retry, complete the copy, seal a distinct continuation, then abandon it.
+    if (!pool.ensure_writable_range(branch, start, remaining, ops, first_slab) ||
+        ops.size() != size_t(start % 32 != 0) || pool.free_pages() != 0) return false;
+    pool.finish_cow_ops(ops);
+    ids.resize(start + remaining, 999);
+    pool.commit_tokens(branch, start, ids.data() + start, remaining);
+    std::vector<uint32_t> hit;
+    if (pool.match_radix_prefix(ids.data(), ids.size(), hit) != branch.size() || hit != branch) return false;
+    pool.release_pages(branch);
+    if (!intact(1) || pool.free_pages() != 1 ||
+        pool.match_radix_prefix(ids.data(), ids.size(), hit) != size_t(start / 32)) return false;
+    pool.release_pages(saved);
+    pool.release_pages(pressure);
+    return pool.free_pages() == pool.total_pages() && pool.radix_indexed_pages() == 0;
+}
+
 void test_wave5a_state_radix_and_io() {
+    check(candidate_tail_recovery(31), "candidate_tail_recovery_31");
+    check(candidate_tail_recovery(32), "candidate_tail_recovery_32");
+    check(candidate_tail_recovery(33), "candidate_tail_recovery_33");
+
     // 1. RadixKvPool collision-free 128-bit prefix index: commit, exact hit, context isolation, release unindex.
     {
         mi::RadixKvPool pool;

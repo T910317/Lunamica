@@ -1,6 +1,7 @@
 // Exercise the production HTTP parser and response writer through an anonymous
 // local socket pair. No network listener, model weights or accelerator needed.
 #include "core/json.hpp"
+#include "models/gemma4/greedy_queue.hpp"
 #include "server/http_codec.hpp"
 #include "server/server.hpp"
 
@@ -24,6 +25,27 @@ constexpr const char* literal = "<think>字</think><tool_call>text</tool_call>";
 
 void check(bool ok, const char* name) {
     if (!ok) throw std::runtime_error(name);
+}
+
+// Production decision boundaries only. Actual async completion, token matching
+// and state recovery are exercised by ht36_gemma with MLX.
+void greedy_decisions() {
+    using namespace mi::gemma4_queue;
+    check(use(true, false, false, false, 8191, 2) && prepare(8191, 2, 65536), "last eligible candidate");
+    check(!use(true, false, false, false, 8192, 2) && !prepare(8192, 2, 65536), "queue limit");
+    check(!prepare(4096, 2, 4096), "model context limit");
+    for (int budget : {0, 1}) {
+        check(!use(true, false, false, false, 100, budget), "no new work without budget");
+        check(use(true, false, false, true, 100, budget) && !prepare(100, budget, 4096), "consume without refill");
+    }
+    check(!use(false, false, false, true, 100, 2) && !use(true, true, false, true, 100, 2) &&
+          !use(true, false, true, true, 100, 2), "disabled, full logits or cancellation callback");
+    check(matches(511, 107, 511, 107) && !matches(511, 107, 511, 108) && !matches(511, 107, 512, 107),
+          "prediction reuse requires both input and position");
+    check(!submit_early(32, true) && submit_early(33, true) && !submit_early(33, false), "delayed submission");
+    const std::vector<int> eos{1, 50, 106};
+    for (int id : eos) check(!keep(id, eos), "discard at all stop IDs");
+    check(keep(107, eos), "retain ordinary prediction");
 }
 
 struct Fixture {
@@ -219,6 +241,7 @@ void valid_after_rejection(Fixture& f) {
 
 int main() {
     try {
+        greedy_decisions();
         Fixture f;
         validate(f);
         valid_after_rejection(f);

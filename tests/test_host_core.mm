@@ -22,6 +22,13 @@
 #include "qwen38_alog.hpp"
 #include "qwen38_end.hpp"
 #include "model_spec.hpp"
+#include "cors_policy.hpp"
+
+static_assert(mi::cors_requires_key("*", ""));
+static_assert(mi::cors_requires_key(" \t* ", "  "));
+static_assert(!mi::cors_requires_key("*", "test"));
+static_assert(!mi::cors_requires_key("", ""));
+static_assert(!mi::cors_requires_key("https://example.org", ""));
 #include "radix_kv.hpp"
 #include "sampler.hpp"
 #include "suffix_cache.hpp"

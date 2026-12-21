@@ -39,7 +39,7 @@ def main(app, probe):
     assert __debug__
     engine = app / "Contents/MacOS/lunamica"
     assert engine.is_file()
-    with tempfile.TemporaryDirectory(prefix="月雲母 app ") as path:
+    with tempfile.TemporaryDirectory(prefix="Lunamica 測試 app ") as path:
         root = Path(path).resolve()
         model, patch = synthetic(root)
         client = root / "ClientProbe"

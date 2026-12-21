@@ -32,8 +32,10 @@ cancelled prediction for 30 seconds will stop with exit code 124.
 Format: mode/rows/min/layer:expert[,layer:expert][@gain].
 Rows: 64..512 by 16 or 1024/1536/2048. Optional power-of-two gain exponent: 3,5,7.
 --documents enables up to four in-memory checkpoints for single-turn lookups.
-Qwen4 MoE, loopback only. Default: GPU, 32K, KV16. ANE needs mixed
-6/8-bit weights and an output PEFT. No model download or external service.";
+Qwen4 MoE MLX affine g64, loopback only. Default: GPU, 32K, KV16.
+Original 4-bit: GPU or baseline, omit --adapter. Mixed 6/8-bit: optional
+compatible lm_head PEFT (tested with v3.2), required for ANE.
+No model download or external service.";
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, message)

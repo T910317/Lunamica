@@ -1,6 +1,7 @@
 // Experimental Gemma 4 E2B text graph. MLX is the tensor runtime, not a model
 // server. The catalog verifies the *entire* fixed profile before any payload I/O.
 #include "gemma4.hpp"
+#include "greedy_queue.hpp"
 #include "../../core/model_catalog.hpp"
 #include <mlx/mlx.h>
 
@@ -26,7 +27,6 @@ constexpr int layers = 35;
 constexpr int owners = 15;
 constexpr int window = 512;
 constexpr int chunk = 2048;
-constexpr int queue_limit = 8192;
 constexpr int vocab = 262144;
 constexpr int hidden = 1536;
 constexpr int per_layer = 256;
@@ -285,7 +285,7 @@ class Gemma4 final : public Model {
     // At most one extra greedy step. Only the matching next call may
     // commit its KV. No layer aliases a stale state after a reset or a miss.
     int overlap(int token, int budget, StepStats* stats) {
-        const bool matched = pending_ && pending_->position == pos_ && pending_->input == token;
+        const bool matched = pending_ && gemma4_queue::matches(pending_->position, pending_->input, pos_, token);
         const int streak = matched ? pending_->streak + 1 : 1;
         if (!matched) discard();
         State active = matched ? std::move(pending_->state) : cache_;
@@ -297,7 +297,7 @@ class Gemma4 final : public Model {
         const int after = pos_ + 1;
         // Avoid carrying a second long global KV and skip known final steps.
         std::optional<Prepared> candidate;
-        if (budget > 1 && after < info_.max_seq_len && after < queue_limit) {
+        if (gemma4_queue::prepare(after, budget, info_.max_seq_len)) {
             State future = active;
             const auto input = mx::reshape(mx::astype(current, mx::int32), {1, 1});
             auto prediction = mx::argmax(transformer(input, 1, false, future, after));
@@ -307,12 +307,12 @@ class Gemma4 final : public Model {
         // Short replies can end before the overlapped work pays for a
         // discarded last step. Build the graph while waiting, but keep the
         // GPU submission behind the EOS check until a sustained run of hits.
-        const bool early = streak > 32 && candidate.has_value();
+        const bool early = gemma4_queue::submit_early(streak, candidate.has_value());
         if (early) mx::async_eval(candidate->prediction);
         const int next = int(current.item<uint32_t>());
         require(next >= 0 && next < vocab, "invalid Gemma 4 prediction");
         const auto& eos = info_.eos_token_ids;
-        if (candidate && std::find(eos.begin(), eos.end(), next) == eos.end()) {
+        if (candidate && gemma4_queue::keep(next, eos)) {
             candidate->input = next;
             if (!early) mx::async_eval(candidate->prediction);
             pending_ = std::move(candidate);
@@ -345,7 +345,7 @@ class Gemma4 final : public Model {
         }
         int i = 0;
         try {
-            if (pipeline_ && !read_logits && !cancel_ && (pending_ || (budget > 1 && pos_ + 1 < queue_limit))) {
+            if (gemma4_queue::use(pipeline_, read_logits, bool(cancel_), pending_.has_value(), pos_ + 1, budget)) {
                 *next = overlap(*ids, budget, stats);
                 i = count;
             } else {

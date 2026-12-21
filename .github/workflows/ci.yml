@@ -42,3 +42,9 @@ jobs:
 
       - name: Verify recorded HT36 loader controls
         run: python3 -B docs/research/ht36-loader/verify.py
+
+      - name: Check macOS client selection, cancellation and stream errors
+        run: bash scripts/check-macos.sh "$RUNNER_TEMP/lunamica-client"
+
+      - name: Test Rust launcher and scheduling policies
+        run: cargo test --workspace --locked --offline

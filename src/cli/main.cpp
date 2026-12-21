@@ -3,6 +3,7 @@
 #include "cli.hpp"
 #include "model_family.hpp"
 #include "model_catalog.hpp"
+#include "ht_ane_policy.hpp"
 #include "ane_builder.hpp"
 #include "ane_policy.hpp"
 #include "json.hpp"
@@ -207,6 +208,10 @@ void Cli::prepare_ane_models() {
 int Cli::run_command() {
     const auto cfg = parse_json(read_text_file(model_dir + "/config.json"));
     const auto family = model_family(cfg["model_type"].as_string());
+    if (cmd == "serve" && q4m::ht_ane_opted(std::getenv("LUNAMICA_LOCAL"))) {
+        const char* adapter = std::getenv("LUNAMICA_OUTPUT_PEFT");
+        validate_local_model(model_dir, cfg, (adapter && *adapter) || q4m::ht_requested(ane_models_dir));
+    }
     if (family.id == Family::gemma4) {
         // Legacy defaults target the original Metal models, not unknown hardware.
         // Only adapt implicit controls. Never silently accept an explicit feature.
@@ -917,7 +922,7 @@ int main(int argc, char** argv) {
     try {
 #ifdef __APPLE__
         if (cmd == "serve" && !watch_app_parent()) {
-            std::fprintf(stderr, "無法確認月雲母 App 正在執行，已取消載入。\n");
+            std::fprintf(stderr, "無法確認 Lunamica App 正在執行，已取消載入。\n");
             return 1;
         }
 #endif

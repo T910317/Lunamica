@@ -4,15 +4,15 @@ version = 3
 
 [[package]]
 name = "lunamica-cli"
-version = "0.2.0-alpha.2"
+version = "0.2.0-beta.1"
 
 [[package]]
 name = "lunamica-policy"
-version = "0.2.0-alpha.2"
+version = "0.2.0-beta.1"
 
 [[package]]
 name = "lunamica-sim"
-version = "0.2.0-alpha.2"
+version = "0.2.0-beta.1"
 dependencies = [
  "lunamica-policy",
 ]

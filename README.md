@@ -14,9 +14,11 @@
 
 研發議題　[SSD 快取預算](https://github.com/T910317/Lunamica/issues/2) · [混合精度 MoE](https://github.com/T910317/Lunamica/issues/3) · [本機轉換 GGUF](https://github.com/T910317/Lunamica/issues/4)
 
-**Apple Silicon 上的多請求推理實驗框架**　·　`v0.2.0-alpha.2`
+**Apple Silicon 上的多請求推理實驗框架**　·　`v0.2.0-beta.1` 候選分支
 
-[下載 Mac App](https://github.com/T910317/Lunamica/releases/download/v0.2.0-alpha.2/Lunamica-v0.2.0-alpha.2-macos-arm64.zip) · [發版頁與 SHA-256](https://github.com/T910317/Lunamica/releases/tag/v0.2.0-alpha.2) · [快速開始](macos/QuickStart.txt) · [效能和限制](docs/research/alpha1/README.md)
+這個分支新增模型相容性檢查、記憶體估算及串流復原。[候選版本範圍](docs/development/beta1.md)列出檢查方式與限制。下列下載連結仍指向公開的 Alpha.2。
+
+[下載 Alpha.2 Mac App](https://github.com/T910317/Lunamica/releases/download/v0.2.0-alpha.2/Lunamica-v0.2.0-alpha.2-macos-arm64.zip) · [發版頁與 SHA-256](https://github.com/T910317/Lunamica/releases/tag/v0.2.0-alpha.2) · [候選版說明](macos/QuickStart.txt) · [效能和限制](docs/research/alpha1/README.md)
 
 ## 在 Mac 上開始
 
