@@ -75,14 +75,33 @@ struct ClientProbe {
         run.setLookup(false)
     }
 
+    static func solve(_ run: Runtime) async throws {
+        guard !run.readingTable, !run.solve else { throw Failure("unexpected default reasoning") }
+        run.clear()
+        run.solve = true
+        defer { run.solve = false }
+        guard run.settingsForSend() == .solve else { throw Failure("reasoning option not applied") }
+        run.draft = "I have 4 trays. Each tray has 7 pears. I give 3 pears away. How many pears remain? Return just the decimal integer."
+        run.send()
+        guard run.replying else { throw Failure("reasoning did not start") }
+        try await wait(seconds: 150) { !run.replying }
+        guard run.phase == .online, run.chat.count == 2, run.notice.isEmpty,
+              let last = run.chat.last, !last.isUser, !last.interrupted,
+              last.text.trimmingCharacters(in: .whitespacesAndNewlines) == "25" else {
+            throw Failure("reasoning transport or final answer mismatch")
+        }
+        run.clear()
+        print("PASS opt-in solve, final content only")
+    }
+
     static func test(_ run: Runtime) async throws {
         let argv = CommandLine.arguments
         let flags = Set(argv.dropFirst(6))
         guard argv.count >= 6, let mode = LaunchOptions.Mode(rawValue: argv[1]),
               argv[2].hasPrefix("/"), argv[3] == "-" || argv[3].hasPrefix("/"),
               let k = Int(argv[5]), LaunchOptions.windows.contains(k),
-              flags.isSubset(of: ["--documents", "--baseline", "--cancel", "--synthetic", "--exit-ready"]) else {
-            throw Failure("Usage: ClientProbe gpu|ane|baseline /absolute/model /absolute/adapter|- PORT 32|64|128|192 [--documents] [--baseline] [--cancel] [--synthetic] [--exit-ready]")
+              flags.isSubset(of: ["--documents", "--baseline", "--cancel", "--synthetic", "--exit-ready", "--solve"]) else {
+            throw Failure("Usage: ClientProbe gpu|ane|baseline /absolute/model /absolute/adapter|- PORT 32|64|128|192 [--documents] [--baseline] [--cancel] [--synthetic] [--exit-ready] [--solve]")
         }
         let chosen = LaunchOptions(model: argv[2], adapter: argv[3] == "-" ? "" : argv[3], mode: mode,
                                    contextK: k, portText: argv[4], documents: flags.contains("--documents"))
@@ -118,6 +137,10 @@ struct ClientProbe {
             print("PASS cancelled in-flight reply")
         }
         try await chat(run, synthetic: flags.contains("--synthetic"))
+        if flags.contains("--solve") {
+            try await solve(run)
+            guard run.settingsForSend() == .chat else { throw Failure("normal chat settings not restored") }
+        }
         if chosen.documents {
             try await lookup(run, synthetic: flags.contains("--synthetic"))
         }

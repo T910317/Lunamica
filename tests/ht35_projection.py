@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic macOS 15+ projection checks. Use --offline for CPU-only deadline checks."""
+"""Synthetic macOS 15+ projection checks. Use --offline for CPU-only ordering and deadline checks."""
 import argparse
 import os
 from pathlib import Path
@@ -15,6 +15,13 @@ from ht35_compute_check import fixture
 
 
 def offline(root):
+    witness = root / "projection-witness"
+    subprocess.run([
+        "clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Isrc/models/qwen4",
+        "tests/ht35_projection_witness.cpp", "-o", witness
+    ], check=True, cwd=ROOT)
+    subprocess.run([witness], check=True, cwd=root, timeout=10)
+
     # Use a standalone test binary with the local launcher's argument shape.
     # It neither opens a port nor creates a Metal device.
     cli = root / "mometal"
@@ -99,6 +106,18 @@ def check(probe, root):
             assert not batches
             assert "[qwen4-stall] lanes=3 cb=12/30" in proc.stderr
             assert "[qwen4-stall] slot=2 writer=1 layer=0 kind=2" in proc.stderr
+            assert "PRIVATE_CALLBACK_DETAIL" not in proc.stderr and "PRIVATE_CALLBACK_DETAIL" not in proc.stdout
+            assert "[qwen4-async] slot=0 layer=0 kind=0" in proc.stderr and "sub=0 class=3" in proc.stderr
+            assert "[qwen4-drain] outstanding=1 cancelled=1" in proc.stderr
+            for phase, slot in (("stall", 2), ("drain", 0)):
+                line, = [line for line in proc.stderr.splitlines()
+                         if line.startswith(f"[qwen4-{phase}] async_slot={slot} ")]
+                trace = dict(pair.split("=") for pair in line.split()[1:])
+                assert all(value.isdecimal() for value in trace.values()), trace
+                # A held callback has entered and validated, even though its
+                # writer is still live. Inline completion may precede return.
+                assert all(trace[k] == "1" for k in ("subs", "left", "started", "entered", "validated")), trace
+                assert all(trace[k] == "0" for k in ("finished", "duplicate", "skipped", "submit_error")), trace
             assert "PASS async cancellation" in proc.stdout and "1 pack runs still in flight" in proc.stderr, proc
             print(proc.stdout.strip())
             continue

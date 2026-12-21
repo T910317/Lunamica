@@ -27,6 +27,7 @@ swiftc -module-cache-path "$cache" -parse-as-library \
     -target arm64-apple-macosx15.0 -O "$src/ht35_compute.swift" -o "$b/ht35_compute"
 python3 -B "$src/ht35_compute_check.py" "$b/ht35_compute"
 python3 -B tests/ht35_projection.py
+python3 -B tests/local_projections.py
 python3 -B tests/ht35_pack.py "$b"
 export MOMETAL_NO_BINARCHIVE=1 MOMETAL_SHADER_OVERRIDE_DIR="$PWD/shaders"
 for surface in memory iosurface; do

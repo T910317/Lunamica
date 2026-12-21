@@ -3,7 +3,7 @@ import Foundation
 import Synchronization
 
 enum LocalFailure: LocalizedError, Equatable {
-    case waiting, unrelated, timeout, disconnected, malformed, reloadRequired
+    case waiting, unrelated, timeout, disconnected, malformed, reloadRequired, solveLimit
     case message(String)
 
     var errorDescription: String? {
@@ -13,6 +13,7 @@ enum LocalFailure: LocalizedError, Equatable {
         case .timeout: "等待回應逾時，請減少輸入或開新對話。"
         case .disconnected: "和本機引擎的連線中斷了。"
         case .malformed: "本機引擎的回應不完整。"
+        case .solveLimit: "解題已達回覆上限，還沒有答案。請把問題拆小，或關閉「解題」後再送出。"
         case .reloadRequired: "引擎需要重新載入。請按「用純 GPU 基準重啟」。這一題不會自動重送。"
         case .message(let text): text
         }
@@ -81,7 +82,9 @@ struct ChatLine: Identifiable, Sendable {
 struct ReplySettings: Sendable, Equatable {
     let limit: Int
     let temperature: Double
+    var solving = false
     static let chat = ReplySettings(limit: 2048, temperature: 0.25)
+    static let solve = ReplySettings(limit: 2048, temperature: 0, solving: true)
     static let lookup = ReplySettings(limit: 24, temperature: 0)
 }
 
@@ -163,25 +166,30 @@ struct LocalAPI: Sendable {
         }
         return try JSONSerialization.data(withJSONObject: [
             "model": model, "messages": messages, "max_tokens": settings.limit, "temperature": settings.temperature,
-            "stream": true, "reasoning_effort": "none", "chat_template_kwargs": ["enable_thinking": false]
+            "stream": true, "reasoning_effort": settings.solving ? "medium" : "none",
+            "chat_template_kwargs": ["enable_thinking": settings.solving]
         ])
     }
 
     func model(until deadline: ContinuousClock.Instant) throws -> LocalModel {
         struct Models: Decodable { let data: [LocalModel] }
         var body = Data()
-        try exchange(body: nil, warmup: deadline) { chunk in body.append(chunk) }
+        try exchange(.models, warmup: deadline) { chunk in body.append(chunk) }
         guard let model = try JSONDecoder().decode(Models.self, from: body).data.first, !model.id.isEmpty
         else { throw LocalFailure.malformed }
         return model
     }
 
     func chat(model: String, lines: [ChatLine], settings: ReplySettings, onText: (String) -> Void) throws -> Bool {
-        var stream = ReplyStream()
-        try exchange(body: Self.chatBody(model: model, lines: lines, settings: settings)) { data in
+        var stream = ReplyStream(solving: settings.solving)
+        try exchange(.chat(Self.chatBody(model: model, lines: lines, settings: settings))) { data in
             try stream.append(data, onText: onText)
         }
         return try stream.finish()
+    }
+
+    func checkHealth() throws {
+        try exchange(.health) { _ in }
     }
 
     private static func withAddress(_ port: UInt16, _ f: (UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Int32 {
@@ -289,14 +297,24 @@ struct LocalAPI: Sendable {
         throw LocalFailure.timeout
     }
 
-    private func exchange(body: Data?, warmup: ContinuousClock.Instant? = nil,
+    private enum Request { case models, health, chat(Data) }
+
+    private func exchange(_ request: Request, warmup: ContinuousClock.Instant? = nil,
                           receive: (Data) throws -> Void) throws {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw LocalFailure.disconnected }
         defer { close(fd) }
         try Task.checkCancellation()
         try connect(fd, warmup: warmup)
-        let path = body == nil ? "GET /v1/models" : "POST /v1/chat/completions"
+        let path: String
+        var body: Data?
+        switch request {
+        case .models: path = "GET /v1/models"
+        case .health: path = "GET /health"
+        case .chat(let data):
+            path = "POST /v1/chat/completions"
+            body = data
+        }
         var header = "\(path) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\n"
         if let body { header += "Content-Type: application/json\r\nContent-Length: \(body.count)\r\n" }
         var packet = Data((header + "\r\n").utf8)
@@ -346,6 +364,13 @@ struct LocalAPI: Sendable {
         }
         guard let status else { throw LocalFailure.malformed }
         if status != 200 {
+            if case .health = request {
+                // Overload also returns 503. Health has its own schema, separate from chat errors.
+                struct Health: Decodable { let status: String }
+                guard status == 503, let health = try? JSONDecoder().decode(Health.self, from: remainder),
+                      health.status == "reload_required" else { throw LocalFailure.malformed }
+                throw LocalFailure.reloadRequired
+            }
             struct Problem: Decodable {
                 struct Details: Decodable { let message: String }
                 let error: Details
@@ -360,6 +385,7 @@ struct LocalAPI: Sendable {
 struct ReplyStream {
     private struct Frame: Decodable {
         struct Choice: Decodable {
+            // Only the public answer can reach the transcript or a later request.
             struct Delta: Decodable { let content: String? }
             let delta: Delta?
             let finish_reason: String?
@@ -373,6 +399,9 @@ struct ReplyStream {
     private var done = false
     private var reason: String?
     private var visible = false
+    private let solving: Bool
+
+    init(solving: Bool = false) { self.solving = solving }
 
     mutating func append(_ data: Data, onText: (String) -> Void) throws {
         pending.append(data)
@@ -391,7 +420,7 @@ struct ReplyStream {
             guard let choices = frame.choices else { throw LocalFailure.malformed }
             for choice in choices {
                 if let delta = choice.delta?.content, !delta.isEmpty {
-                    visible = true
+                    if !visible { visible = !solving || !delta.allSatisfy(\.isWhitespace) }
                     onText(delta)
                 }
                 if let end = choice.finish_reason { reason = end }
@@ -401,9 +430,11 @@ struct ReplyStream {
 
     func finish() throws -> Bool {
         guard pending.allSatisfy({ $0 == 13 || $0 == 32 }),
-              done, visible, let reason, reason == "length" || reason == "stop" else {
+              done, let reason, reason == "length" || reason == "stop" else {
             throw LocalFailure.malformed
         }
+        if solving && !visible && reason == "length" { throw LocalFailure.solveLimit }
+        guard visible else { throw LocalFailure.malformed }
         return reason == "length"
     }
 }

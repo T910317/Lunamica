@@ -10,6 +10,9 @@
 
 #ifdef __OBJC__
 #import <Metal/Metal.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #endif
 
 namespace mi {
@@ -193,6 +196,17 @@ inline void discard_and_release_buffer(__strong id& buf) noexcept {
     buf = nil;
 }
 
+// A missing checkpoint can mean either an unsuccessful capture or an empty
+// buffer. Do not print the localized driver message, model or prompt.
+inline void trace_snapshot_miss(id<MTLCommandBuffer> failed) noexcept {
+    const char* trace = std::getenv("MM_NIGHT_TRACE");
+    if (!trace || std::strcmp(trace, "1")) return;
+    const auto status = failed ? static_cast<long>(failed.status) : 0L;
+    const auto code = failed ? static_cast<long>(failed.error.code) : 0L;
+    std::fprintf(stderr, "[snapshot-miss] reason=%s status=%ld code=%ld\n",
+                 failed ? "capture" : "empty", status, code);
+}
+
 // Non-blocking poll of an async capture CB. If the CB finished with an error, calls `on_invalidate()`.
 // Returns true if the slot remains valid (in-flight or completed cleanly).
 template <typename InvalidateFn>
@@ -203,6 +217,7 @@ inline bool poll_capture_cb(__strong id& save_cb, InvalidateFn&& on_invalidate) 
     const bool ok = (scb.error == nil && scb.status == MTLCommandBufferStatusCompleted);
     save_cb = nil;
     if (!ok) {
+        trace_snapshot_miss(scb);
         on_invalidate();
         return false;
     }
@@ -219,11 +234,13 @@ inline bool wait_and_pin_candidate(__strong id& save_cb, __strong id& state_buf,
         const bool ok = (scb.error == nil && scb.status == MTLCommandBufferStatusCompleted);
         save_cb = nil;
         if (!ok) {
+            trace_snapshot_miss(scb);
             on_invalidate();
             return false;
         }
     }
     if (state_buf != nil && !pin_buffer_nonvolatile(state_buf)) {
+        trace_snapshot_miss(nil);
         on_invalidate();
         return false;
     }

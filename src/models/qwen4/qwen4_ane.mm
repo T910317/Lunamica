@@ -6,6 +6,7 @@
 #import <Metal/Metal.h>
 
 #include "qwen4_ane.hpp"
+#include "qwen4_async_projection.hpp"
 #include "ht35_projection_deadline.hpp"
 
 #include "ane_builder.hpp"
@@ -54,14 +55,15 @@ struct AneProj::Impl {
     std::atomic<bool> signal_failed{false};
     std::atomic<uint64_t> completed{0};
 
-    // Opt-in for routed experiments. The existing event listener never waits
-    // for a permit. Each model belongs to one serial queue for its lifetime.
+    // Each admitted model belongs to one queue. The event listener never waits
+    // on these queues. The local policy is separate from routed experiments.
     using Clock = std::chrono::steady_clock;
     struct Worker {
         dispatch_queue_t queue = nil;
         std::atomic<unsigned> pending{0};
     } workers[kSlots];
     unsigned width = 0;
+    bool dedicated = false;
     struct Counters {
         using Count = std::atomic<unsigned long long>;
         // submitted/queued count packs at the GPU-ready listener. queue_ns
@@ -76,21 +78,81 @@ struct AneProj::Impl {
     std::mutex admission;
     bool writing[kSlots] = {};
     uint64_t deferred[kSlots] = {};
-    struct LastAsync {
+    struct LastSubmission {
         int layer = -1, kind = -1;
         uint64_t wait = 0;
-        std::weak_ptr<std::atomic<int>> pending;
+        // Keep the most recent numeric record even if a submit threw and
+        // the framework released its callback without invoking it.
+        std::shared_ptr<AsyncProjection> progress;
+        int worker = -1;
+        int subs = 0;
     } last[kSlots]; // under admission; never own a callback or its buffers
+    // Odd = entered synchronous call, even = returned or threw.
+    // Read under admission so a later user of this slot cannot reset it.
+    std::atomic<int> worker_step[kSlots] = {};
     Ht35ProjectionDeadline deadline;
 
-    void configure_workers() {
+    void report_slots(const char* prefix, const uint64_t* gpu_targets, const uint64_t* ane_targets) {
+        for (int s = 0; s < kSlots; ++s) {
+            LastSubmission record;
+            int step = 0;
+            bool writer;
+            {
+                std::unique_lock<std::mutex> lk(admission, std::try_to_lock);
+                if (!lk) {
+                    std::fprintf(stderr, "%s slot=%d admission_busy=1\n", prefix, s);
+                    continue;
+                }
+                writer = writing[s];
+                record = last[s];
+                step = worker_step[s].load(std::memory_order_relaxed);
+            }
+            if (record.worker >= 0) {
+                std::fprintf(stderr, "%s sync_slot=%d admitted=%llu subs=%d worker=%d started=%d returned=%d\n",
+                             prefix, s, record.wait, record.subs, record.worker, (step + 1) / 2, step / 2);
+            }
+            const auto sub = record.progress ? record.progress->snapshot() : AsyncProjection::Snapshot{};
+            // Events and callback masks can advance independently. The
+            // admitted value identifies the generation, even during drain.
+            @try {
+                std::fprintf(stderr, "%s slot=%d writer=%d layer=%d kind=%d left=%d "
+                             "admitted=%llu gpu=%llu/%llu ane=%llu/%llu\n",
+                             prefix, s, int(writer), record.layer, record.kind, record.progress ? sub.left : (record.worker >= 0 ? record.subs - step / 2 : -1),
+                             record.wait, gpu_ev[s].signaledValue, gpu_targets[s], ane_ev[s].signaledValue, ane_targets[s]);
+            } @catch (NSException*) {
+                std::fprintf(stderr, "%s slot=%d event_read_failed=1\n", prefix, s);
+            }
+            if (!record.progress) continue;
+            std::fprintf(stderr, "%s async_slot=%d admitted=%llu subs=%d left=%d sealed=%u "
+                         "started=%u returned=%u entered=%u validated=%u finished=%u skipped=%u duplicate=%u "
+                         "service_error=%u backing_error=%u callback_error=%u submit_error=%u\n",
+                         prefix, s, record.wait, sub.subs, sub.left, sub.sealed,
+                         sub.started, sub.returned, sub.entered, sub.validated, sub.finished, sub.skipped, sub.duplicate,
+                         sub.service_error, sub.backing_error, sub.callback_error, sub.submit_error);
+        }
+    }
+
+    void configure_workers(bool verified_shared) {
         const char* n = std::getenv("LUNAMICA_HT35_PROJ_WORKERS");
-        if (!n) return;
         const char* route = std::getenv("LUNAMICA_HT35");
-        if (!route || !*route || n[0] < '1' || n[0] > '3' || n[1])
-            throw std::invalid_argument("LUNAMICA_HT35_PROJ_WORKERS requires HT35 and 1, 2 or 3");
-        width = unsigned(n[0] - '0');
-        deadline.configure(width);
+        if (n) {
+            if (!route || !*route || n[0] < '1' || n[0] > '3' || n[1])
+                throw std::invalid_argument("LUNAMICA_HT35_PROJ_WORKERS requires HT35 and 1, 2 or 3");
+            width = unsigned(n[0] - '0');
+            deadline.configure(width);
+        } else {
+            auto enabled = [](const char* key) {
+                const char* value = std::getenv(key);
+                return value && !std::strcmp(value, "1");
+            };
+            if (!verified_shared || route || !enabled("LUNAMICA_LOCAL") ||
+                !enabled("LUNAMICA_MIXED_ANE") || !enabled("LUNAMICA_MIXED_ANE_SHARED")) return;
+            // Bind each pack to a serial queue. Different slots still use distinct
+            // IOSurfaces, and the GPU cannot consume a slot before its writer leaves.
+            dedicated = true;
+            width = 3;
+            std::fprintf(stderr, "[local-ane] linear=serial shared=serial queues=%u\n", width);
+        }
         for (unsigned i = 0; i < width; ++i) {
             workers[i].queue = dispatch_queue_create("lunamica.ht35.projection",
                 dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
@@ -141,7 +203,8 @@ struct AneProj::Impl {
         return false;
     }
 
-    void run_pack(Pack& pk, int slot, int n, uint64_t signal, unsigned worker, Clock::time_point ready) {
+    void run_pack(Pack& pk, int layer, PackKind kind, int slot, int n, uint64_t wait,
+                  uint64_t signal, unsigned worker, Clock::time_point ready) {
         stats.queue_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - ready).count();
         struct Completion {
             Impl& state;
@@ -160,7 +223,11 @@ struct AneProj::Impl {
         {
             std::lock_guard<std::mutex> lk(admission);
             if (cancelled.load() || batch_failed.load()) return;
-            if (!writing[slot]) completion.owner = writing[slot] = true;
+            if (!writing[slot]) {
+                completion.owner = writing[slot] = true;
+                last[slot] = {layer, int(kind), wait, nullptr, int(worker), n};
+                worker_step[slot].store(0, std::memory_order_relaxed);
+            }
         }
         if (!completion.owner) {
             batch_failed.store(true);
@@ -175,6 +242,7 @@ struct AneProj::Impl {
             ++stats.calls;
             bool ok = false;
             const int sub = completion.started++;
+            worker_step[slot].store(2 * sub + 1, std::memory_order_relaxed);
             try {
                 ok = predict(pk, slot, sub);
             } catch (const std::exception& e) {
@@ -184,6 +252,7 @@ struct AneProj::Impl {
                 ++stats.exceptions;
                 fail(pk.label + " pack: unexpected projection exception");
             }
+            worker_step[slot].store(2 * sub + 2, std::memory_order_relaxed);
             --stats.active;
             if (!ok) {
                 batch_failed.store(true);
@@ -197,6 +266,11 @@ struct AneProj::Impl {
 
     void report_workers() {
         if (!width || !stats.submitted.load()) return;
+        if (dedicated && !std::getenv("MOMETAL_QWEN4_ANE_PROFILE")) {
+            if (stats.failed.load() || stats.overlap.load())
+                std::fprintf(stderr, "[local-ane] projection error on serial queue\n");
+            return;
+        }
         std::fprintf(stderr,
             "[ht35-proj] workers=%u submitted=%llu subblocks=%llu queued=%llu queue_us=%.3f "
             "calls=%llu completed=%llu retries=0 cancelled=%llu failed=%llu overlap=%llu peak=%llu "
@@ -230,7 +304,7 @@ AneProj::AneProj(id<MTLDevice> dev, const std::string& dir, const std::string& f
     const auto t0 = std::chrono::steady_clock::now();
     Impl& I = *impl_;
     I.dev = dev;
-    I.configure_workers();
+    I.configure_workers(dense_rows > 0 && shared);
     const int n_layers = static_cast<int>(is_attn.size());
     for (int p = 0; p < PLANES; ++p) channels_[p] = channels[p];
 
@@ -398,7 +472,7 @@ AneProj::AneProj(id<MTLDevice> dev, const std::string& dir, const std::string& f
     // program and we verify CoreML writes directly into each IOSurface output backing.
     {
         const size_t max_w = static_cast<size_t>(kSlots * subs_);
-        const size_t nw = std::max<size_t>(1, std::min({size_t(I.width ? I.width : 8), max_w, jobs.size()}));
+        const size_t nw = std::max<size_t>(1, std::min({size_t(I.width && !I.dedicated ? I.width : 8), max_w, jobs.size()}));
         std::atomic<size_t> next{0};
         std::vector<std::thread> th;
         th.reserve(nw);
@@ -445,7 +519,7 @@ id AneProj::gpu_event(int slot) const { return impl_->gpu_ev[slot]; }
 id AneProj::ane_event(int slot) const { return impl_->ane_ev[slot]; }
 
 dispatch_queue_t AneProj::routed_queue() const {
-    return impl_->width ? impl_->workers[impl_->width-1].queue : nil;
+    return impl_->width && !impl_->dedicated ? impl_->workers[impl_->width-1].queue : nil;
 }
 
 uint64_t AneProj::completed() const { return impl_->completed.load(std::memory_order_relaxed); }
@@ -458,27 +532,7 @@ void AneProj::report_stall(unsigned lanes, size_t index, size_t count) const {
     const auto& p = impl_;
     std::fprintf(stderr, "[qwen4-stall] lanes=%u cb=%zu/%zu outstanding=%d workers=%u signal_error=%d\n",
                  lanes, index, count, p->in_flight.load(), p->width, int(p->signal_failed.load()));
-    for (int s = 0; s < kSlots; ++s) {
-        Impl::LastAsync last;
-        bool writer;
-        {
-            std::unique_lock<std::mutex> lk(p->admission, std::try_to_lock);
-            if (!lk) return;
-            writer = p->writing[s];
-            last = p->last[s];
-        }
-        const auto pending = last.pending.lock();
-        @try {
-            // Observations can advance between reads. Do not treat them as a barrier.
-            std::fprintf(stderr, "[qwen4-stall] slot=%d writer=%d layer=%d kind=%d left=%d "
-                         "admitted=%llu gpu=%llu/%llu ane=%llu/%llu\n",
-                         s, int(writer), last.layer, last.kind, pending ? pending->load() : -1,
-                         last.wait, p->gpu_ev[s].signaledValue, gpu_val_[s],
-                         p->ane_ev[s].signaledValue, ane_val_[s]);
-        } @catch (NSException*) {
-            std::fprintf(stderr, "[qwen4-stall] slot=%d event_read_failed\n", s);
-        }
-    }
+    p->report_slots("[qwen4-stall]", gpu_val_, ane_val_);
 }
 
 std::string AneProj::take_error() {
@@ -486,6 +540,7 @@ std::string AneProj::take_error() {
     std::lock_guard<std::mutex> lk(impl_->err_mtx);
     std::string e;
     e.swap(impl_->err);
+    if (impl_->dedicated && !e.empty()) e = "qwen4 projection failed";
     if (impl_->signal_failed.load(std::memory_order_acquire)) return "ANE event failed; reload required";
     return e;
 }
@@ -520,9 +575,17 @@ void AneProj::abandon() {
     if (drain_failed_)
         std::fprintf(stderr, "[qwen4] ANE: %d pack runs still in flight after a failed prefill\n",
                      remaining);
+    if (drain_failed_) {
+        // gpu_ev was advanced by cancellation. Never mistake this second
+        // snapshot for the original GPU progress at the command-buffer error.
+        std::fprintf(stderr, "[qwen4-drain] outstanding=%d cancelled=1 signal_error=%d\n",
+                     remaining, int(I.signal_failed.load()));
+        I.report_slots("[qwen4-drain]", gpu_val_, ane_val_);
+    }
     release_waits();
     const auto err = take_error();
-    if (I.width && !err.empty()) std::fprintf(stderr, "[ht35-proj-error] during drain: %s\n", err.c_str());
+    if (I.width && !err.empty())
+        std::fprintf(stderr, "[qwen4-drain] projection_error=1 workers=%u\n", I.width);
     std::lock_guard<std::mutex> lk(I.admission);
     I.deadline.finish_locked(I, !drain_failed_);
 }
@@ -554,14 +617,14 @@ void AneProj::submit(int layer, int slot, int n_subs, uint64_t wait, uint64_t si
                 I->stats.subblocks += n_subs;
                 if (I->workers[worker].pending.fetch_add(1)) ++I->stats.queued;
                 dispatch_async(I->workers[worker].queue, ^{
-                    I->run_pack(*pk, slot, n_subs, signal, worker, ready);
+                    I->run_pack(*pk, layer, kind, slot, n_subs, wait, signal, worker, ready);
                 });
                 return;
             }
             // Async sub-blocks share one slot lease through the final callback.
             // Never hold admission while submitting to Core ML or signalling Metal.
             bool owner = false, overlap = false;
-            auto left = std::make_shared<std::atomic<int>>(n_subs);
+            auto progress = std::make_shared<AsyncProjection>(n_subs);
             {
                 std::lock_guard<std::mutex> lk(I->admission);
                 if (!I->cancelled.load(std::memory_order_acquire) && !I->batch_failed.load()) {
@@ -570,7 +633,7 @@ void AneProj::submit(int layer, int slot, int n_subs, uint64_t wait, uint64_t si
                         overlap = true;
                     } else {
                         owner = I->writing[slot] = true;
-                        I->last[slot] = {layer, int(kind), wait, left};
+                        I->last[slot] = {layer, int(kind), wait, progress};
                     }
                 }
             }
@@ -584,47 +647,69 @@ void AneProj::submit(int layer, int slot, int n_subs, uint64_t wait, uint64_t si
                 I->in_flight.fetch_sub(1, std::memory_order_acq_rel);
                 return;
             }
-            auto finish_one = [I, left, slot, signal]() {
-                if (left->fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                    I->publish(slot, signal, true);
-                    I->in_flight.fetch_sub(1, std::memory_order_acq_rel);
-                }
+            auto publish = [I, slot, signal]() {
+                I->publish(slot, signal, true);
+                I->in_flight.fetch_sub(1, std::memory_order_acq_rel);
+            };
+            using Error = AsyncProjection::Error;
+            auto fail = [I, progress, slot, layer, kind, wait](int sub, Error error) {
+                progress->fail(sub, error);
+                I->batch_failed.store(true, std::memory_order_release);
+                // Neither the model error nor the exception reason belongs
+                // in a diagnostic or in an error returned to a client.
+                I->fail("ANE async projection failed (class=" + std::to_string(unsigned(error)) + ")");
+                std::fprintf(stderr, "[qwen4-async] slot=%d layer=%d kind=%d admitted=%llu sub=%d class=%u\n",
+                             slot, layer, int(kind), wait, sub, unsigned(error));
             };
             for (int b = 0; b < n_subs; ++b) {
-                if (I->cancelled.load(std::memory_order_acquire)) {
-                    finish_one();
+                if (I->cancelled.load(std::memory_order_acquire) || I->batch_failed.load(std::memory_order_acquire)) {
+                    progress->skip(b);
                     continue;
                 }
                 const Impl::Call& c = pk->calls[slot][b];
                 void* want = I->plane(pk->out_plane, slot, b).pixel_buffer;
+                progress->start(b);
                 @try {
                     [pk->model predictionFromFeatures:c.prov options:c.opts completionHandler:^(id<MLFeatureProvider> r, NSError* e) {
+                        // Ignore duplicates before touching model state, even
+                        // if the slot has since admitted a different pack.
+                        if (!progress->enter(b)) {
+                            std::fprintf(stderr, "[qwen4-async] slot=%d admitted=%llu sub=%d duplicate=1\n",
+                                         slot, wait, b);
+                            return;
+                        }
                         @try {
-                            if (r == nil) I->fail(pk->label + " pack: " + mi::ane_ns_err_str(e));
+                            if (!r || e) fail(b, Error::Service);
                             else if (!mi::same_backing_iosurface([r featureValueForName:@"y"].multiArrayValue.pixelBuffer, want))
-                                I->fail(pk->label + " pack: CoreML did not write into the output backing");
+                                fail(b, Error::Backing);
                             else {
+                                progress->validated(b);
                                 I->completed.fetch_add(1, std::memory_order_relaxed);
 #ifdef HT35_PROJECTION_TEST
                                 extern void projection_test_callback();
                                 projection_test_callback();
 #endif
                             }
-                        } @catch (NSException* ex) {
-                            I->fail(pk->label + " pack exception: " + mi::ane_ns_ex_str(ex));
+                        } @catch (...) {
+                            fail(b, Error::Callback);
                         }
-                        finish_one();
+                        if (progress->finish(b)) publish();
                     }];
-                } @catch (NSException* ex) {
-                    I->fail(pk->label + " pack submit exception: " + mi::ane_ns_ex_str(ex));
-                    finish_one();
+                    progress->returned(b);
+                } @catch (...) {
+                    // The framework may have accepted the work before it
+                    // threw. Without its callback the lease stays closed,
+                    // including across cancellation and drain expiry.
+                    fail(b, Error::Submit);
                 }
             }
+            if (progress->seal()) publish();
         }];
-    } @catch (NSException* ex) {
+    } @catch (NSException*) {
         I->in_flight.fetch_sub(1, std::memory_order_acq_rel);
-        throw std::runtime_error("AneProj::submit notifyListener exception: " +
-                                 (ex.reason ? std::string([ex.reason UTF8String]) : std::string("NSException")));
+        std::fprintf(stderr, "[qwen4-schedule] slot=%d layer=%d kind=%d wait=%llu listener_error=1\n",
+                     slot, layer, int(kind), wait);
+        throw std::runtime_error("AneProj::submit notifyListener exception");
     }
 }
 

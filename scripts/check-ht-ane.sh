@@ -8,6 +8,16 @@ cd "$(dirname "$0")/.."
 build=$(cd "${1:-build}" && pwd -P)
 test -x "$build/mometal" && test -x "$build/lunamica"
 export PYTHONDONTWRITEBYTECODE=1 MOMETAL_NO_BINARCHIVE=1
+/usr/bin/clang++ -std=c++20 -fobjc-arc -Wall -Wextra -Werror -Isrc -Isrc/core -Ishaders \
+    -mmacosx-version-min=15.0 -framework Metal -framework Foundation tests/snapshot_miss.mm -o "$build/snapshot_miss"
+MM_NIGHT_TRACE=0 "$build/snapshot_miss" 2>"$build/snapshot-off.log"
+test ! -s "$build/snapshot-off.log"
+MM_NIGHT_TRACE=1 "$build/snapshot_miss" 2>"$build/snapshot-on.log"
+test "$(grep -cFx '[snapshot-miss] reason=empty status=0 code=0' "$build/snapshot-on.log")" -eq 1
+test "$(grep -Ec '^\[snapshot-miss\] reason=capture status=5 code=[0-9]+$' "$build/snapshot-on.log")" -eq 2
+test "$(wc -l < "$build/snapshot-on.log")" -eq 3
+python3 -B tests/ht01/test_ht35_cache_trace.py
+echo 'PASS reclaimed state and failed capture both fall back with distinct opt-in diagnostics'
 python3 -B tests/ht01/ane_linear.py "$build"
 python3 -B -m unittest discover -s tests/ht01 -p test_mini_ane.py
 /usr/bin/clang++ -std=c++20 -fobjc-arc -O2 -Wall -Wextra -Werror -Isrc -Isrc/core \

@@ -11,9 +11,9 @@ from chat_prefix import fixture,server,render,shared_length,HOST,MODEL,mm
 def report_cache_failure(log):
     """Only print bounded numeric cache decisions from this synthetic test."""
     import re
-    label = r"\[(?:document-(?:depth|tail|pair|parents)|snapshot-drop|night)\]"
+    label = r"\[(?:document-(?:depth|tail|pair|parents)|snapshot-drop|snapshot-miss|night)\]"
     number = (r"(?:slots|bytes|target|old|old_priority|new|priority|requested|retained|prefix|prompt|"
-              r"saved|retain|next|budget|original|chosen|select|pos)=-?[0-9]{1,20}")
+              r"saved|retain|next|budget|original|chosen|select|pos|status|code)=-?[0-9]{1,20}")
     field = rf"(?:{number}|kind=(?:current|prior)|reason=[a-z-]{{1,36}})"
     pattern = re.compile(rf"{label} {field}(?: {field})*")
     output = [r for r in log.splitlines() if len(r) <= 240 and pattern.fullmatch(r)]

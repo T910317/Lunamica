@@ -297,6 +297,7 @@ final class Runtime: ObservableObject {
     @Published private(set) var replying = false
     @Published private(set) var since = Date()
     @Published var draft = ""
+    @Published var solve = false
     @Published var lookup = TableLookup()
     @Published private(set) var readingTable = false
     private(set) var reachedLimit = false
@@ -308,6 +309,7 @@ final class Runtime: ObservableObject {
     private var startup: Task<Void, Never>?
     private var reply: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
+    private var healthMonitor: Task<Void, Never>?
     private var restart = false
     private var quitting = false
     private var pendingQuit = false
@@ -415,6 +417,7 @@ final class Runtime: ObservableObject {
                 model = engine
                 api = client
                 phase = .online
+                if chosen.mode == .ane, let child { monitorHealth(client, child) }
             } catch {
                 guard !Task.isCancelled else { return }
                 notice = (error as? LocalFailure)?.localizedDescription ?? "引擎啟動失敗。請確認 App 和模型檔案完整。"
@@ -479,6 +482,35 @@ final class Runtime: ObservableObject {
         throw LocalFailure.message("載入時間超過 30 分鐘。請改用純 GPU 基準或縮短上下文。")
     }
 
+    // A different local client can retire the engine while this window is idle.
+    // Keep at most one read-only probe in flight, off the UI actor. Never retry a prompt.
+    private func monitorHealth(_ client: LocalAPI, _ process: Process) {
+        healthMonitor = Task.detached(priority: .utility) { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(10), tolerance: .seconds(1))
+                    guard process.isRunning else { return }
+                    try client.checkHealth()
+                } catch LocalFailure.reloadRequired {
+                    guard !Task.isCancelled else { return }
+                    await self?.requireReload(process)
+                    return
+                } catch {
+                    // A transient disconnect, timeout or busy server cannot prove retirement.
+                }
+            }
+        }
+    }
+
+    private func requireReload(_ process: Process) {
+        guard process === child, process.isRunning, phase == .online else { return }
+        healthMonitor?.cancel()
+        cancelReply()
+        readingTable = false
+        phase = .reloadRequired
+        notice = LocalFailure.reloadRequired.localizedDescription
+    }
+
     func baseline() {
         cancelReply()
         readingTable = false
@@ -493,6 +525,7 @@ final class Runtime: ObservableObject {
         if retryStop { notice = "" }
         retryStop = false
         startup?.cancel()
+        healthMonitor?.cancel()
         cancelReply()
         readingTable = false
         api = nil
@@ -542,6 +575,7 @@ final class Runtime: ObservableObject {
         guard process === child else { return }
         let expected = phase == .stopping
         startup?.cancel()
+        healthMonitor?.cancel()
         watchdog?.cancel()
         cancelReply()
         readingTable = false
@@ -599,10 +633,15 @@ final class Runtime: ObservableObject {
         replying = false
     }
 
+    func settingsForSend(chatSettings: ReplySettings = .chat) -> ReplySettings {
+        if readingTable { return .lookup }
+        return solve ? .solve : chatSettings
+    }
+
     func send(chatSettings: ReplySettings = .chat) {
         guard phase == .online, !replying, let api, let model, child?.isRunning == true else { return }
         let table = readingTable
-        let settings: ReplySettings = table ? .lookup : chatSettings
+        let settings = settingsForSend(chatSettings: chatSettings)
         let lines: [ChatLine]
         let pending: TableLookup.Pending?
         if table {
@@ -666,12 +705,13 @@ final class Runtime: ObservableObject {
                     reply = nil
                 } catch {
                     guard !Task.isCancelled else { return }
+                    if error as? LocalFailure == .reloadRequired, let child {
+                        requireReload(child)
+                        return
+                    }
+                    reachedLimit = error as? LocalFailure == .solveLimit
                     notice = (error as? LocalFailure)?.localizedDescription ?? "回覆中斷，請重試。"
                     cancelReply()
-                    if error as? LocalFailure == .reloadRequired {
-                        readingTable = false
-                        phase = .reloadRequired
-                    }
                 }
             } onCancel: { work.cancel() }
         }

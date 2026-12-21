@@ -57,7 +57,10 @@ std::chrono::milliseconds projection_test_drain_budget() {
 }
 void projection_test_skipped() { dispatch_semaphore_signal(skipped); }
 void projection_test_callback() {
-    if (fault.exchange(Fault::None) == Fault::Hold) {
+    const auto current = fault.exchange(Fault::None);
+    if (current == Fault::ObjectiveC)
+        [NSException raise:@"TestException" format:@"PRIVATE_CALLBACK_DETAIL"];
+    if (current == Fault::Hold) {
         dispatch_semaphore_signal(entered);
         wait_for(resume);
     }
@@ -109,9 +112,9 @@ int main(int argc, char** argv) {
             const auto configured = std::getenv("LUNAMICA_HT35_PROJ_WORKERS");
             const auto serial = a.routed_queue();
             check(bool(serial) == bool(configured), "missing or unexpected worker queue");
-            auto send = [&](int slot, A::PackKind kind, bool ready = true) {
+            auto send = [&](int slot, A::PackKind kind, bool ready = true, int subs = 3) {
                 const auto in = a.next_gpu_value(slot), out = a.next_ane_value(slot);
-                a.submit(0, slot, 3, in, out, kind);
+                a.submit(0, slot, subs, in, out, kind);
                 if (ready) [(id<MTLSharedEvent>)a.gpu_event(slot) setSignaledValue:in];
                 return out;
             };
@@ -154,10 +157,15 @@ int main(int argc, char** argv) {
             batch(false);
             batch(true);
             if (!configured) {
+                fault = Fault::ObjectiveC;
+                wait(0, send(0, A::PACK_IN, true, 1));
+                check(a.take_error() == "ANE async projection failed (class=3)", "unsafe callback error");
+                a.abandon();
+                check(a.usable(), "callback exception did not drain");
                 // A real Metal waiter can block before the unwind that drains
                 // Core ML. Always return the held completion after a short delay.
                 fault = Fault::Hold;
-                const auto pending = send(2, A::PACK_OUT);
+                const auto pending = send(2, A::PACK_OUT, true, 1);
                 wait_for(entered);
                 auto retired = std::make_shared<std::atomic<bool>>(false);
                 q4m::AnePrefillWatch watch(retired);
@@ -202,7 +210,7 @@ int main(int argc, char** argv) {
                 short_drain = true;
                 const int before = drains;
                 fault = Fault::Hold;
-                const auto late = send(0, A::PACK_IN);
+                const auto late = send(0, A::PACK_IN, true, 1);
                 wait_for(entered);
                 a.abandon();
                 check(!a.usable() && done.signaledValue < late, "timeout reopened or published a live slot");

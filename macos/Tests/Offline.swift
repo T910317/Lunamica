@@ -187,9 +187,72 @@ struct Offline {
         print("PASS listener, exact accepted client and unrelated TCP endpoints")
     }
 
+    @MainActor static func solving() throws {
+        let run = Runtime()
+        try check(!run.solve && run.settingsForSend() == .chat, "solve defaults off")
+        run.solve = true
+        let question = ChatLine(isUser: true, text: "計算答案")
+        let selected = run.settingsForSend()
+        let body = try LocalAPI.chatBody(model: "fixture", lines: [question], settings: selected)
+        let obj = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+        let template = obj?["chat_template_kwargs"] as? [String: Bool]
+        try check(obj?["reasoning_effort"] as? String == "medium" && template?["enable_thinking"] == true &&
+                  obj?["max_tokens"] as? Int == 2048 && obj?["temperature"] as? Double == 0 &&
+                  obj?["stream"] as? Bool == true, "solve payload")
+        run.options.documents = true
+        run.setLookup(true)
+        try check(run.settingsForSend() == .lookup && !run.settingsForSend().solving, "lookup ignores solve")
+        run.setLookup(false)
+        try check(run.settingsForSend() == .solve && !Runtime().solve, "in-memory chat choice only")
+        run.solve = false
+        try check(run.settingsForSend() == .chat && selected.solving, "send snapshots current mode")
+
+        let hidden = #"data: {"choices":[{"delta":{"reasoning_content":"private-fixture"}}]}"# + "\n\n"
+        let answer = #"data: {"choices":[{"delta":{"reasoning":"private-fixture","content":"答案"}}]}"# + "\n\n"
+        let end = #"data: {"choices":[{"delta":{},"finish_reason":"length"}]}"# + "\n\ndata: [DONE]\n\n"
+        var stream = ReplyStream(solving: true)
+        var text = ""
+        for byte in (hidden + answer + end).utf8 {
+            try stream.append(Data([byte])) { text += $0 }
+        }
+        try check(try stream.finish() && text == "答案", "only visible answer survives fragmented solve")
+        let lines = [question, ChatLine(isUser: false, text: text), ChatLine(isUser: true, text: "追問")]
+        let history = try LocalAPI.chatBody(model: "fixture", lines: lines)
+        let json = String(decoding: history, as: UTF8.self)
+        try check(json.contains("答案") && !json.contains("private-fixture") && !json.contains("reasoning_content"),
+                  "no private fields in next turn")
+
+        let blank = #"data: {"choices":[{"delta":{"content":" \n\t"}}]}"# + "\n\n"
+        for input in [hidden + end, hidden + blank + end] {
+            var limited = ReplyStream(solving: true)
+            try limited.append(Data(input.utf8)) { _ in }
+            do {
+                _ = try limited.finish()
+                throw Failure(test: "empty answer succeeded")
+            } catch LocalFailure.solveLimit {
+                try check(LocalFailure.solveLimit.localizedDescription.contains("上限"), "empty answer limit notice")
+            }
+        }
+        var stopped = ReplyStream(solving: true)
+        var pair = [question, ChatLine(isUser: false, text: "")]
+        try stopped.append(Data(hidden.utf8)) { pair[1].text += $0 }
+        var draft = ""
+        ChatLine.interrupt(&pair, draft: &draft)
+        try check(pair.isEmpty && draft == question.text, "stop before answer restores question")
+        try rejects("missing DONE must not finish") { _ = try stopped.finish() }
+        let failure = #"data: {"error":{"message":"reload_required: private-fixture"}}"# + "\n\n"
+        do {
+            var broken = ReplyStream(solving: true)
+            try broken.append(Data((hidden + failure + end).utf8)) { _ in }
+            throw Failure(test: "solve ignored stream error")
+        } catch LocalFailure.reloadRequired {}
+        print("PASS solve opt-in, lookup isolation, fragmented answer, history, empty limit, stop and retirement")
+    }
+
     @MainActor static func main() async throws {
         try await files()
         try endpointProof()
+        try solving()
         var pick = LaunchOptions()
         try check(pick.mode == .gpu && !pick.documents && pick.contextK == 32 && pick.port == 8089, "defaults")
         try rejects("missing model") { _ = try pick.arguments() }

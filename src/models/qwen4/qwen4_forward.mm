@@ -7,6 +7,32 @@ namespace mi {
 
 namespace {
 
+// The server can replace the exception with reload_required. Keep the first
+// visible error in submission order, without logging driver or request text.
+void report_prefill_cb(unsigned lanes, const std::vector<id<MTLCommandBuffer>>& cbs, size_t committed,
+                       size_t index, bool tail_deadline) {
+    // A host deadline skips the normal ordered checks. An earlier CB may
+    // already have failed even though the tail is still waiting.
+    if (tail_deadline) {
+        for (size_t i = 0; i < index; ++i) {
+            if (cbs[i].status == MTLCommandBufferStatusError) {
+                index = i;
+                break;
+            }
+        }
+    }
+    const auto status = cbs[index].status;
+    const bool failed = status == MTLCommandBufferStatusError;
+    NSError* error = failed ? cbs[index].error : nil;
+    const bool metal = [error.domain isEqualToString:MTLCommandBufferErrorDomain];
+    const long code = error.code;
+    std::fprintf(stderr, "[qwen4-cb] lanes=%u cb=%zu/%zu committed=%zu first_error=%ld status=%lu "
+                         "has_error=%d metal_domain=%d code=%ld metal_timeout=%d tail_deadline=%d\n",
+                 lanes, index, cbs.size(), committed, failed ? long(index) : -1L, static_cast<unsigned long>(status),
+                 int(error != nil), int(metal), code, int(metal && code == MTLCommandBufferErrorTimeout),
+                 int(tail_deadline));
+}
+
 inline void scatter_vision_embeds(id e_buf, const float* const* vis_ptrs, uint32_t M, uint32_t D) noexcept {
     if (vis_ptrs == nullptr) return;
     float* ef = static_cast<float*>([(id<MTLBuffer>)e_buf contents]);
@@ -790,6 +816,7 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
     while (tail.status != MTLCommandBufferStatusCompleted && tail.status != MTLCommandBufferStatusError) {
         if (std::chrono::steady_clock::now() > deadline) {
+            report_prefill_cb(2, cbs, committed, cbs.size() - 1, true);
             A.report_stall(2, cbs.size()-1, cbs.size());
             if (ht35) ht35->abandon();
             A.release_waits();
@@ -801,7 +828,10 @@ void Qwen4Model::Impl::run_pair(const int* tokens, uint32_t MA, uint32_t MB, boo
     for (size_t i = 0; i < cbs.size(); ++i) {
         id<MTLCommandBuffer> b = cbs[i];
         [b waitUntilCompleted];
-        if (b.status == MTLCommandBufferStatusError) A.report_stall(2, i, cbs.size());
+        if (b.status == MTLCommandBufferStatusError) {
+            report_prefill_cb(2, cbs, committed, i, false);
+            A.report_stall(2, i, cbs.size());
+        }
         MetalContext::check_command_buffer(b, "qwen4 ANE prefill");
     }
     // The command buffers wait on the ANE: count the span from the first start to the last end.
@@ -1238,6 +1268,7 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
     while (tail.status != MTLCommandBufferStatusCompleted && tail.status != MTLCommandBufferStatusError) {
         if (std::chrono::steady_clock::now() > deadline) {
+            report_prefill_cb(3, cbs, committed, cbs.size() - 1, true);
             A.report_stall(3, cbs.size()-1, cbs.size());
             if (ht35) ht35->abandon();
             A.release_waits();
@@ -1249,7 +1280,10 @@ void Qwen4Model::Impl::run_triple(const int* tokens, uint32_t M0, uint32_t M1, u
     for (size_t i = 0; i < cbs.size(); ++i) {
         id<MTLCommandBuffer> b = cbs[i];
         [b waitUntilCompleted];
-        if (b.status == MTLCommandBufferStatusError) A.report_stall(3, i, cbs.size());
+        if (b.status == MTLCommandBufferStatusError) {
+            report_prefill_cb(3, cbs, committed, i, false);
+            A.report_stall(3, i, cbs.size());
+        }
         MetalContext::check_command_buffer(b, "qwen4 ANE prefill");
     }
     const double wall_ms = (cbs.back().GPUEndTime - cbs.front().GPUStartTime) * 1000.0;

@@ -59,8 +59,11 @@ private struct Sidebar: View {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Lunamica").font(.title2.weight(.semibold))
-                    Text(Bundle.main.object(forInfoDictionaryKey: "LunamicaVersion") as? String ?? "Preview").font(.subheadline).foregroundStyle(.secondary)
-                        .help(Bundle.main.object(forInfoDictionaryKey: "LunamicaVersion") as? String ?? "Lunamica")
+                    let version = Bundle.main.object(forInfoDictionaryKey: "LunamicaVersion") as? String ?? "Preview"
+                    let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+                    let label = build.map { "\(version) (\($0))" } ?? version
+                    Text(label).font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.8).help(label)
                 }
                 Spacer()
                 Status()
@@ -149,7 +152,7 @@ private struct Sidebar: View {
     private var modeDescription: String {
         switch run.options.mode {
         case .gpu: "使用 GPU 快速核心。前綴快取能重用相同的對話開頭，減少重算。"
-        case .ane: "保留 GPU 和前綴快取。長文的部分投影和共享專家交給 Core ML，實際裝置由系統決定。35B 實測投影檔約 2.64 GiB。"
+        case .ane: "讀取長文時可能中斷。長時間使用建議選 GPU。部分運算交給 Core ML，實際裝置由系統決定。35B 實測投影檔約 2.64 GiB。"
         case .baseline: "保留模型、補丁和 KV16，停用 NPU、快速核心、研究排程與文件快照。"
         }
     }
@@ -492,6 +495,7 @@ private struct Conversation: View {
                                 }
                             } else if line.text.isEmpty {
                                 ProgressView().controlSize(.small).padding(.top, 5)
+                                if run.solve { Text("解題中").foregroundStyle(.secondary).padding(.top, 4) }
                                 Text(run.since, style: .timer).monospacedDigit().foregroundStyle(.secondary).padding(.top, 4)
                             } else {
                                 Text(verbatim: line.text).font(.system(size: 15)).lineSpacing(4)
@@ -530,6 +534,12 @@ private struct Conversation: View {
                     .focused($composing).textFieldStyle(.plain).font(.system(size: 15)).lineLimit(1...6)
                     .padding(.vertical, 7).disabled(run.phase != .online || (run.readingTable && run.replying))
                     .onSubmit { run.send() }
+                if !run.readingTable {
+                    Toggle("解題", isOn: $run.solve)
+                        .toggleStyle(.switch).controlSize(.small).fixedSize()
+                        .padding(.bottom, 7).disabled(run.phase != .online || run.replying)
+                        .help("適合程式和邏輯題。可能需要多等一下，只顯示答案。")
+                }
                 if run.replying {
                     Button { run.cancelReply() } label: {
                         Image(systemName: "stop.fill").frame(width: 27, height: 27)

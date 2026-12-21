@@ -409,6 +409,7 @@ struct Qwen4Model::Impl {
                 const bool ok = (scb.error == nil && scb.status == MTLCommandBufferStatusCompleted);
                 s.save_cb = nil;
                 if (!ok) {
+                    mi::state_bank::trace_snapshot_miss(scb);
                     mi::state_bank::discard_and_release_buffer(s.state_buf);
                     kv_pool.release_pages(s.page_slots);
                     mtp_pool.release_pages(s.mtp_page_slots);
