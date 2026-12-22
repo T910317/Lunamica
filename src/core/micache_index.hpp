@@ -7,7 +7,9 @@
 //
 //  1. The directory listing. It is reused while the directory's mtime is unchanged and the
 //     listing was taken well after that mtime (the "racily clean" guard from git: a change in the
-//     same timestamp tick as the scan cannot hide a file).
+//     same timestamp tick as the scan cannot hide a file). Files this process writes or deletes
+//     are patched into the listing instead of forcing a rescan; any other change to the
+//     directory still causes a full rescan.
 //  2. A probe per file: model hash, token count and a hash of the cached token ids, keyed by
 //     file name and checked against the file's inode and size. A probe is only used to *skip* a
 //     file that cannot match. A file the probe does not rule out is still opened and compared
@@ -23,7 +25,9 @@
 #include <mutex>
 #include <string>
 #include <sys/stat.h>
+#include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -58,6 +62,7 @@ public:
     struct Stats {
         uint64_t scans = 0;      // directory listings actually taken
         uint64_t reuses = 0;     // listings served from memory
+        uint64_t patches = 0;    // listings updated from this process's own writes and deletes
     };
 
     // Margin between the directory mtime and the scan time before a listing is trusted.
@@ -69,9 +74,34 @@ public:
         const auto dir_mtime = std::filesystem::last_write_time(dir, ec);
         {
             std::lock_guard<std::mutex> lk(mtx_);
-            if (!ec && have_listing_ && !dirty_ && dir_ == dir && dir_mtime == dir_mtime_ &&
-                scanned_at_ > dir_mtime_ && (scanned_at_ - dir_mtime_) >= kRacyMargin) {
+            const bool usable = !ec && have_listing_ && !dirty_ && dir_ == dir;
+            if (usable && pending_.empty() && dir_mtime == dir_mtime_ &&
+                (trusted_ || (scanned_at_ > dir_mtime_ && (scanned_at_ - dir_mtime_) >= kRacyMargin))) {
                 ++stats_.reuses;
+                return filter(min_size);
+            }
+            // The directory changed and this process knows what it wrote or deleted there: patch those
+            // entries and take the new mtime as covered. A change by another process in the same window
+            // is missed until the directory changes again; a missed file is only a cache miss, and a
+            // deleted one fails to open.
+            if (usable && !pending_.empty()) {
+                for (const auto& name : pending_) {
+                    files_.erase(std::remove_if(files_.begin(), files_.end(),
+                                                [&](const File& f) { return f.name == name; }),
+                                 files_.end());
+                    const std::filesystem::path p = std::filesystem::path(dir) / name;
+                    struct stat st{};
+                    if (::lstat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+                        files_.push_back(File{p, name, static_cast<uint64_t>(st.st_size),
+                                              static_cast<uint64_t>(st.st_ino)});
+                    } else {
+                        probes_.erase(name);
+                    }
+                }
+                pending_.clear();
+                dir_mtime_ = dir_mtime;
+                trusted_ = true;
+                ++stats_.patches;
                 return filter(min_size);
             }
         }
@@ -94,17 +124,27 @@ public:
         scanned_at_ = scanned_at;
         // A failed mtime read or iteration error means the listing must not be reused.
         have_listing_ = !ec && !iec;
+        trusted_ = false;
         dirty_ = false;
+        pending_.clear();
         // Forget probes of files that are gone.
+        std::unordered_set<std::string_view> present;
+        present.reserve(files_.size());
+        for (const auto& f : files_) present.insert(f.name);
         for (auto it = probes_.begin(); it != probes_.end();) {
-            const bool present = std::any_of(files_.begin(), files_.end(),
-                                             [&](const File& f) { return f.name == it->first; });
-            it = present ? std::next(it) : probes_.erase(it);
+            it = present.count(it->first) ? std::next(it) : probes_.erase(it);
         }
         return filter(min_size);
     }
 
-    // Call after this process writes, renames or deletes a cache file.
+    // Call after this process writes (or renames into place) or deletes the named cache file. The next
+    // list() re-reads only that entry. Call list() only after any write in flight has been renamed.
+    void note_changed(const std::string& name) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        pending_.insert(name);
+    }
+
+    // Forces the next list() to rescan the whole directory.
     void invalidate() {
         std::lock_guard<std::mutex> lk(mtx_);
         dirty_ = true;
@@ -145,7 +185,9 @@ private:
     std::filesystem::file_time_type dir_mtime_{};
     std::filesystem::file_time_type scanned_at_{};
     bool have_listing_ = false;
+    bool trusted_ = false;  // dir_mtime_ came from patching this process's own changes, not a scan
     bool dirty_ = false;
+    std::unordered_set<std::string> pending_;
     std::vector<File> files_;
     std::unordered_map<std::string, Probe> probes_;
     Stats stats_;

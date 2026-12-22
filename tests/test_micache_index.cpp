@@ -53,6 +53,7 @@ public:
         return static_cast<bool>(ifs.read(reinterpret_cast<char*>(out_tokens.data()),
                                           static_cast<std::streamsize>(hdr.pos * sizeof(int))));
     }
+    bool save_state_to_file(const std::string& path, const std::vector<int>& tokens) override;
     int loads = 0;
 
 private:
@@ -75,6 +76,11 @@ void write_cache(const fs::path& path, uint64_t model_hash, const std::vector<in
         ofs.write(state.data(), static_cast<std::streamsize>(state.size()));
     }
     fs::rename(tmp, path);
+}
+
+bool FakeModel::save_state_to_file(const std::string& path, const std::vector<int>& tokens) {
+    write_cache(path, mi::compute_model_hash(info_), tokens, 64 * 1024);
+    return true;
 }
 
 // Let the index trust its listing: move the directory mtime well into the past.
@@ -198,6 +204,40 @@ int main() {
         }
         age_dir(dir);
         compare_all(100);
+    }
+
+    // Restores interleaved with saves and LRU evictions through the indexed manager, as a server does.
+    // The index patches its own writes and deletes into the listing instead of rescanning.
+    {
+        const fs::path d2 = dir.string() + "_saves";
+        fs::remove_all(d2);
+        fs::create_directories(d2);
+        // About 64 KiB per file; the cap forces evictions once a few hundred files exist.
+        mi::PrefixCacheManager saver(d2.string(), 24ull << 20);
+        mi::PrefixCacheManager plain(d2.string(), 0);
+        saver.set_index_enabled(true);
+        plain.set_index_enabled(false);
+        int hits = 0;
+        for (int q = 0; q < 400; ++q) {
+            auto prompt = random_prefix(rng() % roots.size(), 10, 4096);
+            const Result a = restore(plain, model, prompt);
+            const Result b = restore(saver, model, prompt);
+            CHECK(a.n == b.n);
+            CHECK(a.toks == b.toks);
+            if (b.n > 0) ++hits;
+            std::uniform_int_distribution<size_t> cut(2, prompt.size());
+            saver.save(model, std::vector<int>(prompt.begin(), prompt.begin() + static_cast<long>(cut(rng))));
+        }
+        size_t n_files = 0;
+        for (const auto& e : fs::directory_iterator(d2)) n_files += e.path().extension() == ".micache";
+        const auto st = saver.index_stats();
+        std::printf("save interleaved: %d/400 hits, %zu files left, %llu scans, %llu patches, %llu reuses\n", hits,
+                    n_files, static_cast<unsigned long long>(st.scans), static_cast<unsigned long long>(st.patches),
+                    static_cast<unsigned long long>(st.reuses));
+        CHECK(hits > 0);
+        CHECK(n_files < 400);   // evictions happened
+        CHECK(st.scans <= 3);   // own writes and deletes are patched in, not rescanned
+        fs::remove_all(d2);
     }
 
     // micache_prefix_hashes matches a direct hash of each prefix.

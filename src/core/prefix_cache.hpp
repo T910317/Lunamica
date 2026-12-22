@@ -686,7 +686,7 @@ public:
             evict_lru(max_bytes_, est_new);
         }
         bool ok = model.save_state_to_file(path, tokens, image_hashes);
-        index_.invalidate();
+        index_.note_changed(std::filesystem::path(path).filename().string());
         if (ok) {
             record_saved_ckpt(mhash, tokens, image_hashes, path);
             // If save completed synchronously (no pending background writer), prune now using actual size.
@@ -1055,7 +1055,7 @@ private:
         std::sort(items.begin(), items.end(), [](const Entry& a, const Entry& b) { return a.mtime < b.mtime; });
         for (size_t i = 0; i + min_keep < items.size() && total > budget; ++i) {
             std::filesystem::remove(items[i].p, ec);
-            index_.invalidate();
+            index_.note_changed(items[i].p.filename().string());
             if (!ec) {
                 total = (total >= items[i].sz) ? (total - items[i].sz) : 0;
             } else {

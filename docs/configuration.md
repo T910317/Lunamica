@@ -75,7 +75,7 @@ Note: `mometal serve` is single-lane (optimized for low-latency local/agentic us
 - `MOMETAL_STRICT_MATH=1`: Compile Metal kernels with `MTLMathModeSafe` instead of relaxed math.
 - `MI_ALLOW_LOCAL_IMAGE_PATHS=1`: Allow loading local filesystem image paths in multimodal API requests (`data:` base64 URIs always work).
 - `HF_HUB_CACHE` / `HF_HOME`: Respected when resolving `org/repo` model specs.
-- `LUNAMICA_MICACHE_INDEX=1`: Experimental. With `--cache-dir`, keep the cache directory listing and per-file token hashes in memory between requests instead of listing the directory and opening every shorter `.micache` on each request. A file the index does not rule out is still compared token by token. Off by default until measured on a Mac.
+- `LUNAMICA_MICACHE_INDEX=1`: Experimental. With `--cache-dir`, keep the cache directory listing and per-file token hashes in memory between requests instead of listing the directory and opening every shorter `.micache` on each request. A file the index does not rule out is still compared token by token. Only reached when neither the live KV state nor a RAM snapshot covers the prompt, and only for `mometal serve --cache-dir` (`lunamica local` passes neither the flag nor this variable). Off by default until measured on a Mac.
 
 ### Profiling, Debugging & Reference Tests
 - `MOMETAL_PROFILE=1`: Per-stage timing diagnostics on Qwen3.8/Inkling.
