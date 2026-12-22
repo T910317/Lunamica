@@ -625,6 +625,8 @@ Mini，Apple M4，兩層合成混合 6/8-bit g64、BF16、KV8、v5b、無 ANE、
 
 同一組檔案另有兩個重現。引擎退役後，停靠中的客人與邀請期間排進來的請求不會收到 `reload_required`。快照環的保留模型顯示，小佇列下讓位切點維持等級 2，會把對話快照擠出六格。這些只檢查協定與保留規則，沒有模型、Metal 或 Core ML，不代表實測。檔案在 `tests/protocol`，沒有接進 CI。
 
+同日加上 `server_stress`。五個 host 原始檔原樣編譯，只把模型換成替身：預填分段詢問取消並回報部分位置，快照還原最長的已存前綴。真的 accept loop 在 loopback 上同時服務長文串流、短題、帶工具的短題、中途斷線、`/v1/messages`、狀態端點與半截連線，最後在請求進行中送 `SIGTERM`。Linux、clang 18 ThreadSanitizer、連結 Rust 規則庫，四輪分別是 `lunamica local` 的開關全開、二十個短題排隊、不開開關、稀疏流量加 keep-warm。合計 48,771 個請求，其中 9,832 個是生成請求，725 個由客戶端中途掛斷；預填讓出 920 次，快照還原 781 次，keep-warm 39 次。沒有競爭警告、30 秒逾時、缺結尾事件的串流或關機前的非 200 回應。對照組不拿模型鎖讀替身的一個欄位，ThreadSanitizer 回報 6 則。Linux 走 `poll` 分支，macOS 的 `kqueue` 分支沒有跑。替身不做運算，磁碟快取、影像、MTP、DFlash 與工具解析都沒有碰到，不代表模型實測。
+
 ## 混合精度前置檢查（issue #3）
 
 - 新增 `scripts/quant_audit.py`：只讀標頭的逐張量精度盤點，拒絕不完整 scales/biases 與不支援分組，標出載入器會悄悄重量化的 `mlp.shared_expert_gate`（8-bit → Q4）。說明見 [混合精度載入前檢查](../docs/mixed-precision-audit.md)。

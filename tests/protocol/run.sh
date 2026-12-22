@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build and run the model-free scheduler checks in this directory.
 #   bash tests/protocol/run.sh [out-dir] [seconds-per-stress-run]
-# Needs g++ with C++20. The differential check also needs cargo. Nothing in the checkout is modified.
+# Needs g++ with C++20. The differential check also needs cargo, the server run needs clang++ (or CXX).
+# Nothing in the checkout is modified.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
@@ -34,5 +35,12 @@ if command -v cargo >/dev/null 2>&1; then
     g++ -std=c++20 -O1 -fsanitize=undefined -fno-sanitize-recover=undefined -I"$repo/src/server" \
         "$here/ffi_fuzz.cpp" "$out/cargo/debug/liblunamica_policy.a" -o "$out/ffi_fuzz_debug" -lpthread -ldl
     "$out/ffi_fuzz_debug" "$secs" 3
+fi
+if command -v "${CXX:-clang++}" >/dev/null 2>&1; then
+    echo "== whole server under concurrent clients (pass: server_stress: PASS)"
+    bash "$here/build_server_stress.sh" "$repo" "$out" plain
+    # The server logs every request to stderr.
+    "$out/server_stress_plain" "$secs" 2> "$out/server_stress.log"
+    "$out/server_stress_plain" "$secs" shorts=20 2>> "$out/server_stress.log"
 fi
 echo "protocol checks finished"
