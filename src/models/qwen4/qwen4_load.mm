@@ -785,6 +785,13 @@ Qwen4Model::Qwen4Model(MetalContext& ctx, const std::string& model_dir, int max_
             I.ane.reset();
         }
     }
+    if (const char* route = std::getenv("LUNAMICA_HT35")) {
+        if (!mixed_ane || !I.ane || !I.ane->has_sh() || !I.ane->has_out() ||
+            !I.output_adapter.ready() || I.loop.active() || dm.E != 256 ||
+            dm.K != 8 || dm.I != 512 || dm.D != 2048 || n_layers < 1 || n_layers > 40)
+            throw std::runtime_error("HT35 requires mixed Qwen4, verified shared and output packs, KV16 and PEFT");
+        I.ht35 = std::make_unique<q4m::Ht35Bridge>(dev, model_dir, ane_cfg.dir, route, unsigned(n_layers), I.ane->routed_queue());
+    }
     reset();
     {
         auto sum_buf_bytes = [](const std::vector<id>& v) -> uint64_t {

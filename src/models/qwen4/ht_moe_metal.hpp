@@ -17,6 +17,79 @@ struct HtMoe {
     id<MTLComputePipelineState> shared = nil, gu = nil, down = nil, decode = nil;
     id<MTLComputePipelineState> tile_gu = nil, tile_down = nil;
     id<MTLComputePipelineState> tile64_gu = nil, tile64_down = nil;
+    bool tail_enabled = false;
+    bool wide_enabled = false;
+#ifdef HT_MOE_DISPATCH_TEST
+    // The synthetic harness can isolate row tiling and down input reuse.
+    static inline unsigned wide_features = 3;
+#else
+    static constexpr unsigned wide_features = 3;
+#endif
+
+    static bool tail_requested(const Dims& d, const char* value) {
+        return value && !std::strcmp(value,"1") && d.mixed_moe && d.D==2048 && d.I==512 &&
+               d.SI==512 && d.E==256 && d.K==8;
+    }
+
+    id<MTLComputePipelineState> decode1 = nil;
+    uint32_t decode1_threads = 0;
+
+    static uint32_t decode1_requested(const Dims& d, const char* value) {
+        if (!value || !d.mixed_moe || d.D != 2048 || d.I != 512 || d.SI != 512 ||
+            d.K != 8 || d.E != 256) return 0;
+        if (!std::strcmp(value, "64")) return 64;
+        if (!std::strcmp(value, "128")) return 128;
+        if (!std::strcmp(value, "256")) return 256;
+        return 0;
+    }
+
+    // One SIMD per output, with 16 input values per lane (I=512). At M=1
+    // the slot is exactly k. Preserve the routed FMA chain, then the shared
+    // contribution, then the original SIMD reduction and optional injection.
+    void prepare_decode1(id<MTLDevice> dev, const Dims& d, const std::string& base) {
+        const auto threads = decode1_requested(d, std::getenv("LUNAMICA_HT35_DOWN_TG"));
+        if (!threads) return;
+        const std::string tag = "ht35_down_" + std::to_string(threads);
+        const auto src = base + "\nconstant uint HT35_SIMDS=" + std::to_string(threads / 32u) + "u;\n" + R"MSL(
+kernel void ht35_decode1(
+    const device uchar* w [[buffer(0)]], const device uchar* s [[buffer(1)]], const device uchar* b [[buffer(2)]],
+    const device uchar* sw [[buffer(3)]], const device uchar* ss [[buffer(4)]], const device uchar* sb [[buffer(5)]],
+    const device half4* mid [[buffer(6)]], const device uint* idx [[buffer(7)]], const device float* wt [[buffer(8)]],
+    const device float* sg [[buffer(9)]], device float* y [[buffer(10)]], constant uint2& rt [[buffer(11)]],
+    device float* h [[buffer(12)]], const device float* inj [[buffer(13)]],
+    uint tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]], uint simd [[simdgroup_index_in_threadgroup]]) {
+    const uint out = tg*HT35_SIMDS + simd;
+    const uint offset = out*I + lane*16;
+    float accum = 0;
+    #pragma unroll
+    for (uint k=0; k<K; ++k) {
+        const Weights packed = unpack(w,s,b,idx[k]*(D*I)+offset,false);
+        float v = 0;
+        v += dot16(packed,mid + k*(I/4) + lane*4);
+        accum = fma(v,wt[k],accum);
+    }
+    const Weights shared = unpack(sw,ss,sb,offset,true);
+    float v = 0;
+    v += dot16(shared,mid + K*(I/4) + lane*4);
+    const float result = simd_sum(fma(v,sg[0],accum));
+    if (!lane) {
+        y[out] = result;
+        if (rt.y) for (uint j=0; j<HC; ++j) h[j*D+out] += result*inj[j];
+    }
+}
+)MSL";
+        try {
+            id lib = mi::MetalContext::compile_source_cached(dev, tag, src);
+            id<MTLComputePipelineState> p = mi::MetalContext::pipeline_cached(dev, tag, lib, "ht35_decode1");
+            if (!p || p.threadExecutionWidth != 32 || p.maxTotalThreadsPerThreadgroup < threads)
+                throw std::runtime_error("unsupported SIMD width or threadgroup size");
+            decode1 = p;
+            decode1_threads = threads;
+            std::fprintf(stderr, "[qwen4] mixed ht35_decode1 M=1 threads=%u\n", threads);
+        } catch (const std::runtime_error& e) {
+            std::fprintf(stderr, "[qwen4] ht35_decode1 unavailable, retaining ht_decode: %s\n", e.what());
+        }
+    }
 
     void prepare(id<MTLDevice> dev, const Dims& d) {
         if (decode) return;
@@ -179,9 +252,26 @@ kernel void ht_decode(
         gu = make("ht_gu");
         down = make("ht_down");
         decode = make("ht_decode");
+        prepare_decode1(dev, d, src);
         if (tile) {
             tile_gu = make("ht_tile_gu");
             tile_down = make("ht_tile_down");
+            if (tail_requested(d,std::getenv("LUNAMICA_HT35_TAIL"))) {
+                // Both BM32-only prefill and BM64's short-item list use this pair.
+                // Keep both original pipelines if either replacement is unavailable.
+                try {
+                    const std::string tail_tag = "ht35_moe_tail";
+                    id tail_lib = mi::MetalContext::compile_source_cached(dev, tail_tag, "#define HT35_TAIL 1\n" + src);
+                    auto tail_gu = pipeline(tail_tag,tail_lib,"ht_tile_gu");
+                    auto tail_down = pipeline(tail_tag,tail_lib,"ht_tile_down");
+                    tile_gu = tail_gu;
+                    tile_down = tail_down;
+                    tail_enabled = true;
+                    std::fprintf(stderr,"[qwen4] HT35 mixed BM32 routed tiles 8/16/24/32 ready\n");
+                } catch (const std::runtime_error& e) {
+                    std::fprintf(stderr,"[qwen4] HT35 tail unavailable, retaining BM32: %s\n",e.what());
+                }
+            }
             const char* fast = std::getenv("LUNAMICA_FAST_MOE");
             if (fast && !std::strcmp(fast, "1") && d.max_rows >= min_tile64_rows &&
                 d.D == 2048 && d.I == 512 && d.SI == 512 && d.E == 256 && d.K == 8) {
@@ -195,6 +285,24 @@ kernel void ht_decode(
                 } catch (const std::runtime_error& e) {
                     tile64_gu = tile64_down = nil;
                     std::fprintf(stderr, "[qwen4] mixed BM64 unavailable, retaining BM32: %s\n", e.what());
+                }
+                if (tile64_gu && tile64_down && tail_requested(d,std::getenv("LUNAMICA_HT35_WIDE"))) {
+                    try {
+                        const std::string wide_tag = "ht35_moe_wide_" + std::to_string(wide_features);
+                        std::string defs = "#define HT_BM64 1\n";
+                        if (wide_features & 1u) defs += "#define HT35_WIDE 1\n";
+                        if (wide_features & 2u) defs += "#define HT35_PAIR 1\n";
+                        id wide_lib = mi::MetalContext::compile_source_cached(dev, wide_tag, defs + src);
+                        auto wg = (wide_features & 1u) ? pipeline(wide_tag,wide_lib,"ht_tile_gu") : tile64_gu;
+                        auto wd = pipeline(wide_tag,wide_lib,"ht_tile_down");
+                        tile64_gu = wg;
+                        tile64_down = wd;
+                        wide_enabled = true;
+                        std::fprintf(stderr,"[qwen4] HT35 routed BM64 wide ready rows=%u paired_down=%u\n",
+                                     wide_features & 1u,(wide_features >> 1u) & 1u);
+                    } catch (const std::runtime_error& e) {
+                        std::fprintf(stderr,"[qwen4] HT35 wide unavailable, retaining BM64: %s\n",e.what());
+                    }
                 }
             }
         }

@@ -24,6 +24,7 @@
 #include "snapshot_hold.hpp"
 #include "state_io.hpp"
 #include "qwen4_ane.hpp"
+#include "ht35_bridge.hpp"
 #include "ht_output_adapter.hpp"
 #include "radix_kv.hpp"
 #include "sampler.hpp"
@@ -479,6 +480,7 @@ struct Qwen4Model::Impl {
     // ANE prefill (Qwen4AneConfig): the packs, and the activations of the second and third chunks in flight (the first
     // uses e, h, x, y, inject above).
     std::unique_ptr<q4m::AneProj> ane;
+    std::unique_ptr<q4m::Ht35Bridge> ht35;
     int ane_min = 640;
     bool ane_long_only = false;
     id e1 = nil, h1 = nil, x1 = nil, y1 = nil, inject1 = nil;

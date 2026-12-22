@@ -1,4 +1,6 @@
 //! The Finder app and terminal share a single local-only launch policy.
+#[path = "ht35.rs"]
+mod ht35;
 use super::{configure, Profile};
 use std::{
     collections::BTreeMap,
@@ -15,6 +17,20 @@ use std::{
 
 const HELP: &str = "lunamica local --model DIR [--adapter PEFT_DIR] [--mode gpu|ane|baseline]
                 [--context 32768|65536|131072|196608] [--port 8089] [--documents]
+                [--ht35 census|shadow/128/32/0:7|split/128/32/0:7]
+                [--ht35-down-tg 64|128|256] [--ht35-tail] [--ht35-wide] [--ht35-skip-unused]
+                [--ht35-proj-workers 1|2|3]
+--ht35-tail specializes small GPU tiles. --ht35-wide specializes BM64 GPU work.
+Both require mixed weights and the original adapter.
+--ht35-skip-unused omits only unused terminal FFNs during eligible text
+prefill. It requires --mode ane without --ht35 routing.
+--ht35-proj-workers sets a shared Core ML queue limit and requires --ht35.
+Specify it when selecting more than one routed layer. Start with 1.
+With bounded workers, an isolated CLI server that cannot drain an already
+cancelled prediction for 30 seconds will stop with exit code 124.
+--ht35 requires --mode ane. Modes: shadow, cpu (shadow only), split.\nAdd -sg to shadow or split for an explicit sigmoid graph.
+Format: mode/rows/min/layer:expert[,layer:expert][@gain].
+Rows: 64..512 by 16 or 1024/1536/2048. Optional power-of-two gain exponent: 3,5,7.
 --documents enables up to four in-memory checkpoints for single-turn lookups.
 Qwen4 MoE, loopback only. Default: GPU, 32K, KV16. ANE needs mixed
 6/8-bit weights and an output PEFT. No model download or external service.";
@@ -38,21 +54,49 @@ struct Local {
     context: u32,
     port: u16,
     documents: bool,
+    ht35: Option<String>,
+    down: Option<String>,
+    tail: bool,
+    wide: bool,
+    skip_unused: bool,
+    workers: Option<String>,
 }
 
 impl Local {
     fn parse(mut args: impl Iterator<Item = OsString>) -> io::Result<Self> {
         let mut values = BTreeMap::new();
         let mut documents = false;
+        let mut tail = false;
+        let mut wide = false;
+        let mut skip_unused = false;
         while let Some(flag) = args.next() {
             let key = flag.to_str().ok_or_else(|| invalid(HELP))?;
+            if key == "--ht35-tail" && !tail {
+                tail = true;
+                continue;
+            }
+            if key == "--ht35-wide" && !wide {
+                wide = true;
+                continue;
+            }
+            if key == "--ht35-skip-unused" && !skip_unused {
+                skip_unused = true;
+                continue;
+            }
             if key == "--documents" && !documents {
                 documents = true;
                 continue;
             }
             if !matches!(
                 key,
-                "--model" | "--adapter" | "--mode" | "--port" | "--context"
+                "--model"
+                    | "--adapter"
+                    | "--mode"
+                    | "--port"
+                    | "--context"
+                    | "--ht35"
+                    | "--ht35-down-tg"
+                    | "--ht35-proj-workers"
             ) {
                 return Err(invalid(HELP));
             }
@@ -86,6 +130,41 @@ impl Local {
                 "使用 NPU 需要 6/8-bit 模型和輸出層補丁，請選擇補丁或改用 GPU。",
             ));
         }
+        let down = text("--ht35-down-tg")?.map(str::to_owned);
+        if down
+            .as_deref()
+            .is_some_and(|s| mode == Mode::Baseline || !matches!(s, "64" | "128" | "256"))
+        {
+            return Err(invalid("請選擇 64、128 或 256，基準模式不開啟這項實驗。"));
+        }
+        let ht35 = text("--ht35")?.map(str::to_owned);
+        if let Some(plan) = &ht35 {
+            if mode != Mode::Ane || !ht35::valid(plan) {
+                return Err(invalid(
+                    "HT35 需要 --mode ane，請核對模式、容量、門檻與專家編號。",
+                ));
+            }
+        }
+        if (tail || wide) && (mode == Mode::Baseline || adapter.is_none()) {
+            return Err(invalid("HT35 尾段需要混合精度權重和補丁，基準模式不啟用。"));
+        }
+        if skip_unused && (mode != Mode::Ane || ht35.is_some()) {
+            return Err(invalid(
+                "--ht35-skip-unused 僅供原有 ANE 長文預填使用，無法搭配 --ht35。",
+            ));
+        }
+        let workers = text("--ht35-proj-workers")?.map(str::to_owned);
+        if workers
+            .as_deref()
+            .is_some_and(|n| ht35.is_none() || !matches!(n, "1" | "2" | "3"))
+        {
+            return Err(invalid("請搭配 --ht35 並指定 1 至 3 條投影佇列。"));
+        }
+        if workers.is_none() && ht35.as_deref().is_some_and(|s| s.contains(',')) {
+            return Err(invalid(
+                "多層專家實驗請明確限制 Core ML 佇列，建議先用 --ht35-proj-workers 1。",
+            ));
+        }
         let context = match text("--context")?.unwrap_or("32768") {
             "32768" => 32768,
             "65536" => 65536,
@@ -106,6 +185,12 @@ impl Local {
             context,
             port,
             documents,
+            ht35,
+            down,
+            tail,
+            wide,
+            skip_unused,
+            workers,
         })
     }
 
@@ -149,6 +234,21 @@ impl Local {
             .env("LUNAMICA_REQUIRE_REPLY_ROOM", "1")
             .env("MOMETAL_NO_BINARCHIVE", "1")
             .env("MOMETAL_NO_TILE_CACHE", "1");
+        if self.tail {
+            cmd.env("LUNAMICA_HT35_TAIL", "1");
+        }
+        if self.wide {
+            cmd.env("LUNAMICA_HT35_WIDE", "1");
+        }
+        if self.skip_unused {
+            cmd.env("LUNAMICA_HT35_FINAL", "1");
+        }
+        if let Some(w) = &self.workers {
+            cmd.env("LUNAMICA_HT35_PROJ_WORKERS", w);
+        }
+        if let Some(tg) = &self.down {
+            cmd.env("LUNAMICA_HT35_DOWN_TG", tg);
+        }
         let baseline = self.mode == Mode::Baseline;
         configure(cmd, if baseline { Profile::Off } else { Profile::V5b });
         if !baseline {
@@ -210,6 +310,9 @@ impl Local {
             "--no-ane-share",
         ]);
         if self.mode == Mode::Ane {
+            if let Some(plan) = &self.ht35 {
+                cmd.env("LUNAMICA_HT35", plan);
+            }
             // A stable directory per canonical path. The backend separately checks
             // the model fingerprint, layout, pack slots and digests before reuse.
             let id = self
@@ -251,6 +354,19 @@ impl Local {
     }
 }
 
+fn supervise(cmd: &mut Command, workers: bool, parent: Option<OsString>) {
+    if let Some(parent) = parent {
+        cmd.env("LUNAMICA_APP_PARENT", parent);
+    } else if workers {
+        // exec preserves the PID. This opt-in belongs to one isolated
+        // worker process only, never to the app or an embedded library.
+        cmd.env("LUNAMICA_HT35_LOCAL_DEADLINE", "1").env(
+            "LUNAMICA_HT35_LOCAL_DEADLINE_PID",
+            std::process::id().to_string(),
+        );
+    }
+}
+
 pub(super) fn run(args: &[OsString]) -> io::Result<()> {
     if matches!(args, [s] if s == "--help" || s == "-h") {
         println!("{HELP}");
@@ -269,9 +385,11 @@ pub(super) fn run(args: &[OsString]) -> io::Result<()> {
     local.configure(&mut cmd, &home);
     // The GUI gives us its PID. The backend verifies direct parentage before
     // loading the model and watches that exact process for abnormal exit.
-    if let Some(parent) = env::var_os("LUNAMICA_APP_PARENT") {
-        cmd.env("LUNAMICA_APP_PARENT", parent);
-    }
+    supervise(
+        &mut cmd,
+        local.workers.is_some(),
+        env::var_os("LUNAMICA_APP_PARENT"),
+    );
     // Fail before allocating GPU memory. The server owns the definitive bind.
     let _port = TcpListener::bind(("127.0.0.1", local.port))
         .map_err(|_| invalid("本機連接埠已被使用，請選擇另一個連接埠。"))?;
@@ -302,7 +420,13 @@ mod tests {
     }
     fn options(input: &[&str]) -> (Vec<String>, BTreeMap<String, String>) {
         let mut cmd = Command::new("mometal");
-        cmd.env("LUNAMICA_MIXED_ANE", "stale")
+        cmd.env("LUNAMICA_HT35_TAIL", "1")
+            .env("LUNAMICA_HT35_WIDE", "1")
+            .env("LUNAMICA_HT35_FINAL", "1")
+            .env("LUNAMICA_HT35_PROJ_WORKERS", "2")
+            .env("LUNAMICA_HT35_DOWN_TG", "stale")
+            .env("LUNAMICA_HT35", "stale")
+            .env("LUNAMICA_MIXED_ANE", "stale")
             .env("LUNAMICA_OUTPUT_PEFT", "other");
         read(input)
             .unwrap()
@@ -321,6 +445,168 @@ mod tests {
             })
             .collect();
         (args, vars)
+    }
+    #[test]
+    fn opt_in_projection_limits_and_exact_tail() {
+        let basic = ["--model", "x", "--adapter", "b", "--mode", "ane"];
+        let mut conf = basic.to_vec();
+        let (_, env) = options(&basic);
+        assert!(!env.contains_key("LUNAMICA_HT35_WIDE"));
+        conf.push("--ht35-wide");
+        let (_, env) = options(&conf);
+        assert_eq!(env["LUNAMICA_HT35_WIDE"], "1");
+        assert!(!env.contains_key("LUNAMICA_HT35_TAIL"));
+        conf.push("--ht35-wide");
+        assert!(read(&conf).is_err());
+        assert!(read(&["--model", "x", "--ht35-wide"]).is_err());
+        let mut conf = basic.to_vec();
+        let (_, v) = options(&conf);
+        assert!(
+            !v.contains_key("LUNAMICA_HT35_TAIL") && !v.contains_key("LUNAMICA_HT35_PROJ_WORKERS")
+        );
+        conf.push("--ht35-tail");
+        let (_, v) = options(&conf);
+        assert_eq!(v["LUNAMICA_HT35_TAIL"], "1");
+        conf.extend(["--ht35-proj-workers", "2"]);
+        assert!(read(&conf).is_err());
+        conf.extend(["--ht35", "split/2048/128/6:35"]);
+        let (_, v) = options(&conf);
+        assert_eq!(v["LUNAMICA_HT35_PROJ_WORKERS"], "2");
+        conf[8] = "4";
+        assert!(read(&conf).is_err());
+        assert!(read(&["--model", "x", "--mode", "baseline", "--ht35-tail"]).is_err());
+        assert!(read(&["--model", "x", "--ht35-tail"]).is_err());
+        assert!(read(&[
+            "--model",
+            "x",
+            "--adapter",
+            "p",
+            "--ht35-tail",
+            "--ht35-tail"
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn never_implicitly_omit_terminal_ffns() {
+        let base = ["--model", "x", "--adapter", "b", "--mode", "ane"];
+        assert!(!options(&base).1.contains_key("LUNAMICA_HT35_FINAL"));
+        let mut args = base.to_vec();
+        args.push("--ht35-skip-unused");
+        assert_eq!(options(&args).1["LUNAMICA_HT35_FINAL"], "1");
+        args.extend(["--ht35", "census"]);
+        assert!(read(&args).is_err());
+        args.truncate(7);
+        args[5] = "gpu";
+        assert!(read(&args).is_err());
+    }
+
+    #[test]
+    fn stop_policy_is_local_worker_only() {
+        for (workers, app) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut cmd = Command::new("mometal");
+            cmd.env("LUNAMICA_HT35_LOCAL_DEADLINE", "1")
+                .env("LUNAMICA_HT35_LOCAL_DEADLINE_PID", "123");
+            read(&["--model", "x"])
+                .unwrap()
+                .configure(&mut cmd, Path::new("/test-user"));
+            supervise(&mut cmd, workers, app.then(|| OsString::from("47")));
+            let env: BTreeMap<_, _> = cmd
+                .get_envs()
+                .map(|(k, v)| (k.to_str().unwrap(), v.unwrap().to_str().unwrap()))
+                .collect();
+            assert_eq!(env.contains_key("LUNAMICA_APP_PARENT"), app);
+            assert_eq!(
+                env.contains_key("LUNAMICA_HT35_LOCAL_DEADLINE"),
+                workers && !app
+            );
+            if workers && !app {
+                assert_eq!(env["LUNAMICA_HT35_LOCAL_DEADLINE"], "1");
+                assert_eq!(
+                    env["LUNAMICA_HT35_LOCAL_DEADLINE_PID"],
+                    std::process::id().to_string()
+                );
+            } else {
+                assert!(!env.contains_key("LUNAMICA_HT35_LOCAL_DEADLINE_PID"));
+            }
+        }
+    }
+
+    #[test]
+    fn several_routed_packs_require_explicit_bounded_execution() {
+        for plan in ["shadow/256/32/0:104,8:67", "split/512/32/14:128,0:30"] {
+            let base = [
+                "--model",
+                "x",
+                "--adapter",
+                "b",
+                "--mode",
+                "ane",
+                "--ht35",
+                plan,
+            ];
+            assert!(read(&base).is_err());
+            for width in ["1", "2", "3"] {
+                let mut args = base.to_vec();
+                args.extend(["--ht35-proj-workers", width]);
+                let (_, values) = options(&args);
+                assert_eq!(values["LUNAMICA_HT35_PROJ_WORKERS"], width);
+            }
+        }
+    }
+
+    #[test]
+    fn decode_geometry_is_opt_in() {
+        let (_, v) = options(&["--model", "x", "--ht35-down-tg", "256"]);
+        assert_eq!(v["LUNAMICA_HT35_DOWN_TG"], "256");
+        let (_, v) = options(&["--model", "x"]);
+        assert!(!v.contains_key("LUNAMICA_HT35_DOWN_TG"));
+        for t in ["-1", "32", "192", "512"] {
+            assert!(read(&["--model", "x", "--ht35-down-tg", t]).is_err());
+        }
+        assert!(read(&[
+            "--model",
+            "x",
+            "--ht35-down-tg",
+            "128",
+            "--mode",
+            "baseline"
+        ])
+        .is_err());
+    }
+    #[test]
+    fn ht35_requires_explicit_ane_and_valid_routes() {
+        let flags = [
+            "--model",
+            "x",
+            "--adapter",
+            "a",
+            "--mode",
+            "ane",
+            "--ht35",
+            "split/128/32/3:41",
+        ];
+        let (_, vars) = options(&flags);
+        assert_eq!(vars["LUNAMICA_HT35"], "split/128/32/3:41");
+        assert!(read(&["--model", "x", "--ht35", "census"]).is_err());
+        for spec in [
+            "",
+            "split/32/2/2:3",
+            "split/128/0/3:4",
+            "split/128/1/1:256",
+            "shadow/128/1/1:3,1:6",
+            "split/128/1/40:0",
+            "split/128/1/1:1,",
+        ] {
+            let mut args = flags;
+            args[7] = spec;
+            assert!(read(&args).is_err(), "{spec}");
+        }
+        let mut args = flags;
+        args[7] = "census";
+        assert!(read(&args).is_ok());
+        let (_, off) = options(&flags[..6]);
+        assert!(!off.contains_key("LUNAMICA_HT35"));
     }
     #[test]
     fn local_only() {

@@ -45,6 +45,9 @@ public:
     // Successful Core ML callbacks writing the requested IOSurface. Excludes load, warmup and ping.
     uint64_t completed() const;
     bool usable() const;
+    // Borrow exactly one of this model's serial projection queues in
+    // bounded HT35 mode. Unbounded (including stock) returns nil.
+    dispatch_queue_t routed_queue() const;
     bool has_out() const { return has_out_; }
     uint32_t plane_channels(Plane p) const { return channels_[p]; }
     // The MTLBuffer over plane p of (slot, sub), and its row stride in FP16 elements.

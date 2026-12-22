@@ -27,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -577,6 +578,8 @@ inline float f16_bits_to_scale(uint16_t bits) {
 // Pointers into the mmapped shards for one weight matrix. No FP32 copy of the matrix is made.
 struct RawWeightRef {
     bool is_q4 = false;
+    bool is_q6 = false;
+    float q6_up_gain = 1.0f;
     DType w_dtype = DType::UNKNOWN;
     DType s_dtype = DType::UNKNOWN;
     DType b_dtype = DType::UNKNOWN;
@@ -3048,7 +3051,8 @@ Json linear_qwen4_config(const std::string& model_dir) {
 }
 
 bool resolve_linear_ref(const LinearWeights& weights, const std::unordered_map<std::string, std::string>& wmap,
-                        const std::string& prefix, int64_t q4_group, RawWeightRef& ref) {
+                        const std::string& prefix, int64_t q4_group, RawWeightRef& ref,
+                        const AneRoutedExpert* routed, uint32_t experts) {
     auto tensor = [&](const char* suffix, const uint8_t*& ptr) -> const RawTensorMeta* {
         const auto it = wmap.find(prefix + suffix);
         if (it == wmap.end()) return nullptr;
@@ -3060,8 +3064,10 @@ bool resolve_linear_ref(const LinearWeights& weights, const std::unordered_map<s
         return &meta->second;
     };
     const auto* w = tensor(".weight", ref.w_ptr);
-    if (!w || w->shape.size() != 2) return false;
-    const int64_t rows = w->shape[0], cols = w->shape[1];
+    const size_t axis = routed ? 1 : 0;
+    if (!w || w->shape.size() != axis + 2) return false;
+    if (routed && (!weights.mixed || w->shape[0] != experts || routed->expert >= experts)) return false;
+    const int64_t rows = w->shape[axis], cols = w->shape[axis + 1];
     if (rows <= 0 || cols <= 0 || rows > (1 << 24) || cols > (1 << 24)) return false;
     if (!weights.mixed) {
         const uint32_t k = static_cast<uint32_t>(w->dtype == DType::U32 ? cols * 8 : cols);
@@ -3069,41 +3075,71 @@ bool resolve_linear_ref(const LinearWeights& weights, const std::unordered_map<s
                (!ref.is_q4 || q4_group == 0 || ref.gsize == q4_group);
     }
 
-    // HT01 routes the 3-D Q6 experts to Metal. Only dense and shared 2-D Q8
-    // projections belong in the Qwen4 ANE plan. Never infer K from U32 alone.
+    // Dense/shared projections are 2-D Q8. Only explicitly selected routed
+    // projections are 3-D Q6. Never infer K from U32 alone.
     const auto* scales = tensor(".scales", ref.s_ptr);
     const auto* biases = tensor(".biases", ref.b_ptr);
     if (w->dtype != DType::U32 || !scales || !biases || scales->dtype != DType::BF16 ||
-        biases->dtype != DType::BF16 || scales->shape.size() != 2 || scales->shape[0] != rows ||
+        biases->dtype != DType::BF16 || scales->shape.size() != axis + 2 || scales->shape[axis] != rows ||
+        (routed && scales->shape[0] != experts) ||
         biases->shape != scales->shape) return false;
-    const auto groups = scales->shape[1];
+    const auto groups = scales->shape.back();
     q4m::AffineWidth layout;
     try {
         layout = q4m::affine_width(groups, cols);
     } catch (const std::runtime_error&) {
         return false;
     }
-    if (layout.bits != 8u || w->nbytes != size_t(rows) * cols * 4u ||
-        scales->nbytes != size_t(rows) * groups * 2u || biases->nbytes != scales->nbytes) return false;
+    // Match the native MoE kernel's uint32 indexing limit before multiplying by E.
+    if (routed && uint64_t(rows) * layout.in > UINT32_MAX / experts) return false;
+    const size_t planes = routed ? experts : 1u;
+    const size_t weight_stride = size_t(rows) * cols * 4u;
+    const size_t param_stride = size_t(rows) * groups * 2u;
+    if (layout.bits != (routed ? 6u : 8u) || w->nbytes != planes * weight_stride ||
+        scales->nbytes != planes * param_stride || biases->nbytes != scales->nbytes) return false;
+    if (routed) {
+        ref.is_q6 = true;
+        // prepare_routed_packs has validated both the exponent and projection names.
+        if (routed->gain_exponent && prefix.ends_with(".up_proj"))
+            ref.q6_up_gain = static_cast<float>(1u << routed->gain_exponent);
+        ref.w_ptr += routed->expert * weight_stride;
+        ref.s_ptr += routed->expert * param_stride;
+        ref.b_ptr += routed->expert * param_stride;
+    }
     ref.w_dtype = w->dtype;
     ref.s_dtype = ref.b_dtype = DType::BF16;
     ref.O = static_cast<uint32_t>(rows);
     ref.K = layout.in;
     ref.groups_per_row = static_cast<uint32_t>(groups);
     ref.gsize = 64u;
-    ref.bytes_per_row = ref.K;
+    ref.bytes_per_row = static_cast<uint32_t>(cols * 4u);
     return true;
 }
 
 // The shard or BF16 parameter may start at an odd byte. Use byte codes and
 // memcpy-backed read_scalar, then round the affine result to FP16 exactly once.
-bool encode_q8_f16(const RawWeightRef& ref, uint32_t row, uint32_t start, uint32_t len, uint16_t* dst) {
+bool encode_mixed_f16(const RawWeightRef& ref, uint32_t row, uint32_t start, uint32_t len, uint16_t* dst) {
     if ((start % 64u) || (len % 64u)) return false;
-    const uint8_t* codes = ref.w_ptr + size_t(row) * ref.bytes_per_row + start;
+    const uint8_t* codes = ref.w_ptr + size_t(row) * ref.bytes_per_row + (ref.is_q6 ? start / 4u * 3u : start);
     const size_t base = size_t(row) * ref.groups_per_row + start / 64u;
     for (uint32_t k = 0; k < len; k += 64u) {
         const float scale = read_scalar(ref.s_ptr, ref.s_dtype, base + k / 64u);
         const float bias = read_scalar(ref.b_ptr, ref.b_dtype, base + k / 64u);
+        if (ref.is_q6) {
+            // Four consecutive MLX codes occupy three bytes, including across
+            // uint32 boundaries. Read exactly those bytes even at the last group.
+            for (uint32_t j = k; j < k + 64u; j += 4u) {
+                const uint8_t* q = codes + (j / 4u) * 3u;
+                const uint32_t bits = q[0] | (uint32_t(q[1]) << 8u) | (uint32_t(q[2]) << 16u);
+                for (uint32_t i = 0; i < 4u; ++i) {
+                    const float code = float((bits >> (6u * i)) & 63u);
+                    const float weight = std::fma(code, scale, bias);
+                    dst[j + i] = f32_to_f16_bits(weight * ref.q6_up_gain);
+                    if ((dst[j + i] & 0x7c00u) == 0x7c00u) return false;
+                }
+            }
+            continue;
+        }
         for (uint32_t j = k; j < k + 64u; ++j) {
             dst[j] = f32_to_f16_bits(std::fma(float(codes[j]), scale, bias));
             if ((dst[j] & 0x7c00u) == 0x7c00u) return false;
@@ -3112,11 +3148,22 @@ bool encode_q8_f16(const RawWeightRef& ref, uint32_t row, uint32_t start, uint32
     return true;
 }
 
+bool has_routed_pack(const std::vector<AneLinearPack>& packs) {
+    return std::any_of(packs.begin(), packs.end(), [](const auto& p) { return p.routed.has_value(); });
+}
+
 std::string linear_meta_string(const std::string& canon_model_dir, const std::string& model_fp, const std::string& fmt,
                                int rows, const std::vector<AneLinearPack>& packs, bool mixed) {
     uint64_t h = 14695981039346656037ull;
+    bool gained = false, explicit_sigmoid = false;
     for (const auto& p : packs) {
         h = fnv1a_update(h, p.name.data(), p.name.size());
+        // The canonical stem and slice keys also bind the activation to its plan slot.
+        if (p.routed && p.routed->explicit_sigmoid) explicit_sigmoid = true;
+        if (p.routed && p.routed->gain_exponent) {
+            gained = true;
+            h = fnv1a_update(h, &p.routed->gain_exponent, sizeof(p.routed->gain_exponent));
+        }
         for (const auto& t : p.tensors) h = fnv1a_update(h, t.data(), t.size());
         h = fnv1a_update(h, &p.in, sizeof(p.in));
         if (mixed) h = fnv1a_update(h, &p.out, sizeof(p.out));
@@ -3129,8 +3176,12 @@ std::string linear_meta_string(const std::string& canon_model_dir, const std::st
     char hb[24];
     std::snprintf(hb, sizeof(hb), "%016llx", static_cast<unsigned long long>(h));
     std::ostringstream oss;
-    oss << (mixed ? "v=3|kind=linear|input=ht01-q8-g64|model=" : "v=1|kind=linear|model=")
-        << canon_model_dir << "|fp=" << model_fp << "|fmt=" << fmt << "|rows=" << rows
+    if (explicit_sigmoid) oss << "v=6|kind=linear|input=ht35-routed-g64-sigmoid|model=";
+    else if (gained) oss << "v=5|kind=linear|input=ht35-routed-g64-up-gain|model=";
+    else if (has_routed_pack(packs)) oss << "v=4|kind=linear|input=ht35-routed-g64|model=";
+    else if (mixed) oss << "v=3|kind=linear|input=ht01-q8-g64|model=";
+    else oss << "v=1|kind=linear|model=";
+    oss << canon_model_dir << "|fp=" << model_fp << "|fmt=" << fmt << "|rows=" << rows
         << "|packs=" << packs.size() << "|plan=" << hb << "\n";
     return oss.str();
 }
@@ -3189,8 +3240,8 @@ bool encode_linear_blobs(const LinearWeights& weights,
         for (uint32_t r = 0; r < ref.O; ++r, ++r_out) {
             if (weights.mixed) {
                 auto* dst = reinterpret_cast<uint16_t*>(data.data()) + size_t(r_out) * k_len;
-                if (!encode_q8_f16(ref, r, k_start, k_len, dst)) {
-                    err = t + ": invalid Q8 slice or non-finite FP16 weight at row " + std::to_string(r);
+                if (!encode_mixed_f16(ref, r, k_start, k_len, dst)) {
+                    err = t + ": invalid mixed slice or non-finite FP16 weight at row " + std::to_string(r);
                     return false;
                 }
                 continue;
@@ -3272,9 +3323,15 @@ bool build_one_linear_pack(const LinearWeights& weights,
         mil << "            tensor<fp16, " << m_sh << "> g = conv(dilations = conv_dilations, groups = conv_groups, pad = conv_pad, "
             << "pad_type = conv_pad_type, strides = conv_strides, weight = w_gate, x = x)[name = string(\"g\")];\n"
             << "            tensor<fp16, " << m_sh << "> u = conv(dilations = conv_dilations, groups = conv_groups, pad = conv_pad, "
-            << "pad_type = conv_pad_type, strides = conv_strides, weight = w_up, x = x)[name = string(\"u\")];\n"
-            << "            tensor<fp16, " << m_sh << "> s = silu(x = g)[name = string(\"s\")];\n"
-            << "            tensor<fp16, " << m_sh << "> act = mul(x = s, y = u)[name = string(\"act\")];\n"
+            << "pad_type = conv_pad_type, strides = conv_strides, weight = w_up, x = x)[name = string(\"u\")];\n";
+        if (pk.routed && pk.routed->explicit_sigmoid) {
+            // Multiplying sigmoid(g) by u first can underflow before g is applied.
+            mil << "            tensor<fp16, " << m_sh << "> sg = sigmoid(x = g)[name = string(\"sg\")];\n"
+                << "            tensor<fp16, " << m_sh << "> s = mul(x = g, y = sg)[name = string(\"s\")];\n";
+        } else {
+            mil << "            tensor<fp16, " << m_sh << "> s = silu(x = g)[name = string(\"s\")];\n";
+        }
+        mil << "            tensor<fp16, " << m_sh << "> act = mul(x = s, y = u)[name = string(\"act\")];\n"
             << "            tensor<fp16, " << sh4(1, O, 1, uint32_t(rows)) << "> y = conv(dilations = conv_dilations, groups = conv_groups, "
             << "pad = conv_pad, pad_type = conv_pad_type, strides = conv_strides, weight = w_down, x = act)[name = string(\"y\")];\n"
             << "        } -> (y);\n"
@@ -3381,6 +3438,64 @@ bool linear_bundle_present(const std::string& dir, const AneLinearPack& p, const
     return verified_linear_bundle(mlc, why, binding);
 }
 
+struct RoutedDimensions {
+    uint32_t experts = 0, hidden = 0, middle = 0;
+};
+
+// Resolve source names before opening any shards. Keep worker input immutable.
+bool prepare_routed_packs(const Json& cfg, const Json& tc, std::vector<AneLinearPack>& packs,
+                          const std::unordered_map<std::string, std::string>& wmap, RoutedDimensions& dims,
+                          std::string& err) {
+    // Match the optional dimension defaults in Qwen4Model, but reject malformed fields.
+    auto dimension = [&](const char* key, uint32_t fallback) -> uint32_t {
+        if (!tc.contains(key)) return fallback;
+        const auto v = tc[key].as_int();
+        return tc[key].is_int() && v > 0 && v <= UINT32_MAX ? static_cast<uint32_t>(v) : 0u;
+    };
+    const auto layers = dimension("num_hidden_layers", 0);
+    dims.experts = dimension("num_experts", 256);
+    dims.hidden = dimension("hidden_size", 2048);
+    dims.middle = dimension("moe_intermediate_size", 512);
+    if (!layers || !dims.experts || !dims.hidden || !dims.middle) {
+        err = "routed packs need a native mixed Qwen4 model with valid MoE dimensions";
+        return false;
+    }
+    std::unordered_set<std::string> names;
+    for (auto& p : packs) {
+        if (!names.insert(p.name).second) { err = "duplicate pack " + p.name; return false; }
+        if (!p.routed) continue;
+        const auto [layer, expert, gain_exponent, explicit_sigmoid] = *p.routed;
+        if (layer >= layers || expert >= dims.experts) {
+            err = "pack " + p.name + ": layer or expert out of range";
+            return false;
+        }
+        const auto canonical = qwen4_ane_routed_pack(layer, expert, gain_exponent, explicit_sigmoid);
+        if (p.kind != canonical.kind || p.name != canonical.name || p.tensors != canonical.tensors) {
+            err = "inconsistent routed pack " + p.name;
+            return false;
+        }
+        const bool prefixed = wmap.count("language_model." + p.tensors[0] + ".weight");
+        for (auto& t : p.tensors) {
+            const auto full = "language_model." + t;
+            if (wmap.count((prefixed ? t : full) + ".weight")) {
+                err = "ambiguous switch_mlp prefix for " + p.name;
+                return false;
+            }
+            // The checkpoint default is Q6, but MLX can override a module
+            // to Q8 or disable its quantization. Both conflict with this slice.
+            for (const auto* q : {&cfg["quantization"], &cfg["quantization_config"]}) {
+                if ((q->contains(t) && (*q)[t]["bits"].as_double() != 6) ||
+                    (prefixed && q->contains(full) && (*q)[full]["bits"].as_double() != 6)) {
+                    err = t + ": expected a Q6 routed projection";
+                    return false;
+                }
+            }
+            if (prefixed) t = full;
+        }
+    }
+    return true;
+}
+
 // Fills in each pack's `out` (and `mid` for SwigluMlp) from the weight shapes.
 bool resolve_pack_shapes(const std::string& model_dir, std::vector<AneLinearPack>& packs, LinearWeights& weights,
                          const std::unordered_map<std::string, std::string>& wmap, const std::string& format, std::string& err) {
@@ -3395,28 +3510,44 @@ bool resolve_pack_shapes(const std::string& model_dir, std::vector<AneLinearPack
     }
     const Json& tc = cfg.contains("text_config") ? cfg["text_config"] : cfg;
     const auto hidden = tc["hidden_size"].as_int();
-    const auto middle = tc["shared_expert_intermediate_size"].as_int();
+    const auto shared_middle = tc["shared_expert_intermediate_size"].as_int();
     const Json& quant = cfg.contains("quantization") ? cfg["quantization"] : cfg["quantization_config"];
     const int64_t q4_group = cfg.is_object() ? quant["group_size"].as_int(64) : 0;
+    RoutedDimensions dims;
+    if (has_routed_pack(packs)) {
+        if (!weights.mixed) { err = "routed packs require a native mixed Qwen4 model"; return false; }
+        if (!prepare_routed_packs(cfg, tc, packs, wmap, dims, err)) return false;
+    }
     std::vector<std::string> all;
     for (const auto& p : packs) all.insert(all.end(), p.tensors.begin(), p.tensors.end());
     if (!weights.pool.load_tensors(model_dir, wmap, all)) { err = "cannot open the safetensors shards"; return false; }
-    for (const auto& t : all) {
-        auto [it, inserted] = weights.refs.try_emplace(t);
-        if (inserted && !resolve_linear_ref(weights, wmap, t, q4_group, it->second)) {
-            err = t + (weights.mixed ? ": expected a 2-D U32 Q8 g64 projection with BF16 scales and biases"
-                                     : ": invalid or missing linear weight");
-            return false;
-        }
-    }
     for (auto& p : packs) {
+        for (auto& t : p.tensors) {
+            // Multiple packs can share a source tensor, but each expert has its own mmap slice.
+            std::string key = p.routed ? t + "[" + std::to_string(p.routed->expert) + "]" : t;
+            if (p.routed && p.routed->gain_exponent) key += "_x" + std::to_string(p.routed->gain_exponent);
+            if (p.routed && p.routed->explicit_sigmoid) key += "_sg";
+            auto [it, inserted] = weights.refs.try_emplace(key);
+            if (!inserted && (p.routed || it->second.is_q6)) { err = "duplicate slice " + key; return false; }
+            if (inserted && !resolve_linear_ref(weights, wmap, t, q4_group, it->second,
+                                                p.routed ? &*p.routed : nullptr, dims.experts)) {
+                err = key + (p.routed ? ": expected a 3-D U32 Q6 g64 projection with BF16 scales and biases" :
+                             weights.mixed ? ": expected a 2-D U32 Q8 g64 projection with BF16 scales and biases"
+                                           : ": invalid or missing linear weight");
+                return false;
+            }
+            if (p.routed) t = key;
+        }
         if (p.kind == AnePackKind::SwigluMlp) {
             if (p.tensors.size() != 3) { err = "pack " + p.name + ": SwigluMlp needs 3 tensors"; return false; }
             const auto& gate = weights.refs.at(p.tensors[0]);
             const auto& up = weights.refs.at(p.tensors[1]);
             const auto& down = weights.refs.at(p.tensors[2]);
+            const auto expected_hidden = p.routed ? dims.hidden : hidden;
+            const auto middle = p.routed ? dims.middle : shared_middle;
             if (gate.K != up.K || gate.O != up.O || down.K != gate.O || gate.K % 64u != 0u || gate.O % 64u != 0u ||
-                (weights.mixed && (down.O != gate.K || (hidden && gate.K != hidden) || (middle && gate.O != middle)))) {
+                (weights.mixed && (down.O != gate.K || (expected_hidden && gate.K != expected_hidden) ||
+                                   (middle && gate.O != middle)))) {
                 err = "pack " + p.name + ": unsupported SwigluMlp shape";
                 return false;
             }
@@ -3453,6 +3584,20 @@ bool resolve_pack_shapes(const std::string& model_dir, std::vector<AneLinearPack
 }  // namespace
 
 bool is_ane_linear_format(const std::string& f) { return f == "f16" || f == "i8"; }
+
+AneLinearPack qwen4_ane_routed_pack(uint32_t layer, uint32_t expert, unsigned gain_exponent, bool explicit_sigmoid) {
+    if (gain_exponent != 0 && gain_exponent != 3 && gain_exponent != 5 && gain_exponent != 7)
+        throw std::invalid_argument("HT35 up gain exponent must be 0, 3, 5 or 7");
+    AneLinearPack p;
+    p.name = "L" + std::to_string(layer) + "_e" + std::to_string(expert);
+    if (gain_exponent) p.name += "_x" + std::to_string(gain_exponent);
+    if (explicit_sigmoid) p.name += "_sg";
+    p.kind = AnePackKind::SwigluMlp;
+    p.routed = AneRoutedExpert{layer, expert, gain_exponent, explicit_sigmoid};
+    const auto prefix = "model.layers." + std::to_string(layer) + ".mlp.switch_mlp.";
+    p.tensors = {prefix + "gate_proj", prefix + "up_proj", prefix + "down_proj"};
+    return p;
+}
 
 std::vector<AneLinearPack> qwen4_ane_linear_packs(const std::string& model_dir) {
     std::vector<AneLinearPack> packs;
@@ -3682,7 +3827,11 @@ AneBuildResult build_ane_linear_packs(const AneLinearBuildOptions& opts_in) {
             res.error = "No linear packs to build";
             return res;
         }
-        const std::string out_dir = opts.out_dir.empty() ? default_ane_linear_dir(opts.model_dir, opts.format, opts.rows) : opts.out_dir;
+        std::string out_dir = opts.out_dir;
+        if (out_dir.empty()) {
+            out_dir = default_ane_linear_dir(opts.model_dir, opts.format, opts.rows);
+            if (has_routed_pack(opts.packs)) out_dir += "-ht35-routed";
+        }
         res.out_dir = out_dir;
         res.format = opts.format;
         res.tag = opts.format;

@@ -6,6 +6,7 @@
 #import <Metal/Metal.h>
 
 #include "qwen4_ane.hpp"
+#include "ht35_projection_deadline.hpp"
 
 #include "ane_builder.hpp"
 #include "ane_runtime.hpp"
@@ -14,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -51,6 +53,154 @@ struct AneProj::Impl {
     std::atomic<bool> cancelled{false};
     std::atomic<uint64_t> completed{0};
 
+    // Opt-in for routed experiments. The existing event listener never waits
+    // for a permit. Each model belongs to one serial queue for its lifetime.
+    using Clock = std::chrono::steady_clock;
+    struct Worker {
+        dispatch_queue_t queue = nil;
+        std::atomic<unsigned> pending{0};
+    } workers[kSlots];
+    unsigned width = 0;
+    struct Counters {
+        using Count = std::atomic<unsigned long long>;
+        // submitted/queued count packs at the GPU-ready listener. queue_ns
+        // includes all worker scheduling delays. Calls count sub-blocks.
+        Count submitted{0}, subblocks{0}, queued{0}, queue_ns{0};
+        Count calls{0}, succeeded{0}, failed{0}, skipped{0}, overlap{0}, peak{0}, active{0};
+        Count service{0}, backing{0}, exceptions{0};
+    } stats;
+    std::atomic<bool> batch_failed{false};
+    // A timeout must not let Metal consume an IOSurface still being written.
+    // Only admission and handoff touch this lock. No prediction or event waits.
+    std::mutex admission;
+    bool writing[kSlots] = {};
+    uint64_t deferred[kSlots] = {};
+    Ht35ProjectionDeadline deadline;
+
+    void configure_workers() {
+        const char* n = std::getenv("LUNAMICA_HT35_PROJ_WORKERS");
+        if (!n) return;
+        const char* route = std::getenv("LUNAMICA_HT35");
+        if (!route || !*route || n[0] < '1' || n[0] > '3' || n[1])
+            throw std::invalid_argument("LUNAMICA_HT35_PROJ_WORKERS requires HT35 and 1, 2 or 3");
+        width = unsigned(n[0] - '0');
+        deadline.configure(width);
+        for (unsigned i = 0; i < width; ++i) {
+            workers[i].queue = dispatch_queue_create("lunamica.ht35.projection",
+                dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+            if (!workers[i].queue) throw std::runtime_error("HT35 projection queue creation failed");
+        }
+    }
+
+    void publish(int slot, uint64_t value, bool owner) {
+        {
+            std::lock_guard<std::mutex> lk(admission);
+            if (writing[slot] && !owner) {
+                deferred[slot] = std::max(value, deferred[slot]);
+                return;
+            }
+            writing[slot] = false;
+            value = std::max(value, deferred[slot]);
+            deferred[slot] = 0;
+        }
+        raise(ane_ev[slot], value);
+    }
+
+    bool predict(Pack& pk, int slot, int sub) {
+        const Call& c = pk.calls[slot][sub];
+        void* want = plane(pk.out_plane, slot, sub).pixel_buffer;
+        @autoreleasepool {
+            @try {
+                NSError* e = nil;
+                id<MLFeatureProvider> provider = c.prov;
+                MLPredictionOptions* options = c.opts;
+#ifdef HT35_PROJECTION_TEST
+                extern void projection_test_call(id<MLFeatureProvider> __strong&, MLPredictionOptions* __strong&);
+                projection_test_call(provider, options);
+#endif
+                id<MLFeatureProvider> r = [pk.model predictionFromFeatures:provider options:options error:&e];
+                if (!r || e) {
+                    ++stats.service;
+                    fail(pk.label + " pack: " + mi::ane_ns_err_str(e) + " (slot=" + std::to_string(slot) +
+                         ", sub=" + std::to_string(sub) + ", code=" + std::to_string(e.code) + ")");
+                } else if (!mi::same_backing_iosurface([r featureValueForName:@"y"].multiArrayValue.pixelBuffer, want)) {
+                    ++stats.backing;
+                    fail(pk.label + " pack: CoreML did not write into the output backing");
+                } else return true;
+            } @catch (NSException* ex) {
+                ++stats.exceptions;
+                fail(pk.label + " pack exception: " + mi::ane_ns_ex_str(ex));
+            }
+        }
+        return false;
+    }
+
+    void run_pack(Pack& pk, int slot, int n, uint64_t signal, unsigned worker, Clock::time_point ready) {
+        stats.queue_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - ready).count();
+        struct Completion {
+            Impl& state;
+            int slot, count;
+            uint64_t signal;
+            unsigned worker;
+            bool owner = false;
+            int started = 0;
+            ~Completion() {
+                state.stats.skipped += count - started;
+                --state.workers[worker].pending;
+                state.publish(slot, signal, owner);
+                state.in_flight.fetch_sub(1, std::memory_order_acq_rel);
+            }
+        } completion{*this, slot, n, signal, worker};
+        {
+            std::lock_guard<std::mutex> lk(admission);
+            if (cancelled.load() || batch_failed.load()) return;
+            if (!writing[slot]) completion.owner = writing[slot] = true;
+        }
+        if (!completion.owner) {
+            batch_failed.store(true);
+            ++stats.overlap;
+            fail("HT35 concurrent projections attempted on the same slot");
+            return;
+        }
+        while (completion.started < n && !cancelled.load() && !batch_failed.load()) {
+            const auto active = ++stats.active;
+            auto peak = stats.peak.load();
+            while (peak < active && !stats.peak.compare_exchange_weak(peak, active)) {}
+            ++stats.calls;
+            bool ok = false;
+            const int sub = completion.started++;
+            try {
+                ok = predict(pk, slot, sub);
+            } catch (const std::exception& e) {
+                ++stats.exceptions;
+                fail(pk.label + " pack exception: " + e.what());
+            } catch (...) {
+                ++stats.exceptions;
+                fail(pk.label + " pack: unexpected projection exception");
+            }
+            --stats.active;
+            if (!ok) {
+                batch_failed.store(true);
+                ++stats.failed;
+                break;
+            }
+            ++stats.succeeded;
+            completed.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    void report_workers() {
+        if (!width || !stats.submitted.load()) return;
+        std::fprintf(stderr,
+            "[ht35-proj] workers=%u submitted=%llu subblocks=%llu queued=%llu queue_us=%.3f "
+            "calls=%llu completed=%llu retries=0 cancelled=%llu failed=%llu overlap=%llu peak=%llu "
+            "service_failed=%llu backing_failed=%llu exceptions=%llu\n",
+            width, stats.submitted.exchange(0), stats.subblocks.exchange(0), stats.queued.exchange(0),
+            double(stats.queue_ns.exchange(0)) / 1000.0, stats.calls.exchange(0), stats.succeeded.exchange(0),
+            stats.skipped.exchange(0), stats.failed.exchange(0), stats.overlap.exchange(0), stats.peak.exchange(0),
+            stats.service.exchange(0), stats.backing.exchange(0), stats.exceptions.exchange(0));
+    }
+
     mi::AneIoPlane& plane(int p, int slot, int sub) {
         return planes[(size_t(p) * kSlots + size_t(slot)) * size_t(n_subs) + size_t(sub)];
     }
@@ -73,6 +223,7 @@ AneProj::AneProj(id<MTLDevice> dev, const std::string& dir, const std::string& f
     const auto t0 = std::chrono::steady_clock::now();
     Impl& I = *impl_;
     I.dev = dev;
+    I.configure_workers();
     const int n_layers = static_cast<int>(is_attn.size());
     for (int p = 0; p < PLANES; ++p) channels_[p] = channels[p];
 
@@ -237,7 +388,7 @@ AneProj::AneProj(id<MTLDevice> dev, const std::string& dir, const std::string& f
     // program and we verify CoreML writes directly into each IOSurface output backing.
     {
         const size_t max_w = static_cast<size_t>(kSlots * subs_);
-        const size_t nw = std::max<size_t>(1, std::min({size_t(8), max_w, jobs.size()}));
+        const size_t nw = std::max<size_t>(1, std::min({size_t(I.width ? I.width : 8), max_w, jobs.size()}));
         std::atomic<size_t> next{0};
         std::vector<std::thread> th;
         th.reserve(nw);
@@ -283,10 +434,15 @@ std::vector<id> AneProj::all_buffers() const {
 id AneProj::gpu_event(int slot) const { return impl_->gpu_ev[slot]; }
 id AneProj::ane_event(int slot) const { return impl_->ane_ev[slot]; }
 
+dispatch_queue_t AneProj::routed_queue() const {
+    return impl_->width ? impl_->workers[impl_->width-1].queue : nil;
+}
+
 uint64_t AneProj::completed() const { return impl_->completed.load(std::memory_order_relaxed); }
 bool AneProj::usable() const { return !impl_->cancelled.load(std::memory_order_acquire); }
 
 std::string AneProj::take_error() {
+    impl_->report_workers();
     std::lock_guard<std::mutex> lk(impl_->err_mtx);
     std::string e;
     e.swap(impl_->err);
@@ -297,15 +453,18 @@ void AneProj::release_waits() {
     // A timeout can wake Metal producers before abandon() begins. Close
     // admission first so their notifications cannot start new predictions
     // on the same per-slot IOSurfaces. Only a successful drain reopens it.
-    impl_->cancelled.store(true, std::memory_order_release);
-    for (int s = 0; s < kSlots; ++s) impl_->raise(impl_->ane_ev[s], ane_val_[s]);
+    impl_->deadline.cancel(impl_);
+    for (int s = 0; s < kSlots; ++s) {
+        if (impl_->width) impl_->publish(s, ane_val_[s], false);
+        else impl_->raise(impl_->ane_ev[s], ane_val_[s]);
+    }
 }
 
 void AneProj::abandon() {
     Impl& I = *impl_;
     // Set cancelled BEFORE raising gpu_ev so queued listeners short-circuit instead of firing
     // concurrent CoreML predictions against the same per-slot IOSurfaces.
-    I.cancelled.store(true, std::memory_order_release);
+    I.deadline.cancel(impl_);
     for (int s = 0; s < kSlots; ++s) I.raise(I.gpu_ev[s], gpu_val_[s]);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (I.in_flight.load(std::memory_order_acquire) > 0 && std::chrono::steady_clock::now() < deadline)
@@ -314,10 +473,10 @@ void AneProj::abandon() {
         std::fprintf(stderr, "[qwen4] ANE: %d pack runs still in flight after a failed prefill\n",
                      I.in_flight.load(std::memory_order_acquire));
     release_waits();
-    take_error();
-    if (I.in_flight.load(std::memory_order_acquire) == 0) {
-        I.cancelled.store(false, std::memory_order_release);
-    }
+    const auto err = take_error();
+    if (I.width && !err.empty()) std::fprintf(stderr, "[ht35-proj-error] during drain: %s\n", err.c_str());
+    std::lock_guard<std::mutex> lk(I.admission);
+    I.deadline.finish_locked(I);
 }
 
 void AneProj::ping() {
@@ -341,6 +500,17 @@ void AneProj::submit(int layer, int slot, int n_subs, uint64_t wait, uint64_t si
     I->in_flight.fetch_add(1, std::memory_order_acq_rel);
     @try {
         [I->gpu_ev[slot] notifyListener:I->listener atValue:wait block:^(id<MTLSharedEvent>, uint64_t) {
+            if (I->width) {
+                const unsigned worker = (unsigned(layer) + unsigned(kind)) % I->width;
+                const auto ready = Impl::Clock::now();
+                ++I->stats.submitted;
+                I->stats.subblocks += n_subs;
+                if (I->workers[worker].pending.fetch_add(1)) ++I->stats.queued;
+                dispatch_async(I->workers[worker].queue, ^{
+                    I->run_pack(*pk, slot, n_subs, signal, worker, ready);
+                });
+                return;
+            }
             if (I->cancelled.load(std::memory_order_acquire)) {
                 I->raise(done_ev, signal);
                 I->in_flight.fetch_sub(1, std::memory_order_acq_rel);

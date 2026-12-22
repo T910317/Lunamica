@@ -124,7 +124,14 @@ struct Offline {
                 ], "model, adapter and context")
             }
         }
+        try check(!pick.metalTiles, "HT35 is opt-in")
+        pick.metalTiles = true
+        try check(try pick.arguments().suffix(2) == ["--ht35-tail", "--ht35-wide"], "HT35 pair")
+        pick.mode = .gpu
+        try check(try !pick.arguments().contains("--ht35-wide"), "no HT35 in standard GPU mode")
+        pick.mode = .ane
         pick.restoreBaseline()
+        try check(!pick.metalTiles, "baseline resets HT35")
         try check(try pick.arguments() == [
             "local", "--model", pick.model, "--adapter", pick.adapter, "--mode", "baseline",
             "--context", "196608", "--port", "65535"

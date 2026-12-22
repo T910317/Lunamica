@@ -12,7 +12,7 @@ fi
 export MACOSX_DEPLOYMENT_TARGET=15.0
 export COPYFILE_DISABLE=1
 version=$(plutil -extract LunamicaVersion raw macos/Info.plist)
-[[ "$version" == 0.2.0-alpha.1 ]]
+[[ "$version" == 0.2.0-alpha.2 ]]
 name="Lunamica-v$version-macos-arm64"
 out="${1:-artifacts}"
 mkdir -p "$out"
@@ -60,7 +60,17 @@ while IFS= read -r -d '' source; do
     esac
 done < <(git ls-files -z shaders)
 test -s "$resources/shaders/m4_matmul.metal"
+# The Mach-O linker can retain absolute archive paths in debug symbols.
+# Remove them before signing. Check raw bytes as strings may skip the symbol table.
+xcrun strip -S "$bin/mometal"
 for exe in "$bin"/{mometal,lunamica,LunamicaApp}; do
+    python3 - "$exe" <<'CHECK_BINARY'
+from pathlib import Path
+import sys
+data = Path(sys.argv[1]).read_bytes()
+if any(b"/" + part + b"/" in data for part in (b"Users", b"Volumes", b"private/var/folders")):
+    raise SystemExit("Private build path found in executable")
+CHECK_BINARY
     [[ $(lipo -archs "$exe") == arm64 ]]
     xcrun vtool -show-build "$exe" | grep -E 'minos 15\.0(\.0)?$'
     otool -L "$exe" | tail -n +2 > "$stage/$(basename "$exe").libraries"

@@ -8,6 +8,19 @@ import os
 import tempfile
 from chat_prefix import fixture,server,render,shared_length,HOST,MODEL,mm
 
+def report_cache_failure(log):
+    """Only print bounded numeric cache decisions from this synthetic test."""
+    import re
+    label = r"\[(?:document-(?:depth|tail|pair|parents)|snapshot-drop|night)\]"
+    number = (r"(?:slots|bytes|target|old|old_priority|new|priority|requested|retained|prefix|prompt|"
+              r"saved|retain|next|budget|original|chosen|select|pos)=-?[0-9]{1,20}")
+    field = rf"(?:{number}|kind=(?:current|prior)|reason=[a-z-]{{1,36}})"
+    pattern = re.compile(rf"{label} {field}(?: {field})*")
+    output = [r for r in log.splitlines() if len(r) <= 240 and pattern.fullmatch(r)]
+    for msg in output[-96:]:
+        print(msg, flush=True)
+
+
 def probe(port,_,count):
     previous=[]
     hits=[]
@@ -70,18 +83,22 @@ def main(exe):
             log=(home/'server.log').read_text(errors='replace')
             count_rotated=log.count('[document-parents]')
             print('parent test',count,depth,cap,active,count_rotated,hits,flush=True)
-            assert '[qwen4 mixed ane]' in log and 'native lm_head PEFT enabled' in log
-            assert hits[:count]==[0]*count
-            assert log.count('[document-pair] select=')==sum(h==12160 for h in hits)
-            if not active:
-                base=values
-            if count==4:
-                assert values==base
-            if not active or cap==32768:
-                assert hits==[0]*len(hits)
-            else:
-                assert hits[count:]==[12160]*(count*2)
-            assert (count_rotated>0)==(active and cap>=65536 and count==4)
+            try:
+                assert '[qwen4 mixed ane]' in log and 'native lm_head PEFT enabled' in log
+                assert hits[:count]==[0]*count
+                assert log.count('[document-pair] select=')==sum(h==12160 for h in hits)
+                if not active:
+                    base=values
+                if count==4:
+                    assert values==base
+                if not active or cap==32768:
+                    assert hits==[0]*len(hits)
+                else:
+                    assert hits[count:]==[12160]*(count*2)
+                assert (count_rotated>0)==(active and cap>=65536 and count==4)
+            except AssertionError:
+                report_cache_failure(log)
+                raise
         print('PASS bounded four-way rotation, two snapshots per turn, capacity and opt-out')
 
 if __name__=='__main__':

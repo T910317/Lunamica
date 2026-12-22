@@ -21,6 +21,7 @@
 #include "mometal_fc.h"
 #include "qwen4_parts.hpp"
 #include "ht_moe_metal.hpp"
+#include "ht35_route_metal.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -106,8 +107,10 @@ struct Core {
     Dims d;
     MoeShape shape;
     HtMoe native;
+    Ht35Metal ht35;
 #ifdef HT_MOE_DISPATCH_TEST
-    id<MTLComputePipelineState> observed_gu = nil;
+    id<MTLComputePipelineState> observed_gu = nil, observed_decode = nil;
+    uint32_t observed_decode_threads = 0;
 #endif
     bool tile_reported = false;
     bool tile64_reported = false;
@@ -146,6 +149,7 @@ struct Core {
 
     void init(id<MTLDevice> device, const Dims& dims) {
         native = {};
+        ht35 = {};
         tile_reported = false;
         tile64_reported = false;
         dev = device;
@@ -316,6 +320,8 @@ struct Core {
                native.tile_gu && native.tile_down && native.tile64_gu && native.tile64_down;
     }
 
+    enum class NativeFinish { Reduce, Defer, DeferShared };
+
     // Same scratch lifetime and barrier contract as encode(). No CPU writes into
     // queue-visible state. Native PSOs have already been prepared at init().
     void encode_native(id<MTLComputeCommandEncoder> enc, const MoeWeights& w, id x, id y,
@@ -323,6 +329,13 @@ struct Core {
         expect(native.decode != nil, "mixed MoE pipelines not initialized");
         const bool large = can_route_only(M);
         if (routed_only) expect(large, "mixed encode_routed requires native BM64 with BM32 tails");
+        encode_native_router(enc, w, x, M, large);
+        encode_native_ffn(enc, w, x, y, M, h, inject, large,
+                          routed_only ? NativeFinish::DeferShared : NativeFinish::Reduce);
+    }
+
+    void encode_native_router(id<MTLComputeCommandEncoder> enc, const MoeWeights& w, id x,
+                              uint32_t M, bool large) {
         const bool dec = M <= MOE_DECODE_MAX_ROWS;
         auto barrier = [&]() { if (enc.dispatchType == MTLDispatchTypeConcurrent) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers]; };
         const MTLSize tg = MTLSizeMake(128, 1, 1);
@@ -356,9 +369,6 @@ struct Core {
             std::fprintf(stderr, "[qwen4] mixed MoE BM32 prefill M=%u D=%u I=%u E=%u K=%u\n",
                          M, d.D, d.I, d.E, d.K);
         }
-        const uint32_t cols = tile ? 32u : 4u;
-        const uint32_t bm = large ? MOE_BM64 : (tile ? MOE_BM : MOE_BMV);
-        const uint32_t rows = dec ? M * (d.K + 1) : moe_max_items(shape, M, bm);
         if (!dec) {
             [enc setComputePipelineState:pso[large ? MOE_SORT64 : (tile ? MOE_SORT : MOE_SORT8)]];
             bind_buffers(enc, {idx, sorted, items, nitems, counts});
@@ -367,6 +377,17 @@ struct Core {
             [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(sort_tg, 1, 1)];
             barrier();
         }
+    }
+
+    void encode_native_ffn(id<MTLComputeCommandEncoder> enc, const MoeWeights& w, id x, id y,
+                           uint32_t M, id h, id inject, bool large, NativeFinish finish) {
+        const bool dec = M <= MOE_DECODE_MAX_ROWS;
+        const bool tile = native.tile_gu && native.tile_down && M >= 256;
+        auto barrier = [&]() { if (enc.dispatchType == MTLDispatchTypeConcurrent) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers]; };
+        const MTLSize tg = MTLSizeMake(128, 1, 1);
+        const uint32_t cols = tile ? 32u : 4u;
+        const uint32_t bm = large ? MOE_BM64 : (tile ? MOE_BM : MOE_BMV);
+        const uint32_t rows = dec ? M * (d.K + 1) : moe_max_items(shape, M, bm);
         // BM64 sorting creates two routed lists. The shared expert has its
         // own immutable table. All three dispatches write disjoint rows.
         auto project = [&](bool gu) {
@@ -374,7 +395,7 @@ struct Core {
             [enc dispatchThreadgroups:MTLSizeMake(width, rows, 1) threadsPerThreadgroup:tg];
             if (!large) return;
             const NSUInteger arg = gu ? 16 : 8;
-            if (!routed_only) {
+            if (finish != NativeFinish::DeferShared) {
                 [enc setBuffer:sh_items offset:size_t(sh_off[M]) * 16 atIndex:arg];
                 [enc setBuffer:sh_nit offset:size_t(M) * 4 atIndex:arg + 1];
                 [enc dispatchThreadgroups:MTLSizeMake(width, sh_off[M + 1] - sh_off[M], 1) threadsPerThreadgroup:tg];
@@ -395,25 +416,37 @@ struct Core {
         [enc setBytes:&M length:4 atIndex:18];
         project(true);
         barrier();
+        if (dec) return encode_native_decode_down(enc, w, y, M, h, inject);
         id<MTLComputePipelineState> down = large ? native.tile64_down : (tile ? native.tile_down : native.down);
-        [enc setComputePipelineState:dec ? native.decode : down];
+        [enc setComputePipelineState:down];
         bind_buffers(enc, {w.down.w, w.down.s, w.down.b, w.sh_down.w, w.sh_down.s, w.sh_down.b, mid});
-        if (dec) {
-            const uint32_t rt[2] = {M, h ? 1u : 0u};
-            bind_buffers(enc, {idx, wt, sg, y}, 7);
-            [enc setBytes:rt length:sizeof(rt) atIndex:11];
-            // Unused HC arguments must still name valid buffers for Metal validation.
-            bind_buffers(enc, {h ? h : slots, inject ? inject : counts}, 12);
-            [enc dispatchThreadgroups:MTLSizeMake(d.D / 4, M, 1) threadsPerThreadgroup:tg];
-        } else {
-            bind_buffers(enc, {sorted, items, nitems, slots}, 7);
-            project(false);
-            // The split caller ends this encoder and waits for the external
-            // shared output before filling the final M slots and reducing.
-            if (routed_only) return;
-            barrier();
-            encode_reduce(enc, y, M);
-        }
+        bind_buffers(enc, {sorted, items, nitems, slots}, 7);
+        project(false);
+        // A split caller fills the external slots before reducing.
+        if (finish != NativeFinish::Reduce) return;
+        barrier();
+        encode_reduce(enc, y, M);
+    }
+
+    void encode_native_decode_down(id<MTLComputeCommandEncoder> enc, const MoeWeights& w,
+                                   id y, uint32_t M, id h, id inject) {
+        const bool single = M == 1 && native.decode1;
+        const uint32_t threads = single ? native.decode1_threads : 128u;
+        id<MTLComputePipelineState> p = single ? native.decode1 : native.decode;
+#ifdef HT_MOE_DISPATCH_TEST
+        observed_decode = p;
+        observed_decode_threads = threads;
+#endif
+        [enc setComputePipelineState:p];
+        bind_buffers(enc, {w.down.w, w.down.s, w.down.b, w.sh_down.w, w.sh_down.s, w.sh_down.b, mid});
+        const uint32_t rt[2] = {M, h ? 1u : 0u};
+        bind_buffers(enc, {idx, wt, sg, y}, 7);
+        [enc setBytes:rt length:sizeof(rt) atIndex:11];
+        // Unused HC arguments must still name valid buffers for Metal validation.
+        bind_buffers(enc, {h ? h : slots, inject ? inject : counts}, 12);
+        const uint32_t groups = single ? d.D / (threads / 32u) : d.D / 4u;
+        [enc dispatchThreadgroups:MTLSizeMake(groups, M, 1)
+            threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
     }
 
     void encode(id<MTLComputeCommandEncoder> enc, const MoeWeights& w, id x, id y, uint32_t M) {
@@ -703,6 +736,158 @@ struct Core {
 struct Moe::Impl {
     moe_detail::Core core;
 };
+
+namespace {
+using moe_detail::Core;
+
+void ht35_barrier(id<MTLComputeCommandEncoder> enc) {
+    if (enc.dispatchType == MTLDispatchTypeConcurrent)
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+}
+
+void ht35_check(const Core& c, uint32_t M, const Ht35Route& r, id x = nil) {
+    expect(r.gain==0 || r.gain==3 || r.gain==5 || r.gain==7,"invalid HT35 gain");
+    expect(c.can_route_only(M), "HT35 requires mixed BM64 prefill");
+    expect(r.expert < c.d.E && r.rows <= 2048, "bad HT35 expert or capacity");
+    expect(r.rows || (r.stats && !r.skip && !r.reference), "invalid HT35 counts-only request");
+    expect(!r.block_rows || (r.block_rows == 512 && r.rows && r.rows % 512 == 0),
+           "HT35 needs 1..4 whole 512-row planes");
+    expect(!r.item_stats || r.stats, "missing HT35 item statistics");
+    expect(!r.skip || (!r.reference && (!r.block_rows || r.publish)), "invalid HT35 replacement");
+    expect((!r.weights && !r.norm) || (r.weights && r.norm && r.reference && !r.skip),
+           "HT35 weights and norm require shadow capture");
+    // Reject a missing or aliased plane before issuing the router. No
+    // partial split is allowed when even the last plane is unavailable.
+    __unsafe_unretained id seen[13] = {}; // 8 planes, stats, publish, reference, weights, norm
+    unsigned n = 0;
+    auto check = [&](id buffer, size_t bytes) {
+        expect(buffer && [(id<MTLBuffer>)buffer length] >= bytes && buffer != c.slots &&
+               buffer != c.mid && buffer != x, "invalid HT35 buffer");
+        for (unsigned j=0; j<n; ++j)
+            if (buffer == seen[j]) throw std::runtime_error("qwen4 moe: aliased HT35 buffer");
+        seen[n++] = buffer;
+    };
+    if (r.stats) check(r.stats, size_t(c.d.E + r.rows + (r.item_stats ? 4 : 0)) * 4);
+    if (r.publish) {
+        expect(r.skip, "unexpected HT35 publish buffer");
+        check(r.publish, 12);
+    }
+    if (r.reference) check(r.reference, size_t(c.d.D) * r.rows * 2);
+    if (r.weights) {
+        check(r.weights, size_t(r.rows) * sizeof(float));
+        check(r.norm, size_t(M) * sizeof(float));
+    }
+    const uint32_t height = r.block_rows ? r.block_rows : r.rows;
+    auto plane = [&](id buffer, uint32_t stride) {
+        expect(stride >= height && stride <= UINT32_MAX / c.d.D, "bad HT35 plane stride");
+        check(buffer, size_t(c.d.D) * stride * 2);
+    };
+    if (r.rows) for (uint32_t b=0; b<r.blocks(); ++b) {
+        plane(r.in_plane(b), r.in_stride);
+        if (r.skip || r.out_plane(b)) plane(r.out_plane(b), r.out_stride);
+    }
+}
+
+void ht35_copy(Core& c, id<MTLComputeCommandEncoder> enc, const Ht35Route& r,
+               id src, id dst, uint32_t stride, uint32_t mode) {
+    const uint32_t args[4] = {r.expert, r.rows, stride, mode};
+    // A shadow capture is always one contiguous [rows,D] tensor.
+    [enc setBytes:&r.gain length:sizeof(r.gain) atIndex:7];
+    const uint32_t blocks = mode == 2 ? 1 : r.blocks();
+    const uint32_t height = r.rows / blocks;
+    [enc setComputePipelineState:c.ht35.copy];
+    bind_buffers(enc, {c.counts, c.sorted});
+    [enc setBytes:args length:sizeof(args) atIndex:4];
+    [enc setBuffer:(r.publish ? r.publish : c.logits) offset:0 atIndex:6];
+    for (uint32_t b=0; b<blocks; ++b) {
+        const uint32_t bounds[2] = {r.min_rows, b*height};
+        [enc setBytes:bounds length:sizeof(bounds) atIndex:5];
+        const bool scatter = mode == 1 || mode == 3;
+        bind_buffers(enc, {scatter ? r.out_plane(b) : src, mode == 0 ? r.in_plane(b) : dst}, 2);
+        [enc dispatchThreadgroups:MTLSizeMake(c.d.D / 16u, (height+15u) / 16u, 1)
+            threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+    }
+    // Block dispatches touch disjoint rows. One barrier covers the full set.
+    ht35_barrier(enc);
+}
+} // namespace
+
+#ifdef HT_MOE_DISPATCH_TEST
+id Ht35Route::test_mid(Moe& moe) { return moe.impl_->core.mid; }
+#endif
+
+void Ht35Route::prepare(Moe& moe, id<MTLComputeCommandEncoder> enc, const MoeWeights& w, id x,
+                        uint32_t M, const Ht35Route& r) {
+    auto& c = moe.impl_->core;
+    ht35_check(c, M, r, x);
+    c.check_weights(w);
+    expect(mixed_layout(w) && [(id<MTLBuffer>)x length] >= size_t(M)*c.d.D*2, "invalid HT35 input");
+    c.ht35.init(c.dev);
+    if (r.weights) c.ht35.init_shadow(c.dev);
+    c.encode_native_router(enc, w, x, M, true);
+    if (r.stats || r.skip) {
+        const uint32_t args[4] = {r.expert, r.rows, uint32_t(r.skip),
+                                  r.item_stats ? 2u : uint32_t(r.stats != nil)};
+        [enc setComputePipelineState:c.ht35.select];
+        // A valid unused binding is required even if statistics are disabled.
+        bind_buffers(enc, {c.counts, c.sorted, c.items, c.nitems, r.stats ? r.stats : c.logits});
+        [enc setBytes:args length:sizeof(args) atIndex:5];
+        const uint32_t limits[2] = {c.small_items, r.min_rows};
+        [enc setBytes:limits length:sizeof(limits) atIndex:6];
+        [enc dispatchThreadgroups:MTLSizeMake((std::max(r.rows, c.d.E)+255u)/256u, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    }
+    // Selection writes only the item lists and statistics. Gather reads
+    // the original counts and sorted slots, so both can run concurrently.
+    if (r.rows) ht35_copy(c, enc, r, x, r.input, r.in_stride, 0);
+    else ht35_barrier(enc);
+}
+
+void Ht35Route::project(Moe& moe, id<MTLComputeCommandEncoder> enc, const MoeWeights& w, id x,
+                        uint32_t M, bool external_shared) {
+    auto& c = moe.impl_->core;
+    expect(c.can_route_only(M) && c.ht35.copy && mixed_layout(w), "invalid HT35 projection");
+    c.encode_native_ffn(enc, w, x, nil, M, nil, nil, true,
+                        external_shared ? Core::NativeFinish::DeferShared : Core::NativeFinish::Defer);
+    ht35_barrier(enc);
+}
+
+void Ht35Route::capture(Moe& moe, id<MTLComputeCommandEncoder> enc, uint32_t M, const Ht35Route& r) {
+    auto& c = moe.impl_->core;
+    ht35_check(c, M, r);
+    expect(c.ht35.copy && r.reference && !r.skip, "invalid HT35 capture");
+    if (r.weights) {
+        expect(c.ht35.weights != nil, "HT35 weight pipeline not prepared");
+        const uint32_t args[4] = {r.expert, r.rows, r.min_rows, 0};
+        [enc setComputePipelineState:c.ht35.weights];
+        bind_buffers(enc, {c.counts, c.sorted, c.wt, r.weights});
+        [enc setBytes:args length:sizeof(args) atIndex:4];
+        [enc dispatchThreadgroups:MTLSizeMake((r.rows+127u)/128u, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    }
+    // Both captures read the same sorted coordinates. ht35_copy ends
+    // with the buffer barrier for the two disjoint outputs.
+    ht35_copy(c, enc, r, c.slots, r.reference, c.d.D, 2);
+}
+
+void Ht35Route::reference_norm(Moe& moe, id<MTLComputeCommandEncoder> enc, id y,
+                               uint32_t M, const Ht35Route& r) {
+    auto& c = moe.impl_->core;
+    ht35_check(c, M, r, y);
+    expect(r.norm && c.ht35.norm && [(id<MTLBuffer>)y length] >= size_t(M)*c.d.D*sizeof(float),
+           "invalid HT35 norm source or shadow configuration");
+    [enc setComputePipelineState:c.ht35.norm];
+    bind_buffers(enc, {y, r.norm});
+    [enc dispatchThreadgroups:MTLSizeMake(M, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    ht35_barrier(enc);
+}
+
+void Ht35Route::scatter(Moe& moe, id<MTLComputeCommandEncoder> enc, uint32_t M, const Ht35Route& r) {
+    auto& c = moe.impl_->core;
+    ht35_check(c, M, r);
+    expect(c.ht35.copy && r.skip, "invalid HT35 scatter");
+    ht35_copy(c, enc, r, r.output, c.slots, r.out_stride, r.publish ? 3 : 1);
+}
 
 Moe::Moe() : impl_(std::make_unique<Impl>()) {}
 Moe::~Moe() = default;

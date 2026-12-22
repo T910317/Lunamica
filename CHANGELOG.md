@@ -4,6 +4,12 @@
 
 - 實驗開關 `LUNAMICA_MICACHE_INDEX=1`：SSD 快取在記憶體保留目錄清單和每個檔案的 token 雜湊，不必每題都掃目錄、逐檔讀標頭（#11）。預設關閉，尚未在 Mac 實測。
 
+## 0.2.0-alpha.2
+
+- 在 Apple Silicon App 的 GPU + NPU 模式加入 HT35 Metal 分塊開關。預設關閉，純 GPU 基準會重設此選項。
+- CLI 可分別測試 GPU 分塊與 Core ML 專家分流。[研究紀錄](docs/research/ht35/README.md)保留效能、品質與快取限制。
+- ZIP 內含 App、CLI、Metal 程式和啟動說明。模型與補丁另備。
+
 ## 0.2.0-alpha.1
 
 - 加入 Apple Silicon 桌面 App 和 `lunamica local`。可選模型與輸出層補丁、調整 32K～192K 上下文、串流對話、取消、查表和重啟回退。
