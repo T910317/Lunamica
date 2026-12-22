@@ -619,6 +619,12 @@ Mini，Apple M4，兩層合成混合 6/8-bit g64、BF16、KV8、v5b、無 ANE、
 - 依原生程式，每個長題預填只讓出一次。`two-shorts` 範例中第二個短題要等整個長題，首字約 9.5 秒，第一個約 1.3 秒。v5b 與 dual8 在此情境相同。這是固定速率推算，需要實機確認。
 - macOS 複驗（PR #1）。29 項模擬器測試通過，另驗 4 份 trace × 3 組設定共 60 筆請求、11 個無效輸入。修正首字重複計時、精確步進邊界取消、工具讓位、分支保存及快取範圍。固定速率下 `two-shorts` 的兩個短題首字各約 1.33 與 9.50 秒。這些數值來自模擬，不能當成實機吞吐量。
 
+## 未發布：讓位協定的免模型壓測
+
+2026-12-23 雲端審查把 `NightShortWait`、`NightTurn`、`night_handoff()` 與 `wait_for_inference()` 的原文抽出來，接上替身的伺服器狀態，在 Linux 以多執行緒壓測。beta1 與 develop 各數萬次邀請，含停靠、斷線與 2 秒逾時，沒有同時進入模型、重複客人、計數殘留或卡死。同一份原文改用一般 mutex 時 ThreadSanitizer 沒有警告。GCC 13 的 ThreadSanitizer 看不到 `timed_mutex::try_lock_for`，直接對 beta1 的鎖會誤報。
+
+同一組檔案另有兩個重現。引擎退役後，停靠中的客人與邀請期間排進來的請求不會收到 `reload_required`。快照環的保留模型顯示，小佇列下讓位切點維持等級 2，會把對話快照擠出六格。這些只檢查協定與保留規則，沒有模型、Metal 或 Core ML，不代表實測。檔案在 `tests/protocol`，沒有接進 CI。
+
 ## 混合精度前置檢查（issue #3）
 
 - 新增 `scripts/quant_audit.py`：只讀標頭的逐張量精度盤點，拒絕不完整 scales/biases 與不支援分組，標出載入器會悄悄重量化的 `mlp.shared_expert_gate`（8-bit → Q4）。說明見 [混合精度載入前檢查](../docs/mixed-precision-audit.md)。
