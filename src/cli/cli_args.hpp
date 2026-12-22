@@ -80,7 +80,7 @@ inline void print_usage() {
         "  --max-disk-cache-gb N  Disk prefix cache size cap in GiB (default: 6; 0 = unlimited)\n"
         "  --min-cache-tokens N   Minimum prompt/turn tokens before saving a .micache checkpoint to SSD (default: 1024)\n"
         "  --model-name ID        Model ID reported by HTTP server (default: basename of --model)\n"
-        "  --cors-origin ORIGIN   Extra web origin allowed to call the server, or '*' with an API key (default: local pages only)\n"
+        "  --cors-origin ORIGIN   Extra web origin allowed to call the server, or '*' / 'null' with an API key (default: local pages only)\n"
         "  --api-key KEY          Require 'Authorization: Bearer KEY' or 'x-api-key: KEY' on every request (default: $MOMETAL_API_KEY, else none)\n"
         "  --no-keep-warm         Disable periodic idle GPU/ANE keep-warm pings in serve mode\n"
         "  --no-nvfp4-act         Inkling: skip NVFP4 activation rounding (faster, slight diff)\n"
@@ -411,7 +411,7 @@ inline bool CliOptions::parse_args(int argc, char** argv) {
         if (const char* env_key = std::getenv("MOMETAL_API_KEY")) api_key = env_key;
     }
     if (cmd == "serve" && cors_requires_key(cors_origin, api_key)) {
-        std::fprintf(stderr, "Error: --cors-origin '*' requires an API key. Set MOMETAL_API_KEY or use a specific origin.\n");
+        std::fprintf(stderr, "Error: --cors-origin '*' or 'null' requires an API key. Set MOMETAL_API_KEY or use a specific origin.\n");
         return false;
     }
     if (cmd == "serve" && api_key.empty() && host != "127.0.0.1" && host != "localhost" && host != "::1" && host != "[::1]") {

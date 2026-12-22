@@ -2052,6 +2052,84 @@ void test_wave8b_pure_cpp_http_keepalive_and_tool_choice() {
     srv.join();
 }
 
+// An origin that any website can present ('*', or 'null' from a sandboxed frame or a file:// page) is
+// only served together with an API key. Named and local origins keep working without one.
+void test_public_cors_origin_requires_key() {
+    class Idle final : public mi::Model {
+        mi::ModelInfo info_;
+        float logit_ = 0.0f;
+    public:
+        Idle() {
+            info_.arch = "qwen38";
+            info_.vocab_size = 1;
+            info_.max_seq_len = 16;
+            info_.eos_token_ids = {0};
+        }
+        const mi::ModelInfo& info() const override { return info_; }
+        void reset() override {}
+        int position() const override { return 0; }
+        const float* forward(const int*, int, int* best, mi::StepStats*) override {
+            if (best) *best = 0;
+            return &logit_;
+        }
+        int forward_greedy(int, mi::StepStats*) override { return 0; }
+    } stub;
+    mi::Tokenizer tok;
+
+    // Returns the reply to GET /health, or "refused" when the server rejects the configuration.
+    auto health = [&](const std::string& cors_origin, const std::string& key, const std::string& headers) {
+        mi::ServerConfig cfg{};
+        cfg.enable_keep_warm = false;
+        cfg.cors_origin = cors_origin;
+        cfg.api_key = key;
+        int fds[2] = {-1, -1};
+        if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) return std::string("socketpair");
+        // Queue the request first, so nothing is written after a refusing server closes its end.
+        const bool sent = mi::server_detail::send_str(
+            fds[1], "GET /health HTTP/1.1\r\nHost: localhost\r\n" + headers + "Connection: close\r\n\r\n");
+        ::shutdown(fds[1], SHUT_WR);
+        bool refused = false;
+        std::thread srv([&] {
+            try {
+                mi::serve_single_http_connection(stub, tok, cfg, fds[0], /*allow_keep_alive=*/false);
+            } catch (const std::runtime_error&) {
+                refused = true;
+            }
+        });
+        std::string wire;
+        char buf[1024];
+        for (;;) {
+            const ssize_t n = ::recv(fds[1], buf, sizeof(buf), 0);
+            if (n <= 0) break;
+            wire.append(buf, static_cast<size_t>(n));
+        }
+        ::close(fds[1]);
+        srv.join();
+        return (refused || !sent) ? std::string("refused") : wire;
+    };
+    const auto allows = [](const std::string& wire, const std::string& origin) {
+        return wire.starts_with("HTTP/1.1 200") &&
+               wire.find("Access-Control-Allow-Origin: " + origin + "\r\n") != std::string::npos;
+    };
+    const std::string null_origin = "Origin: null\r\n";
+    const std::string other_site = "Origin: https://example.org\r\n";
+    const std::string bearer = "Authorization: Bearer k\r\n";
+
+    check(health("*", "", other_site) == "refused", "cors_wildcard_without_key_refused");
+    check(health("null", "", null_origin) == "refused", "cors_null_without_key_refused");
+    check(health(" null ", " ", null_origin) == "refused", "cors_padded_null_blank_key_refused");
+    check(health("null", "k", null_origin).starts_with("HTTP/1.1 401"), "cors_null_with_key_still_needs_the_key");
+    check(allows(health("null", "k", null_origin + bearer), "null"), "cors_null_with_key_served");
+    check(allows(health("*", "k", other_site + bearer), "*"), "cors_wildcard_with_key_served");
+    check(allows(health("https://app.example", "", "Origin: https://app.example\r\n"), "https://app.example"),
+          "cors_named_origin_needs_no_key");
+    check(health("", "", null_origin).starts_with("HTTP/1.1 403"), "cors_default_rejects_null_origin");
+    check(health("", "", other_site).starts_with("HTTP/1.1 403"), "cors_default_rejects_other_site");
+    check(health("https://app.example", "", other_site).starts_with("HTTP/1.1 403"), "cors_named_origin_rejects_other_site");
+    check(allows(health("", "", "Origin: http://localhost:5173\r\n"), "http://localhost:5173"),
+          "cors_default_allows_local_page");
+}
+
 void test_lfm3_chat_template_and_fsm() {
     // Pure-CPU synthetic LFM3 tokenizer matching LFM3-1.7B's added tokens + cl100k pre-tokenizer.
     const std::filesystem::path tmp_dir = std::filesystem::temp_directory_path() /
@@ -2248,6 +2326,7 @@ int main() {
     test_paused_decode_stream();
     test_yielded_prefill_stream();
     test_wave8b_pure_cpp_http_keepalive_and_tool_choice();
+    test_public_cors_origin_requires_key();
     test_lfm3_chat_template_and_fsm();
     std::printf("test_v2_invariants: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

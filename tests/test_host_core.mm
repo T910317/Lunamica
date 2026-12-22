@@ -26,7 +26,12 @@
 
 static_assert(mi::cors_requires_key("*", ""));
 static_assert(mi::cors_requires_key(" \t* ", "  "));
+static_assert(mi::cors_requires_key("null", ""));
+static_assert(mi::cors_requires_key(" null\t", " "));
 static_assert(!mi::cors_requires_key("*", "test"));
+static_assert(!mi::cors_requires_key("null", "test"));
+static_assert(!mi::cors_requires_key("  ", ""));
+static_assert(!mi::cors_requires_key("https://null.example", ""));
 static_assert(!mi::cors_requires_key("", ""));
 static_assert(!mi::cors_requires_key("https://example.org", ""));
 #include "radix_kv.hpp"
