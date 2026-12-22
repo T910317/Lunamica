@@ -1320,6 +1320,34 @@ struct GenerationRequest {
         send_error_response(fd, is_anthropic, status, status_text, anth_type, msg, cors, ka);
     }
 
+    // Terminal error event for a stream whose headers are out. Call only after sse_writer.finish().
+    void send_stream_error(const char* anth_type, const std::string& msg) {
+        if (is_anthropic) {
+            Json::Object err_obj;
+            err_obj["type"] = anth_type;
+            err_obj["message"] = msg;
+            Json::Object evt;
+            evt["type"] = "error";
+            evt["error"] = std::move(err_obj);
+            send_str(fd, "event: error\ndata: " + Json(std::move(evt)).dump() + "\n\n");
+        } else {
+            Json::Object err_obj;
+            err_obj["message"] = msg;
+            err_obj["type"] = "server_error";
+            Json::Object evt;
+            evt["error"] = std::move(err_obj);
+            send_str(fd, "data: " + Json(std::move(evt)).dump() + "\n\n");
+            send_str(fd, "data: [DONE]\n\n");
+        }
+    }
+
+    // A fault that escaped run_locked() or send_response() after the stream opened. The client still
+    // gets one terminal error event, written only after the writer thread has drained and stopped.
+    void fail_open_stream(const char* anth_type, const std::string& msg) {
+        sse_writer.finish();
+        if (stream && headers_sent && sse_writer.ok()) send_stream_error(anth_type, msg);
+    }
+
     // Generation may be capped to the remaining context. An explicitly
     // prefill-only call (max_tokens=0) is still valid at the exact limit.
     // Keep token-count and cache-only APIs outside this opt-in check.
@@ -3832,23 +3860,7 @@ bool GenerationRequest::send_response() {
 
     if (has_deferred_error) {
         if (headers_sent) {
-            if (is_anthropic) {
-                Json::Object err_obj;
-                err_obj["type"] = deferred_err_anth_type;
-                err_obj["message"] = deferred_err_msg;
-                Json::Object evt;
-                evt["type"] = "error";
-                evt["error"] = std::move(err_obj);
-                send_str(fd, "event: error\ndata: " + Json(std::move(evt)).dump() + "\n\n");
-            } else {
-                Json::Object err_obj;
-                err_obj["message"] = deferred_err_msg;
-                err_obj["type"] = "server_error";
-                Json::Object evt;
-                evt["error"] = std::move(err_obj);
-                send_str(fd, "data: " + Json(std::move(evt)).dump() + "\n\n");
-                send_str(fd, "data: [DONE]\n\n");
-            }
+            send_stream_error(deferred_err_anth_type, deferred_err_msg);
         } else {
             send_api_error(deferred_err_status, deferred_err_status_text, deferred_err_anth_type, deferred_err_msg);
         }
@@ -4329,15 +4341,20 @@ void handle_connection(ServerState& st, int fd, bool allow_keep_alive = false,
                     try { reset_model_state(st); } catch (...) {}
                 }
             }
-            // Only send an HTTP 503 response if headers were not already written (never corrupt an open SSE stream).
-            if (fd >= 0 && !gen.headers_sent) {
+            // HTTP 503 only while no headers are out. An open SSE stream gets one terminal error event instead,
+            // after its writer thread has stopped, so the two never interleave.
+            if (fd >= 0) {
                 const std::string reason = st.model.reload_required()
                     ? reload_message : std::string("GPU inference fault: ") + ex.what();
-                const std::string err_body = gen.is_anthropic
-                    ? make_anthropic_error_json(reason, "overloaded_error")
-                    : make_openai_error_json(reason, "server_error");
-                send_json_response(fd, 503, "Service Unavailable", err_body, cors);
-                drain_and_halfclose_on_error(fd);
+                if (!gen.headers_sent) {
+                    const std::string err_body = gen.is_anthropic
+                        ? make_anthropic_error_json(reason, "overloaded_error")
+                        : make_openai_error_json(reason, "server_error");
+                    send_json_response(fd, 503, "Service Unavailable", err_body, cors);
+                    drain_and_halfclose_on_error(fd);
+                } else {
+                    gen.fail_open_stream("overloaded_error", reason);
+                }
             }
             return;
         }
