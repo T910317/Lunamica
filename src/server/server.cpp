@@ -4110,22 +4110,27 @@ struct IdleKeepAlivePool {
     }
 };
 
+// `slot_id` is the connection's ConnLedger entry, or 0 when the caller did not register one.
 void handle_connection(ServerState& st, int fd, bool allow_keep_alive = false,
-                       IdleKeepAlivePool* idle_pool = nullptr, int initial_req_count = 0) {
+                       IdleKeepAlivePool* idle_pool = nullptr, int initial_req_count = 0, uint64_t slot_id = 0) {
     struct ConnGuard {
         ServerState& st;
         int& fd;
+        uint64_t slot_id;
         ~ConnGuard() {
+            // Leave the ledger before closing, so no other thread acts on a reused descriptor number.
+            if (slot_id != 0) st.conn_ledger.remove(slot_id);
             if (fd >= 0) {
                 close(fd);
                 fd = -1;
             }
             st.active_conns.fetch_sub(1, std::memory_order_acq_rel);
         }
-    } conn_guard{st, fd};
+    } conn_guard{st, fd, slot_id};
 
     std::string rx_carry;
     int req_count = initial_req_count;
+    bool first_head_read = false;
 
     while (fd >= 0 && !g_shutdown_requested.load(std::memory_order_relaxed)) {
         std::string method, path, body, err_msg;
@@ -4149,8 +4154,15 @@ void handle_connection(ServerState& st, int fd, bool allow_keep_alive = false,
         };
 
         const int hdr_timeout_ms = (req_count > initial_req_count) ? 5000 : 15000;
-        if (!read_http_headers(fd, rx_carry, method, path, req_hdr, body_st, err_status, err_msg,
-                               client_keep_alive, hdr_timeout_ms, &clean_eof)) {
+        const bool head_ok = read_http_headers(fd, rx_carry, method, path, req_hdr, body_st, err_status, err_msg,
+                                               client_keep_alive, hdr_timeout_ms, &clean_eof);
+        if (!first_head_read) {
+            first_head_read = true;
+            // The slot may have gone to another peer while this connection was silent. The descriptor is
+            // then shut down and already carries a 503.
+            if (slot_id != 0 && !st.conn_ledger.head_done(slot_id)) return;
+        }
+        if (!head_ok) {
             if (!clean_eof) send_read_err();
             return;
         }
@@ -4614,22 +4626,36 @@ void run_http_server(Model& model, const Tokenizer& tok, const ServerConfig& cfg
     }
 
     auto dispatch_worker = [&](int fd, int prev_reqs) {
-        // Over the connection limit: reply 503 with a 200 ms send timeout, so the event loop is not held up.
+        const PeerGroup peer = peer_group_of_fd(fd);
         if (st->active_conns.fetch_add(1, std::memory_order_acq_rel) >= MAX_ACTIVE_CONNS) {
-            st->active_conns.fetch_sub(1, std::memory_order_acq_rel);
-            send_json_response(fd, 503, "Service Unavailable",
-                               make_openai_error_json("too many active connections", "server_error"),
-                               {}, /*head_only=*/false, /*timeout_ms=*/200);
-            close(fd);
-            return;
+            // Every slot is taken. The peer holding the most slots gives one up if it has a connection that
+            // has sent no request head and the newcomer's peer holds fewer. That connection gets a 503 and
+            // its worker returns as soon as it sees the shutdown, so the count runs over only briefly.
+            const bool made_room = st->conn_ledger.make_room_for(peer, MAX_ACTIVE_CONNS, [](int silent_fd) {
+                send_json_response(silent_fd, 503, "Service Unavailable",
+                                   make_openai_error_json("too many active connections", "server_error"),
+                                   {}, /*head_only=*/false, /*timeout_ms=*/0);
+                ::shutdown(silent_fd, SHUT_RDWR);
+            });
+            if (!made_room) {
+                // Reply 503 with a 200 ms send timeout, so the event loop is not held up.
+                st->active_conns.fetch_sub(1, std::memory_order_acq_rel);
+                send_json_response(fd, 503, "Service Unavailable",
+                                   make_openai_error_json("too many active connections", "server_error"),
+                                   {}, /*head_only=*/false, /*timeout_ms=*/200);
+                close(fd);
+                return;
+            }
         }
+        // A connection handed back by the keep-alive pool has already sent a request.
+        const uint64_t slot_id = st->conn_ledger.add(peer, fd, /*awaiting_head=*/prev_reqs == 0);
         {
             std::lock_guard<std::mutex> lk(worker_gate->mtx);
             ++worker_gate->live_threads;
         }
         try {
             IdleKeepAlivePool* pool_ptr = (kq >= 0) ? idle_pool.get() : nullptr;
-            std::thread([st, worker_gate, idle_pool, pool_ptr, fd, prev_reqs]() mutable {
+            std::thread([st, worker_gate, idle_pool, pool_ptr, fd, prev_reqs, slot_id]() mutable {
                 struct WorkerExitGuard {
                     std::shared_ptr<ServerState>& state;
                     std::shared_ptr<WorkerGate>& gate;
@@ -4645,7 +4671,7 @@ void run_http_server(Model& model, const Tokenizer& tok, const ServerConfig& cfg
                 } exit_guard{st, worker_gate};
 
                 try {
-                    handle_connection(*st, fd, /*allow_keep_alive=*/true, pool_ptr, prev_reqs);
+                    handle_connection(*st, fd, /*allow_keep_alive=*/true, pool_ptr, prev_reqs, slot_id);
                 } catch (const std::exception& ex) {
                     std::fprintf(stderr, "[mometal] Unhandled connection exception: %s\n", ex.what());
                 } catch (...) {
@@ -4653,6 +4679,7 @@ void run_http_server(Model& model, const Tokenizer& tok, const ServerConfig& cfg
                 }
             }).detach();
         } catch (...) {
+            st->conn_ledger.remove(slot_id);
             st->active_conns.fetch_sub(1, std::memory_order_acq_rel);
             close(fd);
             std::lock_guard<std::mutex> lk(worker_gate->mtx);
