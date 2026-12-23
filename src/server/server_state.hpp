@@ -6,6 +6,7 @@
 #include "conn_ledger.hpp"
 #include "prefix_cache.hpp"
 #include "timed_order.hpp"
+#include "turn_mutex.hpp"
 #include "guest_prefixes.hpp"
 #include "server.hpp"
 
@@ -78,16 +79,16 @@ struct ServerState {
     std::string model_id;
     const bool gemma4;
     PrefixCacheManager disk_cache;
-    std::timed_mutex infer_mtx;
-    using InferenceLock = std::unique_lock<std::timed_mutex>;
+    // Granted in arrival order. See turn_mutex.hpp.
+    TurnMutex infer_mtx;
+    using InferenceLock = TurnLock;
 
     // Do not time out a healthy queue. A stalled owner can still hold its
     // device resources when the per-batch watchdog retires the instance.
+    // The request keeps its place in line while it checks for that.
     InferenceLock wait_for_inference() {
-        InferenceLock lock(infer_mtx, std::defer_lock);
-        while (!model.reload_required()) {
-            if (lock.try_lock_for(std::chrono::milliseconds(500))) break;
-        }
+        InferenceLock lock(infer_mtx, infer_mtx.arrive());
+        lock.lock_unless([&] { return model.reload_required(); });
         return lock;
     }
     // Only the counts are read before taking infer_mtx. All other fields

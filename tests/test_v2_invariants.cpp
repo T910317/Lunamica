@@ -1308,6 +1308,138 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
         }
         check(shared.wait_for_inference().owns_lock(), "ordinary_model_lock_granted");
     }
+    {
+        // The model lock goes to the oldest ticket in line, not to whoever the platform wakes first (issue 44).
+        using mi::server_detail::TurnLock;
+        using mi::server_detail::TurnMutex;
+        const auto in_line = [](TurnMutex& mutex, size_t count) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+            while (mutex.waiting() != count && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return mutex.waiting() == count;
+        };
+        {
+            TurnMutex mutex;
+            std::mutex order_mutex;
+            std::vector<int> order;
+            std::vector<TurnMutex::Ticket> tickets;
+            for (int i = 0; i < 6; ++i) tickets.push_back(mutex.arrive());
+            std::vector<std::thread> waiters;
+            bool queued = true;
+            {
+                std::unique_lock held(mutex);
+                // Start waiting youngest first, so that the order of the calls is the reverse of the tickets.
+                for (int i = 5; i >= 0; --i) {
+                    waiters.emplace_back([&, i] {
+                        TurnLock lock(mutex, tickets[static_cast<size_t>(i)]);
+                        lock.lock();
+                        std::lock_guard<std::mutex> guard(order_mutex);
+                        order.push_back(i);
+                    });
+                    queued = in_line(mutex, static_cast<size_t>(6 - i)) && queued;
+                }
+            }
+            for (auto& waiter : waiters) waiter.join();
+            check(queued && order == std::vector<int>({0, 1, 2, 3, 4, 5}), "model_lock_follows_arrival_order");
+            check(mutex.waiting() == 0 && mutex.try_lock(), "model_lock_free_after_queue_drains");
+            check(!mutex.try_lock(), "model_lock_try_lock_fails_while_held");
+            mutex.unlock();
+        }
+        {
+            // A request that met an invitation waits on a condition variable and then takes the lock back.
+            // It must come back ahead of requests that arrived after it.
+            TurnMutex mutex;
+            std::condition_variable_any invitation_closed;
+            bool invitation = true;  // guarded by mutex, like the night_* fields
+            std::atomic<bool> sent_back{false};
+            std::mutex order_mutex;
+            std::vector<int> order;
+            const auto note = [&](int who) {
+                std::lock_guard<std::mutex> guard(order_mutex);
+                order.push_back(who);
+            };
+            const auto early = mutex.arrive();
+            std::thread early_request([&] {
+                TurnLock lock(mutex, early);
+                lock.lock();
+                invitation_closed.wait(lock, [&] {
+                    if (invitation) sent_back.store(true);
+                    return !invitation;
+                });
+                note(0);
+            });
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+            while (!sent_back.load() && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            TurnLock owner(mutex, mutex.arrive());
+            owner.lock();
+            std::vector<std::thread> later;
+            bool queued = sent_back.load();
+            for (int i = 1; i <= 3; ++i) {
+                const auto ticket = mutex.arrive();
+                later.emplace_back([&, i, ticket] {
+                    TurnLock lock(mutex, ticket);
+                    lock.lock();
+                    note(i);
+                });
+                queued = in_line(mutex, static_cast<size_t>(i)) && queued;
+            }
+            invitation = false;
+            invitation_closed.notify_all();
+            queued = in_line(mutex, 4) && queued;
+            owner.unlock();
+            early_request.join();
+            for (auto& request : later) request.join();
+            check(queued && order == std::vector<int>({0, 1, 2, 3}), "sent_back_request_keeps_its_place");
+        }
+        {
+            // Checking for a retired engine must not cost a waiting request its place, and a request that
+            // gives up must not block the ones behind it.
+            TurnMutex mutex;
+            std::mutex order_mutex;
+            std::vector<int> order;
+            std::atomic<int> polls{0};
+            std::atomic<bool> give_up{false};
+            const auto first = mutex.arrive();
+            const auto second = mutex.arrive();
+            const auto third = mutex.arrive();
+            bool queued = true;
+            bool abandoned = false;
+            std::vector<std::thread> waiters;
+            {
+                std::unique_lock held(mutex);
+                waiters.emplace_back([&] {
+                    abandoned = !mutex.lock_unless(first, [&] { return give_up.load(); }, std::chrono::milliseconds(2));
+                });
+                queued = in_line(mutex, 1) && queued;
+                waiters.emplace_back([&] {
+                    mutex.lock(third);
+                    std::lock_guard<std::mutex> guard(order_mutex);
+                    order.push_back(3);
+                    mutex.unlock();
+                });
+                queued = in_line(mutex, 2) && queued;
+                waiters.emplace_back([&] {
+                    const bool locked = mutex.lock_unless(second, [&] { return polls.fetch_add(1) < 0; },
+                                                          std::chrono::milliseconds(2));
+                    std::lock_guard<std::mutex> guard(order_mutex);
+                    order.push_back(locked ? 2 : -2);
+                    if (locked) mutex.unlock();
+                });
+                queued = in_line(mutex, 3) && queued;
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+                while (polls.load() < 6 && std::chrono::steady_clock::now() < deadline)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                give_up.store(true);
+                queued = in_line(mutex, 2) && queued;
+            }
+            for (auto& waiter : waiters) waiter.join();
+            check(queued && polls.load() >= 6 && order == std::vector<int>({2, 3}),
+                  "polling_request_keeps_its_place");
+            check(abandoned && mutex.waiting() == 0 && mutex.try_lock(), "abandoned_request_leaves_the_line");
+            mutex.unlock();
+        }
+    }
     const std::string beat = ": keep-alive\n\n";
     const std::string done = "data: [DONE]\n\n";
     constexpr auto open_key = "LUNAMICA_TOOL_OPEN";
