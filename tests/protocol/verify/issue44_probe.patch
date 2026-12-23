@@ -1,0 +1,53 @@
+diff --git a/src/server/server.cpp b/src/server/server.cpp
+index 23e1e53..af89e87 100644
+--- a/src/server/server.cpp
++++ b/src/server/server.cpp
+@@ -122,8 +122,13 @@ struct TurnReceipt {
+     int limit = 0;
+     bool priority = false, resumable = false, extended = false, guest = false, timed = false;
+     int64_t wait_us = 0, parked_us = -1;
++    int64_t probe_first_us = -1, probe_invite_us = 0;
++    int probe_checks = 0;
+     ~TurnReceipt() {
+         if (!active) return;
++        std::fprintf(stderr, "[probe44] req=%llu priority=%d guest=%d wait_us=%lld first_lock_us=%lld "
++            "sent_back_us=%lld checks=%d\n", (unsigned long long)request, int(priority), int(guest),
++            (long long)wait_us, (long long)probe_first_us, (long long)probe_invite_us, probe_checks);
+         std::fprintf(stderr, "[turn-trace] req=%llu serial=%llu prompt=%zu limit=%d "
+             "priority=%d resumable=%d extended=%d guest=%d timed=%d through=%llu wait_us=%lld parked_us=%lld\n",
+             (unsigned long long)request, (unsigned long long)serial, prompt, limit,
+@@ -139,9 +144,21 @@ struct NightTurn {
+     bool interactive = false;
+     int64_t loan_us = 0;
+     SteadyClock::time_point started{};
++    int64_t probe_invite_us = 0;
++    int probe_checks = 0;
+     NightTurn(ServerState& s, ServerState::InferenceLock& lk, NightShortWait& ticket) : st(s) {
+         if (st.night_invite) {
++            const auto probe_from = SteadyClock::now();
++            struct ProbeDone {
++                NightTurn& turn;
++                SteadyClock::time_point from;
++                ~ProbeDone() {
++                    turn.probe_invite_us = std::chrono::duration_cast<std::chrono::microseconds>(
++                        SteadyClock::now() - from).count();
++                }
++            } probe_done{*this, probe_from};
+             st.night_cv.wait(lk, [&] {
++                ++probe_checks;
+                 return !st.night_invite || ticket.withdrawn() ||
+                     (ticket.pending && !st.night_done && ticket_matches(ticket.interactive, ticket.serial,
+                         st.night_interactive, st.night_timed_through, st.night_interactive_through) &&
+@@ -1751,8 +1768,12 @@ bool GenerationRequest::run_locked() {
+     // infer_mtx serializes all model, vision and state access across connections.
+     auto infer_lk = st.wait_for_inference();
+     if (!infer_lk.owns_lock()) return defer_reload_if_required();
++    const auto probe_first = trace_turn ? SteadyClock::now() : SteadyClock::time_point{};
+     NightTurn turn(st, infer_lk, short_ticket);
+     if (trace_turn) {
++        receipt.probe_first_us = std::chrono::duration_cast<std::chrono::microseconds>(probe_first - queued_at).count();
++        receipt.probe_invite_us = turn.probe_invite_us;
++        receipt.probe_checks = turn.probe_checks;
+         receipt.wait_us = std::chrono::duration_cast<std::chrono::microseconds>(SteadyClock::now() - queued_at).count();
+         receipt.active = true;
+         receipt.serial = short_ticket.serial;

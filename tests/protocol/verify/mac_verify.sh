@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Verification-only driver. Runs the model-free whole-server checks that need the macOS event loop.
 #   bash tests/protocol/verify/mac_verify.sh <step>
-# Steps: versions, build, build-plain, build-base <checkout>, control, stress <tag> <harness args...>, slots,
-#        compare <rounds> <harness args...>, trace <tag> <tsan|plain> <harness args...>, handoff, ctest
+# Steps: versions, build, build-plain, build-probe, build-base <checkout>, control, stress <tag> <harness args...>,
+#        slots, compare <rounds> <harness args...>, sleeps,
+#        trace <tag> <tsan|plain|probe-tsan|probe-plain> <harness args...>, handoff, ctest
 # Each step exits non-zero when its expectation is not met. Also runs on Linux for a dry run.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -35,6 +36,14 @@ build)
 build-plain)
     bash tests/protocol/build_server_stress.sh . "$repo/build/protocol-plain" plain
     ;;
+build-probe)
+    # Issue 44 only: the server source with issue44_probe.patch applied, which adds one trace line per request.
+    # The patch changes no behaviour. It is applied to this checkout, so run this step after the unpatched builds.
+    git apply tests/protocol/verify/issue44_probe.patch
+    bash tests/protocol/build_server_stress.sh . "$repo/build/protocol-probe" tsan
+    bash tests/protocol/build_server_stress.sh . "$repo/build/protocol-probe" plain
+    git apply -R tests/protocol/verify/issue44_probe.patch
+    ;;
 sleeps)
     # The stub model simulates work with usleep. How long do those sleeps really take here?
     cat > "$logs/sleeps.cpp" <<'EOF2'
@@ -57,9 +66,15 @@ trace)
     # One round with the server's own scheduling traces on, and a look at where its threads are after 45 seconds.
     # Reports only.
     tag="trace-${1:?tag}"
-    kind="${2:?tsan or plain}"
+    kind="${2:?tsan, plain, probe-tsan or probe-plain}"
     shift 2
-    if [ "$kind" = tsan ]; then program="$bin"; else program="build/protocol-plain/server_stress_plain"; fi
+    case "$kind" in
+    tsan) program="$bin" ;;
+    plain) program="build/protocol-plain/server_stress_plain" ;;
+    probe-tsan) program="build/protocol-probe/server_stress_tsan" ;;
+    probe-plain) program="build/protocol-probe/server_stress_plain" ;;
+    *) echo "unknown build: $kind" >&2; exit 2 ;;
+    esac
     echo "== $kind build: $*"
     LUNAMICA_TURN_TRACE=1 MM_NIGHT_TRACE=1 "$program" "$@" > "$logs/$tag.out" 2> "$logs/$tag.err" &
     pid=$!
@@ -71,9 +86,9 @@ trace)
     echo "exit code $?"
     cat "$logs/$tag.out"
     echo "== turn traces ($(grep -c '^\[turn-trace\]' "$logs/$tag.err" || true) lines)"
-    grep '^\[turn-trace\]' "$logs/$tag.err" || true
+    grep -E '^\[(turn-trace|probe44)\]' "$logs/$tag.err" || true
     echo "== other scheduling traces, counted"
-    grep -v '^\[turn-trace\]' "$logs/$tag.err" | grep '^\[' | sed -E 's/[0-9]+(\.[0-9]+)?/N/g' | cut -c1-70 | sort | uniq -c | sort -rn | head -30
+    grep -vE '^\[(turn-trace|probe44)\]' "$logs/$tag.err" | grep '^\[' | sed -E 's/[0-9]+(\.[0-9]+)?/N/g' | cut -c1-70 | sort | uniq -c | sort -rn | head -30
     echo "== ThreadSanitizer reports: $(reports "$logs/$tag.err")"
     if [ -s "$logs/$tag.sample.txt" ]; then
         echo "== threads after 45 seconds (call graph, first 900 lines)"

@@ -72,27 +72,24 @@ jobs:
       - name: Show tool versions
         run: bash tests/protocol/verify/mac_verify.sh versions
 
-      - name: Build with ThreadSanitizer
-        run: bash tests/protocol/verify/mac_verify.sh build
-
-      - name: Build without ThreadSanitizer
-        run: bash tests/protocol/verify/mac_verify.sh build-plain
+      - name: Build with the issue 44 probe, with and without ThreadSanitizer
+        run: bash tests/protocol/verify/mac_verify.sh build-probe
 
       - name: How long the stub model's sleeps take on this machine
         if: ${{ !cancelled() }}
         run: bash tests/protocol/verify/mac_verify.sh sleeps
 
-      - name: Twenty short clients, without ThreadSanitizer
-        if: ${{ !cancelled() }}
-        run: bash tests/protocol/verify/mac_verify.sh trace plain-build plain 75 shorts=20
-
       - name: Twenty short clients, with ThreadSanitizer
         if: ${{ !cancelled() }}
-        run: bash tests/protocol/verify/mac_verify.sh trace tsan-build tsan 75 shorts=20
+        run: bash tests/protocol/verify/mac_verify.sh trace tsan-build probe-tsan 75 shorts=20
 
-      - name: Twenty short clients, without ThreadSanitizer, without the local switches
+      - name: Twenty short clients, without ThreadSanitizer
         if: ${{ !cancelled() }}
-        run: bash tests/protocol/verify/mac_verify.sh trace plain-build-off plain 75 plain shorts=20
+        run: bash tests/protocol/verify/mac_verify.sh trace plain-build probe-plain 75 shorts=20
+
+      - name: Twenty short clients, with ThreadSanitizer, without the local switches
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh trace tsan-build-off probe-tsan 75 plain shorts=20
 
   mac-verify:
     if: ${{ inputs.mode == 'verify' }}
