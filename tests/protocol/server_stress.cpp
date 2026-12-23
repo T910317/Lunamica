@@ -55,6 +55,9 @@ namespace {
 constexpr int kPrefillChunk = 256;        // tokens between two polls of the cancel hook
 constexpr int kPrefillChunkMicros = 1500;
 constexpr int kDecodeMicros = 400;
+// slow=N multiplies the stub's simulated work. macOS sleeps longer than asked for short intervals, so the
+// same program is a slower model there. On Linux, slow=N imitates that.
+int g_slow = 1;
 constexpr int kReplyTimeoutSeconds = 30;
 
 class StubModel final : public mi::Model {
@@ -78,7 +81,7 @@ public:
         cancelled_ = false;
         ++touched;
         if (n == 1) {
-            ::usleep(kDecodeMicros);
+            ::usleep(kDecodeMicros * g_slow);
             ++pos_;
         } else {
             for (int done = 0; done < n;) {
@@ -88,7 +91,7 @@ public:
                     break;
                 }
                 const int step = std::min(kPrefillChunk, n - done);
-                ::usleep(kPrefillChunkMicros);
+                ::usleep(kPrefillChunkMicros * g_slow);
                 done += step;
                 pos_ += step;
             }
@@ -333,6 +336,7 @@ int main(int argc, char** argv) {
         else if (arg == "control") control = true;
         else if (arg.rfind("shorts=", 0) == 0) shorts = std::atoi(arg.c_str() + 7);
         else if (arg.rfind("port=", 0) == 0) port = std::atoi(arg.c_str() + 5);
+        else if (arg.rfind("slow=", 0) == 0) g_slow = std::max(1, std::atoi(arg.c_str() + 5));
         else {
             std::fprintf(stderr, "usage: server_stress <seconds> [plain] [shorts=N] [sparse] [control] [port=N]\n");
             return 64;

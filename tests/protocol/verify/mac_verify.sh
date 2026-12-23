@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Verification-only driver. Runs the model-free whole-server checks that need the macOS event loop.
 #   bash tests/protocol/verify/mac_verify.sh <step>
-# Steps: versions, build, build-base <checkout>, control, stress <tag> <harness args...>, slots,
-#        compare <rounds> <harness args...>, handoff, ctest
+# Steps: versions, build, build-plain, build-base <checkout>, control, stress <tag> <harness args...>, slots,
+#        compare <rounds> <harness args...>, trace <tag> <tsan|plain> <harness args...>, handoff, ctest
 # Each step exits non-zero when its expectation is not met. Also runs on Linux for a dry run.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -31,6 +31,36 @@ versions)
     ;;
 build)
     bash tests/protocol/build_server_stress.sh . "$out" tsan
+    ;;
+build-plain)
+    bash tests/protocol/build_server_stress.sh . "$repo/build/protocol-plain" plain
+    ;;
+trace)
+    # One round with the server's own scheduling traces on, and a look at where its threads are after 45 seconds.
+    # Reports only.
+    tag="trace-${1:?tag}"
+    kind="${2:?tsan or plain}"
+    shift 2
+    if [ "$kind" = tsan ]; then program="$bin"; else program="build/protocol-plain/server_stress_plain"; fi
+    echo "== $kind build: $*"
+    LUNAMICA_TURN_TRACE=1 MM_NIGHT_TRACE=1 "$program" "$@" > "$logs/$tag.out" 2> "$logs/$tag.err" &
+    pid=$!
+    if [ "$(uname -s)" = Darwin ]; then
+        sleep 45
+        sample "$pid" 2 -file "$logs/$tag.sample.txt" > /dev/null 2>&1 || sudo sample "$pid" 2 -file "$logs/$tag.sample.txt" > /dev/null 2>&1 || echo "sample failed"
+    fi
+    wait "$pid"
+    echo "exit code $?"
+    cat "$logs/$tag.out"
+    echo "== turn traces ($(grep -c '^\[turn-trace\]' "$logs/$tag.err" || true) lines)"
+    grep '^\[turn-trace\]' "$logs/$tag.err" || true
+    echo "== other scheduling traces, counted"
+    grep -v '^\[turn-trace\]' "$logs/$tag.err" | grep '^\[' | sed -E 's/[0-9]+(\.[0-9]+)?/N/g' | cut -c1-70 | sort | uniq -c | sort -rn | head -30
+    echo "== ThreadSanitizer reports: $(reports "$logs/$tag.err")"
+    if [ -s "$logs/$tag.sample.txt" ]; then
+        echo "== threads after 45 seconds (call graph, first 900 lines)"
+        awk '/^Call graph:/{on=1} /^Total number in stack/{on=0} on' "$logs/$tag.sample.txt" | cut -c1-240 | head -900
+    fi
     ;;
 build-base)
     # The same client program against the server sources of another checkout, for a with/without comparison.

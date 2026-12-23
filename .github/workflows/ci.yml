@@ -8,7 +8,7 @@ on:
       mode:
         description: verify runs every check. compare runs one round with and without pull request 38.
         type: choice
-        options: [verify, compare]
+        options: [verify, compare, diagnose]
         default: verify
 
 permissions:
@@ -32,7 +32,8 @@ jobs:
       - name: Checkout feature/beta1 beside it
         uses: actions/checkout@v4
         with:
-          ref: feature/beta1
+          # feature/beta1 before pull request 38 was merged.
+          ref: 0dad08c8d0847148e94b7627dc1415cc1267029b
           path: base
           persist-credentials: false
 
@@ -55,8 +56,42 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash tests/protocol/verify/mac_verify.sh compare 2 75 plain shorts=20
 
+  diagnose:
+    # Issue 44: where do requests wait when twenty short clients are active?
+    name: macos-15-intel (scheduling traces for issue 44)
+    if: ${{ inputs.mode == 'diagnose' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Show tool versions
+        run: bash tests/protocol/verify/mac_verify.sh versions
+
+      - name: Build with ThreadSanitizer
+        run: bash tests/protocol/verify/mac_verify.sh build
+
+      - name: Build without ThreadSanitizer
+        run: bash tests/protocol/verify/mac_verify.sh build-plain
+
+      - name: Twenty short clients, without ThreadSanitizer
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh trace plain-build plain 75 shorts=20
+
+      - name: Twenty short clients, with ThreadSanitizer
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh trace tsan-build tsan 75 shorts=20
+
+      - name: Twenty short clients, without ThreadSanitizer, without the local switches
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh trace plain-build-off plain 75 plain shorts=20
+
   mac-verify:
-    if: ${{ inputs.mode != 'compare' }}
+    if: ${{ inputs.mode == 'verify' }}
     # GitHub reports capacity constraints for macOS arm64 runners, so the same checks are asked of three
     # runner pools. The event loop under test is the same on each. Whichever is picked up gives the result.
     name: ${{ matrix.os }} (verification only)
