@@ -867,16 +867,26 @@ inline bool read_http_body(int fd, HttpBodyState& body_st, std::string& body, st
     body.clear();
     err_status = 0;
     err_msg.clear();
+    // The shared budget counts body bytes as they arrive. A declared length reserves nothing, so a request
+    // that declares a large body and sends little cannot hold the budget until the body deadline.
     size_t reserved_here = 0;
+    auto budget_exceeded = [&]() -> bool {
+        err_status = 503;
+        err_msg = "Server busy: inflight request body memory limit exceeded";
+        return false;
+    };
+    // Refuses a declared length that cannot fit right now, before its bytes are read.
+    auto declared_fits = [&](size_t declared) -> bool {
+        if (!inflight_bytes || max_inflight_bytes == 0 || declared == 0) return true;
+        const size_t cur = inflight_bytes->load(std::memory_order_relaxed);
+        if (cur > max_inflight_bytes || declared > max_inflight_bytes - cur) return budget_exceeded();
+        return true;
+    };
     auto reserve_bytes = [&](size_t add) -> bool {
         if (!inflight_bytes || max_inflight_bytes == 0 || add == 0) return true;
         size_t cur = inflight_bytes->load(std::memory_order_relaxed);
         while (true) {
-            if (cur > max_inflight_bytes || add > max_inflight_bytes - cur) {
-                err_status = 503;
-                err_msg = "Server busy: inflight request body memory limit exceeded";
-                return false;
-            }
+            if (cur > max_inflight_bytes || add > max_inflight_bytes - cur) return budget_exceeded();
             if (inflight_bytes->compare_exchange_weak(cur, cur + add,
                                                       std::memory_order_acq_rel, std::memory_order_relaxed)) {
                 reserved_here += add;
@@ -996,10 +1006,11 @@ inline bool read_http_body(int fd, HttpBodyState& body_st, std::string& body, st
                 err_msg = "Chunked request body too large";
                 return false;
             }
-            if (!reserve_bytes(chunk_sz)) return false;
+            if (!declared_fits(chunk_sz)) return false;
             // Append the chunk payload to `body` as it arrives, so `raw` does not hold a second copy of the body.
             const size_t avail_data = std::min(chunk_sz, raw.size() - pos);
             if (avail_data > 0) {
+                if (!reserve_bytes(avail_data)) return false;
                 body.append(raw, pos, avail_data);
                 pos += avail_data;
             }
@@ -1014,6 +1025,7 @@ inline bool read_http_body(int fd, HttpBodyState& body_st, std::string& body, st
                         if (timed_out) { err_status = 408; err_msg = "Request body timeout"; }
                         return false;
                     }
+                    if (!reserve_bytes(static_cast<size_t>(n))) return false;
                     body.append(tmp.data(), static_cast<size_t>(n));
                     rem_data -= static_cast<size_t>(n);
                 }
@@ -1051,10 +1063,11 @@ inline bool read_http_body(int fd, HttpBodyState& body_st, std::string& body, st
         return false;
     }
     if (body_st.content_len > 0) {
-        if (!reserve_bytes(body_st.content_len)) return false;
+        if (!declared_fits(body_st.content_len)) return false;
         // Reserve at most 256 KiB before the bytes arrive, so a Content-Length header alone cannot claim 64 MiB.
         body.reserve(std::min<size_t>(body_st.content_len, 262144u));
         const size_t copy_n = std::min(initial_body, body_st.content_len);
+        if (!reserve_bytes(copy_n)) return false;
         body.assign(body_st.initial_bytes.data(), copy_n);
         if (initial_body > body_st.content_len) {
             rx_carry.assign(body_st.initial_bytes.data() + body_st.content_len,
@@ -1072,6 +1085,7 @@ inline bool read_http_body(int fd, HttpBodyState& body_st, std::string& body, st
             if (timed_out) { err_status = 408; err_msg = "Request body timeout"; }
             return false;
         }
+        if (!reserve_bytes(static_cast<size_t>(n))) return false;
         body.append(tmp.data(), static_cast<size_t>(n));
     }
     if (body.size() > body_st.content_len) body.resize(body_st.content_len);

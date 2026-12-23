@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, develop, 'feature/**', 'research/**']
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, 'feature/**']
   workflow_dispatch:
 
 permissions:
@@ -48,3 +48,22 @@ jobs:
 
       - name: Test Rust launcher and scheduling policies
         run: cargo test --workspace --locked --offline
+
+  portable-checks:
+    name: Linux (Rust and Python checks)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Show tool versions
+        run: |
+          cargo --version
+          cargo clippy --version
+          python3 --version
+
+      - name: Run the model-free checks that need no Mac
+        run: bash scripts/check-portable.sh
