@@ -10,9 +10,15 @@ permissions:
 
 jobs:
   mac-verify:
-    name: macOS 15 (verification only)
-    runs-on: macos-15
+    # GitHub reports capacity constraints for macOS arm64 runners, so the same checks are asked of three
+    # runner pools. The event loop under test is the same on each. Whichever is picked up gives the result.
+    name: ${{ matrix.os }} (verification only)
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel]
 
     steps:
       - name: Checkout
@@ -54,14 +60,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash tests/protocol/verify/mac_verify.sh handoff
 
+      # The full build targets Apple Silicon, so this step is not asked of the Intel runner.
       - name: The lunamica_* tests under the CI configuration (issue 29, item 2)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.os != 'macos-15-intel' }}
         run: bash tests/protocol/verify/mac_verify.sh ctest
 
       - name: Keep the logs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: verify-logs
+          name: verify-logs-${{ matrix.os }}
           path: build/verify-logs
           if-no-files-found: ignore
