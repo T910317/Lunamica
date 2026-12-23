@@ -1,10 +1,9 @@
+# Verification-only branch. The tree is the bundle of pull request 41. Its macOS job has been cancelled
+# unassigned several times, and GitHub reports capacity constraints for macOS arm64 runners. This file asks
+# two other runner pools for the same steps, to learn whether the tree passes there. It is not meant to be merged.
 name: CI
 
 on:
-  push:
-    branches: [main, develop, 'feature/**', 'research/**']
-  pull_request:
-    branches: [main, develop, 'feature/**']
   workflow_dispatch:
 
 permissions:
@@ -12,8 +11,13 @@ permissions:
 
 jobs:
   build-and-test:
-    name: macOS 15 (Apple Silicon)
-    runs-on: macos-15
+    name: ${{ matrix.os }} (same steps as the macOS CI job)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15-intel]
 
     steps:
       - name: Checkout
@@ -48,22 +52,3 @@ jobs:
 
       - name: Test Rust launcher and scheduling policies
         run: cargo test --workspace --locked --offline
-
-  portable-checks:
-    name: Linux (Rust and Python checks)
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Show tool versions
-        run: |
-          cargo --version
-          cargo clippy --version
-          python3 --version
-
-      - name: Run the model-free checks that need no Mac
-        run: bash scripts/check-portable.sh
