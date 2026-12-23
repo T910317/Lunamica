@@ -46,7 +46,7 @@ mometal --version | --help
 | `--cache-dir <dir>` | Enable checksummed disk-backed `MICACHE3` prefix cache |
 | `--max-disk-cache-gb <N>` | Disk prefix cache cap in GiB (default: `6`; `0` = unlimited) |
 | `--min-cache-tokens <N>` | Minimum tokens before saving a `.micache` checkpoint to SSD (default: `1024`) |
-| `--cors-origin <origin>` | Extra browser origin. A wildcard `*` requires an API key. Local origins are allowed by default. |
+| `--cors-origin <origin>` | Extra browser origin. `*` and `null` admit any website and require an API key. Local origins are allowed by default. |
 | `--api-key <key>` | Require `Authorization: Bearer <key>` or `x-api-key: <key>` (default: `$MOMETAL_API_KEY`) |
 | `--no-keep-warm` | Disable periodic idle GPU/ANE keep-warm pings in `serve` |
 | `--synthetic` | Use uniform random token IDs in `mometal bench` |
