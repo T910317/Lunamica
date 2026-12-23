@@ -1984,6 +1984,130 @@ void test_yielded_prefill_stream() {
     check(writer.ok() && wire == payload + done, "yield_stream_resume_exactly_once");
 }
 
+// Peer grouping, and the rule that hands a silent connection's slot to a lighter peer.
+void test_conn_ledger_hands_over_silent_slots() {
+    namespace sd = mi::server_detail;
+    auto v4 = [](uint32_t host_order_addr, uint16_t port) {
+        sockaddr_in in4{};
+        in4.sin_family = AF_INET;
+        in4.sin_port = htons(port);
+        in4.sin_addr.s_addr = htonl(host_order_addr);
+        sockaddr_storage addr{};
+        std::memcpy(&addr, &in4, sizeof(in4));
+        return sd::peer_group_of(addr);
+    };
+    auto v6 = [](const std::array<uint8_t, 16>& bytes) {
+        sockaddr_in6 in6{};
+        in6.sin6_family = AF_INET6;
+        std::memcpy(in6.sin6_addr.s6_addr, bytes.data(), bytes.size());
+        sockaddr_storage addr{};
+        std::memcpy(&addr, &in6, sizeof(in6));
+        return sd::peer_group_of(addr);
+    };
+    // Addresses from the 198.51.100.0/24 documentation range.
+    const sd::PeerGroup lan_a = v4(0xC6336414u, 50000);
+    const sd::PeerGroup lan_b = v4(0xC6336415u, 50000);
+    const sd::PeerGroup lan_c = v4(0xC6336416u, 50000);
+    check(lan_a == v4(0xC6336414u, 50001) && !(lan_a == lan_b), "peer_group_ipv4_ignores_port");
+
+    const std::array<uint8_t, 16> home{0x20, 0x01, 0x0d, 0xb8, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1};
+    std::array<uint8_t, 16> same_prefix = home;
+    same_prefix[15] = 9;
+    std::array<uint8_t, 16> other_prefix = home;
+    other_prefix[7] = 3;
+    check(v6(home) == v6(same_prefix) && !(v6(home) == v6(other_prefix)), "peer_group_ipv6_by_64_bit_prefix");
+    const std::array<uint8_t, 16> mapped{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 198, 51, 100, 20};
+    check(v6(mapped) == lan_a, "peer_group_ipv4_mapped_matches_ipv4");
+    sockaddr_storage local_socket{};
+    local_socket.ss_family = AF_UNIX;
+    check(sd::peer_group_of(local_socket) == sd::PeerGroup{}, "peer_group_other_family_is_shared");
+
+    std::vector<int> given;
+    auto record = [&](int fd) { given.push_back(fd); };
+    {
+        sd::ConnLedger ledger;
+        const uint64_t a1 = ledger.add(lan_a, 101, /*awaiting_head=*/true);
+        const uint64_t a2 = ledger.add(lan_a, 102, true);
+        const uint64_t a3 = ledger.add(lan_a, 103, true);
+        check(!ledger.make_room_for(lan_a, 32, record) && given.empty(), "conn_ledger_peer_never_displaces_itself");
+        check(ledger.make_room_for(lan_b, 32, record) && given == std::vector<int>{101},
+              "conn_ledger_lighter_peer_takes_oldest_silent_slot");
+        check(!ledger.head_done(a1) && ledger.head_done(a2), "conn_ledger_worker_learns_its_slot_is_gone");
+
+        // a2 has now sent a head, so a3 is the only silent connection. lan_a holds two slots, lan_b one.
+        const uint64_t b1 = ledger.add(lan_b, 201, true);
+        ledger.remove(a1);
+        given.clear();
+        check(ledger.make_room_for(lan_b, 32, record) && given == std::vector<int>{103},
+              "conn_ledger_skips_connections_that_sent_a_head");
+
+        // One slot each: neither peer gives one up.
+        ledger.remove(a3);
+        given.clear();
+        check(!ledger.make_room_for(lan_a, 32, record) && !ledger.make_room_for(lan_b, 32, record) && given.empty(),
+              "conn_ledger_equal_holders_keep_their_slots");
+        ledger.remove(a2);
+        ledger.remove(b1);
+        check(ledger.held_by(lan_a) == 0 && ledger.held_by(lan_b) == 0, "conn_ledger_remove_returns_slots");
+    }
+    {
+        sd::ConnLedger ledger;
+        ledger.add(lan_c, 301, true); // the oldest silent connection, but its peer holds one slot
+        ledger.add(lan_a, 111, true);
+        ledger.add(lan_a, 112, true);
+        given.clear();
+        check(ledger.make_room_for(lan_b, 32, record) && given == std::vector<int>{111},
+              "conn_ledger_heaviest_peer_gives_up_first");
+        // One given-up connection is still waiting for its worker, which is the limit passed here.
+        check(!ledger.make_room_for(lan_b, 1, record) && given.size() == 1, "conn_ledger_limits_waiting_handovers");
+    }
+
+    // A real descriptor: the hand-over wakes a reader that is waiting for a request head.
+    {
+        int fds[2] = {-1, -1};
+        if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+            check(false, "conn_ledger_socketpair");
+            return;
+        }
+        sd::ConnLedger ledger;
+        const uint64_t id = ledger.add(lan_a, fds[0], true);
+        std::atomic<bool> returned{false};
+        bool head_ok = true;
+        bool kept_slot = true;
+        std::thread reader([&] {
+            std::string carry, method, path, err_msg;
+            sd::RequestHeaders hdr;
+            sd::HttpBodyState body_st;
+            int err_status = 0;
+            bool keep_alive = false;
+            head_ok = sd::read_http_headers(fds[0], carry, method, path, hdr, body_st, err_status, err_msg, keep_alive);
+            kept_slot = ledger.head_done(id);
+            returned.store(true, std::memory_order_release);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const bool made_room = ledger.make_room_for(lan_b, 32, [](int fd) {
+            const char reply[] = "HTTP/1.1 503 Service Unavailable\r\n\r\n";
+            (void)::send(fd, reply, sizeof(reply) - 1, 0);
+            ::shutdown(fd, SHUT_RDWR);
+        });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!returned.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const bool woke = returned.load(std::memory_order_acquire);
+        if (!woke) ::shutdown(fds[0], SHUT_RDWR);
+        reader.join();
+        char reply[64] = {};
+        const ssize_t got = ::recv(fds[1], reply, sizeof(reply) - 1, 0);
+        check(made_room && woke && !head_ok && !kept_slot && got > 0 &&
+                  std::string_view(reply, static_cast<size_t>(std::max<ssize_t>(got, 0))).starts_with("HTTP/1.1 503"),
+              "conn_ledger_handover_wakes_silent_reader");
+        ledger.remove(id);
+        ::close(fds[0]);
+        ::close(fds[1]);
+    }
+}
+
 void test_paused_decode_stream() {
     int fd[2];
     if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fd)) {
@@ -2537,6 +2661,7 @@ int main() {
     test_philox53_bounds_and_determinism();
     test_canot2_analytical_exactness();
     test_kh_and_reversible_penalties();
+    test_conn_ledger_hands_over_silent_slots();
     test_mach_vm_telemetry();
     test_streaming_micache_hasher_and_governor();
     test_state_bank_and_ane_policy();
