@@ -2,7 +2,7 @@
 # Verification-only driver. Runs the model-free whole-server checks that need the macOS event loop.
 #   bash tests/protocol/verify/mac_verify.sh <step>
 # Steps: versions, build, build-plain, build-probe, build-base <checkout>, control, stress <tag> <harness args...>,
-#        slots, compare <rounds> <harness args...>, sleeps,
+#        slots, compare <rounds> <harness args...>, sleeps, lock-order,
 #        trace <tag> <tsan|plain|probe-tsan|probe-plain> <harness args...>, handoff, ctest
 # Each step exits non-zero when its expectation is not met. Also runs on Linux for a dry run.
 set -uo pipefail
@@ -43,6 +43,15 @@ build-probe)
     bash tests/protocol/build_server_stress.sh . "$repo/build/protocol-probe" tsan
     bash tests/protocol/build_server_stress.sh . "$repo/build/protocol-probe" plain
     git apply -R tests/protocol/verify/issue44_probe.patch
+    ;;
+lock-order)
+    # Issue 44: the mutex alone, with no server code. Eight threads wait with lock(), sixteen poll with
+    # try_lock_for(), each turn holds the lock for 30 ms. Reports only.
+    "${CXX:-clang++}" -std=c++20 -O1 tests/protocol/verify/lock_order.cpp -o "$logs/lock_order"
+    "$logs/lock_order" 30 30 8 16 500
+    "$logs/lock_order" 30 30 8 16 5000
+    "$logs/lock_order" 30 30 24 0 500
+    "$logs/lock_order" 30 30 0 24 500
     ;;
 sleeps)
     # The stub model simulates work with usleep. How long do those sleeps really take here?

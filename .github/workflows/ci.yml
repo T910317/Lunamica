@@ -8,7 +8,7 @@ on:
       mode:
         description: verify runs every check. compare runs one round with and without pull request 38.
         type: choice
-        options: [verify, compare, diagnose]
+        options: [verify, compare, diagnose, lock-order]
         default: verify
 
 permissions:
@@ -55,6 +55,29 @@ jobs:
       - name: Twenty short clients, without the local switches, two rounds each
         if: ${{ !cancelled() }}
         run: bash tests/protocol/verify/mac_verify.sh compare 2 75 plain shorts=20
+
+  lock-order:
+    # Issue 44: does a thread waiting in lock() keep its place when other threads poll with try_lock_for()?
+    name: ${{ matrix.os }} (mutex order for issue 44)
+    if: ${{ inputs.mode == 'lock-order' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15, ubuntu-24.04]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Show tool versions
+        run: bash tests/protocol/verify/mac_verify.sh versions
+
+      - name: Who gets the mutex
+        run: bash tests/protocol/verify/mac_verify.sh lock-order
 
   diagnose:
     # Issue 44: where do requests wait when twenty short clients are active?
