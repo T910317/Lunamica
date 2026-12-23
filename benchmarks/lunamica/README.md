@@ -189,11 +189,12 @@ checking exact values. Older binaries may silently ignore unknown fields.
 
 ## Model-free scheduling replay
 
-`lunamica-sim` replays a synthetic arrival trace under v5b, dual8 and off. It calls the backend's Rust admission and checkpoint functions and models one lock with FIFO waiting. Use the results to find ordering and starvation cases for hardware tests. All times are estimates from fixed rates, by default 2,965 prefill tokens/s and 60 decode tokens/s.
+`lunamica-sim` replays a synthetic arrival trace under v5b, dual8 and off. It calls the backend's Rust admission and checkpoint functions and models one lock that waiters get in arrival order, or in a seeded arbitrary order. Use the results to find ordering and starvation cases for hardware tests. All times are estimates from fixed rates, by default 2,965 prefill tokens/s and 60 decode tokens/s.
 
 ```bash
 cargo run -p lunamica-sim --offline -- benchmarks/lunamica/traces/two-shorts.trace
 cargo run -p lunamica-sim --offline -- my.trace --profile dual8 --prefill-tps 2965 --decode-tps 60 --json
+cargo run -p lunamica-sim --offline -- benchmarks/lunamica/traces/steady-shorts.trace --seeds 1000
 ```
 
 The [sample traces](traces/) use three event types.
@@ -208,7 +209,8 @@ Use nondecreasing, finite, nonnegative times. Events at the same time run in fil
 
 The replay models Qwen4 text prefill with 6,144-row ANE triples, no disk cache and at most one handoff per host. Tool requests cannot host or receive a handoff. In dual8, any waiter or a recent late save can shorten the first span of an eligible tail. The second checkpoint requires a usable shared branch. The `checkpoints` list records policy checks relative to the uncached tail, excluding cancellation-only polls. Queued cancellations remove the request immediately. A running request checks cancellation between spans, before the final row of tails of at least 256 tokens, after a handoff and between single-token decode steps.
 
-The replay does not cover the scheduling that `lunamica local` turns on outside baseline mode. It calls three policy functions, `luna_first_v1`, `luna_second_v1` and `luna_short_v1`; the server calls 26 of the 29 that `lunamica_policy.h` declares. The launcher also sets `LUNAMICA_SHORT3`, `EXTRA_SHORT`, `LATE_SHORT8`, `REPEAT_YIELD`, `PROGRESS_YIELD`, `BURST`, `INTERACTIVE`, `TIMED_TEXT`, `LONG_QUEUE`, `MIXED_DRAIN`, `MIXED_SPARE`, `EARLY_CREDIT`, `LAST_LOAN`, `HOLD_PARKED` and `PRUNE_CANCELLED`. Serving several waiting requests at one cut, yielding more than once in one prefill, time loans, interactive guests and parking are not replayed. A clean replay therefore says nothing about how long a parked guest waits or how far repeated yields delay the long request under the default flags. The server's lock is a `std::timed_mutex` that waiters retry every 500 ms, so arrival order is not guaranteed; the FIFO queue here is a simplification.
+The replay does not cover the scheduling that `lunamica local` turns on outside baseline mode. It calls three policy functions, `luna_first_v1`, `luna_second_v1` and `luna_short_v1`; the server calls 26 of the 29 that `lunamica_policy.h` declares. The launcher also sets `LUNAMICA_SHORT3`, `EXTRA_SHORT`, `LATE_SHORT8`, `REPEAT_YIELD`, `PROGRESS_YIELD`, `BURST`, `INTERACTIVE`, `TIMED_TEXT`, `LONG_QUEUE`, `MIXED_DRAIN`, `MIXED_SPARE`, `EARLY_CREDIT`, `LAST_LOAN`, `HOLD_PARKED` and `PRUNE_CANCELLED`. Serving several waiting requests at one cut, yielding more than once in one prefill, time loans, interactive guests and parking are not replayed. A clean replay therefore says nothing about how long a parked guest waits or how far repeated yields delay the long request under the default flags. 
+The server's lock is a `std::timed_mutex` that waiters retry every 500 ms, so arrival order is not guaranteed. `--seed N` lets any waiter have the lock next, and any waiting short request take a handoff, in an order fixed by N. `--seeds N` replays seeds 0 to N-1 and prints the one in which a request is queued longest before its first turn. The result is a counter-example that `--seed` reproduces. It is neither an upper bound nor a likelihood, because the real order depends on the platform and on timing.
 
 `prefix=NAME:LEN` declares a common token sequence up to LEN. A hit requires a saved position within that sequence and strictly before the new prompt ends. Matching queued readers can trigger a shared cut. `branch=POS` overrides the inferred match with an absolute cut for a queued peer long enough to share it. It does not create a waiter or name a cache entry. `evict` discards all saved positions for the named prefix. The off profile assumes no prefix reuse.
 

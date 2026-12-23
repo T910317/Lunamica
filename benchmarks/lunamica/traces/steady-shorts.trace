@@ -1,0 +1,33 @@
+# A long document, then a short question every 600 ms. Each needs about 578 ms, so the queue drains slowly.
+# In arrival order nobody waits much longer than the document. Try --seeds 1000 for the other orders.
+0     arrive long   prompt=16000 limit=256
+800   arrive s0     prompt=180   limit=32
+1400  arrive s1     prompt=180   limit=32
+2000  arrive s2     prompt=180   limit=32
+2600  arrive s3     prompt=180   limit=32
+3200  arrive s4     prompt=180   limit=32
+3800  arrive s5     prompt=180   limit=32
+4400  arrive s6     prompt=180   limit=32
+5000  arrive s7     prompt=180   limit=32
+5600  arrive s8     prompt=180   limit=32
+6200  arrive s9     prompt=180   limit=32
+6800  arrive s10    prompt=180   limit=32
+7400  arrive s11    prompt=180   limit=32
+8000  arrive s12    prompt=180   limit=32
+8600  arrive s13    prompt=180   limit=32
+9200  arrive s14    prompt=180   limit=32
+9800  arrive s15    prompt=180   limit=32
+10400 arrive s16    prompt=180   limit=32
+11000 arrive s17    prompt=180   limit=32
+11600 arrive s18    prompt=180   limit=32
+12200 arrive s19    prompt=180   limit=32
+12800 arrive s20    prompt=180   limit=32
+13400 arrive s21    prompt=180   limit=32
+14000 arrive s22    prompt=180   limit=32
+14600 arrive s23    prompt=180   limit=32
+15200 arrive s24    prompt=180   limit=32
+15800 arrive s25    prompt=180   limit=32
+16400 arrive s26    prompt=180   limit=32
+17000 arrive s27    prompt=180   limit=32
+17600 arrive s28    prompt=180   limit=32
+18200 arrive s29    prompt=180   limit=32

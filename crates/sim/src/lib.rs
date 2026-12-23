@@ -4,7 +4,8 @@
 //! `qwen4_forward.mm` at the level of whole prefill spans: one model lock,
 //! native triples of 6,144 rows, a single short-request handoff per long
 //! prefill and the optional dual8 checkpoints. Durations come from fixed
-//! prefill and decode rates. It checks scheduling order and starvation, not
+//! prefill and decode rates. The lock goes to waiters in arrival order, or in
+//! a seeded arbitrary order to look for starvation. It checks scheduling, not
 //! model speed, and is never a substitute for a measured run.
 
 use lunamica_policy::{luna_first_v1, luna_second_v1, luna_short_v1};
@@ -202,6 +203,10 @@ pub fn parse_trace(text: &str) -> Result<Vec<Event>, String> {
 pub struct Config {
     pub prefill_tok_per_ms: f64,
     pub decode_ms_per_tok: f64,
+    /// `None` hands the lock over in arrival order. A seed picks any waiter,
+    /// which `std::timed_mutex` allows. Different seeds explore different
+    /// orders. They say nothing about how likely an order is.
+    pub lock_seed: Option<u64>,
 }
 
 impl Default for Config {
@@ -210,6 +215,7 @@ impl Default for Config {
         Config {
             prefill_tok_per_ms: 2.965,
             decode_ms_per_tok: 1000.0 / 60.0,
+            lock_seed: None,
         }
     }
 }
@@ -240,11 +246,16 @@ impl Outcome {
     pub fn ttft(&self) -> Option<f64> {
         self.first_token.map(|t| t - self.arrive)
     }
+    /// Time spent queued, up to the first turn or a cancellation in the queue.
+    pub fn wait(&self) -> Option<f64> {
+        self.start.or(self.end).map(|t| t - self.arrive)
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct Report {
     pub profile: Profile,
+    pub lock_seed: Option<u64>,
     pub outcomes: Vec<Outcome>,
 }
 
@@ -264,6 +275,13 @@ impl Report {
     pub fn slowest(&self) -> Option<&Outcome> {
         self.finished()
             .max_by(|a, b| a.latency().unwrap().total_cmp(&b.latency().unwrap()))
+    }
+    /// Request that was queued longest before its first turn.
+    pub fn longest_wait(&self) -> Option<&Outcome> {
+        self.outcomes
+            .iter()
+            .filter(|o| o.wait().is_some())
+            .max_by(|a, b| a.wait().unwrap().total_cmp(&b.wait().unwrap()))
     }
     /// Longest pause a request spent handing the lock to a guest.
     pub fn most_yielded(&self) -> Option<&Outcome> {
@@ -293,7 +311,11 @@ impl Report {
 
     pub fn to_text(&self) -> String {
         let f = |v: Option<f64>| v.map_or("-".to_string(), |x| format!("{x:.1}"));
-        let mut s = format!("profile {}\n", self.profile.name());
+        let mut s = format!("profile {}", self.profile.name());
+        if let Some(seed) = self.lock_seed {
+            let _ = write!(s, "  lock order: seed {seed}");
+        }
+        s.push('\n');
         let _ = writeln!(
             s,
             "{:<10} {:<5} {:>9} {:>9} {:>9} {:>9} {:>9} {:>7}  checkpoints / note",
@@ -331,6 +353,9 @@ impl Report {
         }
         if let Some(o) = self.slowest() {
             let _ = writeln!(s, "slowest {} {:.1} ms", o.id, o.latency().unwrap());
+        }
+        if let Some(o) = self.longest_wait() {
+            let _ = writeln!(s, "longest wait {} {:.1} ms", o.id, o.wait().unwrap());
         }
         if let Some(o) = self.most_yielded() {
             let _ = writeln!(s, "most yielded {} {:.1} ms", o.id, o.yielded_ms);
@@ -375,9 +400,14 @@ impl Report {
             })
             .collect();
         format!(
-            "{{\"profile\":\"{}\",\"slowest\":{},\"most_yielded\":{},\"short_ttft_median\":{},\"requests\":[{}]}}",
+            "{{\"profile\":\"{}\",\"lock_seed\":{},\"slowest\":{},\"longest_wait\":{},\"most_yielded\":{},\
+             \"short_ttft_median\":{},\"requests\":[{}]}}",
             self.profile.name(),
+            self.lock_seed
+                .map_or("null".into(), |seed| seed.to_string()),
             self.slowest()
+                .map_or("null".into(), |o| format!("\"{}\"", o.id)),
+            self.longest_wait()
                 .map_or("null".into(), |o| format!("\"{}\"", o.id)),
             self.most_yielded()
                 .map_or("null".into(), |o| format!("\"{}\"", o.id)),
@@ -401,11 +431,33 @@ struct Sim<'a> {
     cache: HashMap<String, BTreeSet<i64>>,
     /// Size and time of the last saved shared branch (dual8 "recent").
     batch: Option<(i32, f64)>,
+    /// Generator state when the lock may go to any waiter.
+    order: Option<u64>,
 }
 
 /// Replay a parsed trace with known-good rates. Use [try_simulate] for CLI inputs.
 pub fn simulate(events: &[Event], profile: Profile, cfg: Config) -> Report {
     try_simulate(events, profile, cfg).expect("invalid simulation clock")
+}
+
+/// Replay `seeds` lock orders, numbered from zero, and return the one in which
+/// some request is queued longest. The lowest such seed wins a tie.
+pub fn worst_order(
+    events: &[Event],
+    profile: Profile,
+    cfg: Config,
+    seeds: u64,
+) -> Result<Report, String> {
+    let wait = |r: &Report| r.longest_wait().and_then(Outcome::wait).unwrap_or(0.0);
+    let mut worst: Option<Report> = None;
+    for seed in 0..seeds {
+        let lock_seed = Some(seed);
+        let r = try_simulate(events, profile, Config { lock_seed, ..cfg })?;
+        if worst.as_ref().map_or(true, |w| wait(&r) > wait(w)) {
+            worst = Some(r);
+        }
+    }
+    worst.ok_or("at least one seed is needed".into())
 }
 
 /// Replay a parsed trace and reject rates or timestamps that would corrupt the clock.
@@ -429,10 +481,12 @@ pub fn try_simulate(events: &[Event], profile: Profile, cfg: Config) -> Result<R
         queue: VecDeque::new(),
         cache: HashMap::new(),
         batch: None,
+        order: cfg.lock_seed,
     };
     sim.run()?;
     Ok(Report {
         profile,
+        lock_seed: cfg.lock_seed,
         outcomes: sim.out,
     })
 }
@@ -502,14 +556,38 @@ impl Sim<'_> {
         luna_short_v1(eligible, r.prompt as u64, r.limit) == 1
     }
 
-    fn first_short_waiting(&self) -> Option<usize> {
-        self.queue.iter().position(|&q| self.out[q].short)
+    /// Choose who gets the lock among `n` waiters listed in arrival order.
+    fn pick(&mut self, n: usize) -> usize {
+        let Some(state) = &mut self.order else {
+            return 0;
+        };
+        // SplitMix64. The modulo bias is irrelevant for so few waiters.
+        *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    }
+
+    // An invitation admits any waiting short request, so the guest is the
+    // first of them to get the lock.
+    fn next_guest(&mut self) -> Option<usize> {
+        let shorts: Vec<usize> = (0..self.queue.len())
+            .filter(|&p| self.out[self.queue[p]].short)
+            .collect();
+        if shorts.is_empty() {
+            return None;
+        }
+        let k = self.pick(shorts.len());
+        Some(shorts[k])
     }
 
     fn run(&mut self) -> Result<(), String> {
         loop {
             self.absorb();
-            if let Some(i) = self.queue.pop_front() {
+            if !self.queue.is_empty() {
+                let next = self.pick(self.queue.len());
+                let i = self.queue.remove(next).unwrap();
                 self.serve(i, false)?;
             } else if let Some(ev) = self.events.get(self.next) {
                 self.now = self.now.max(ev.at_ms);
@@ -653,7 +731,7 @@ impl Sim<'_> {
                 branch = self.shared_cut(i, pos).filter(|&b| b < end);
             }
             let guest = if can_yield && end - pos >= MIN_REMAINING {
-                self.first_short_waiting()
+                self.next_guest()
             } else {
                 None
             };
@@ -806,6 +884,7 @@ mod tests {
             Config {
                 prefill_tok_per_ms: 1.0,
                 decode_ms_per_tok: 1.0,
+                ..Config::default()
             },
         )
     }
@@ -1061,6 +1140,7 @@ mod tests {
         let cfg = Config {
             prefill_tok_per_ms: 1.0,
             decode_ms_per_tok: 0.1,
+            ..Config::default()
         };
         for (at, expected) in [("1.1", 1.1), ("1.10001", 1.2)] {
             let t = format!("0 arrive A prompt=1 limit=10\n{at} cancel A");
@@ -1200,6 +1280,85 @@ mod tests {
         }
         let events = parse_trace("1e300 arrive A prompt=1 limit=1").unwrap();
         assert!(try_simulate(&events, Profile::V5b, Config::default()).is_err());
+    }
+
+    // One long request, then a short one every 600 ms that needs about 578 ms.
+    fn steady() -> Vec<Event> {
+        let shorts: String = (0..30)
+            .map(|i| format!("{} arrive s{i} prompt=180 limit=32\n", 800 + 600 * i))
+            .collect();
+        parse_trace(&format!("0 arrive L prompt=16000 limit=256\n{shorts}")).unwrap()
+    }
+    fn seeded(events: &[Event], p: Profile, seed: u64) -> Report {
+        let lock_seed = Some(seed);
+        let cfg = Config {
+            lock_seed,
+            ..Config::default()
+        };
+        simulate(events, p, cfg)
+    }
+
+    #[test]
+    fn a_seed_reorders_waiters_and_repeats() {
+        let events = steady();
+        let fifo = simulate(&events, Profile::Off, Config::default());
+        let starts = |r: &Report| r.outcomes.iter().map(|o| o.start).collect::<Vec<_>>();
+        let sorted = |r: &Report| starts(r).windows(2).all(|w| w[0] <= w[1]);
+        assert!(fifo.lock_seed.is_none() && sorted(&fifo));
+        let a = seeded(&events, Profile::Off, 7);
+        assert_eq!(a.outcomes, seeded(&events, Profile::Off, 7).outcomes);
+        assert!(!sorted(&a));
+        assert_ne!(a.outcomes, seeded(&events, Profile::Off, 8).outcomes);
+        assert!(a.to_text().starts_with("profile off  lock order: seed 7\n"));
+        assert!(a.to_json().contains("\"lock_seed\":7,"));
+        assert!(fifo.to_json().contains("\"lock_seed\":null,"));
+    }
+
+    #[test]
+    fn every_order_serves_each_request_once() {
+        let events = steady();
+        for p in Profile::ALL {
+            let work = |r: &Report| {
+                let spans = r.outcomes.iter().map(|o| {
+                    assert!(o.start.unwrap() >= o.arrive && !o.cancelled);
+                    o.end.unwrap() - o.start.unwrap() - o.yielded_ms
+                });
+                spans.sum::<f64>()
+            };
+            let fifo = work(&simulate(&events, p, Config::default()));
+            for seed in 0..50 {
+                let r = seeded(&events, p, seed);
+                assert!((work(&r) - fifo).abs() < EPS, "{p:?} seed {seed}");
+                let guests: usize = r.outcomes.iter().map(|o| o.guests.len()).sum();
+                assert_eq!(guests, usize::from(p.research()));
+                assert_eq!(guests, r.outcomes.iter().filter(|o| o.guest).count());
+            }
+        }
+    }
+
+    #[test]
+    fn unordered_lock_can_starve_a_waiter() {
+        let events = steady();
+        for p in Profile::ALL {
+            let wait = |r: &Report| r.longest_wait().unwrap().wait().unwrap();
+            let fifo = simulate(&events, p, Config::default());
+            let worst = worst_order(&events, p, Config::default(), 200).unwrap();
+            assert!(wait(&worst) > 1.8 * wait(&fifo), "{p:?}");
+            let seed = worst.lock_seed.unwrap();
+            assert_eq!(seeded(&events, p, seed).outcomes, worst.outcomes);
+            assert!((0..200).all(|s| wait(&seeded(&events, p, s)) <= wait(&worst)));
+        }
+        assert!(worst_order(&events, Profile::Off, Config::default(), 0).is_err());
+    }
+
+    #[test]
+    fn queue_wait_ends_at_a_cancellation() {
+        let r = run(
+            "0 arrive A prompt=9000 limit=1\n1 arrive B prompt=10 limit=1\n101 cancel B",
+            Profile::Off,
+        );
+        assert_eq!(r.get("B").wait(), Some(100.0));
+        assert_eq!(r.longest_wait().unwrap().id, "B");
     }
 
     #[test]
