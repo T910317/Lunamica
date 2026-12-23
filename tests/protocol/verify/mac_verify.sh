@@ -3,7 +3,9 @@
 #   bash tests/protocol/verify/mac_verify.sh <step>
 # Steps: versions, build, build-plain, build-probe, build-base <checkout>, control, stress <tag> <harness args...>,
 #        slots, compare <rounds> <harness args...>, sleeps, lock-order,
-#        trace <tag> <tsan|plain|probe-tsan|probe-plain> <harness args...>, handoff, ctest
+#        trace <tag> <tsan|plain|probe-tsan|probe-plain|fixed-tsan|fixed-plain> <harness args...>,
+#        build-fixed, lock-order-fixed, handoff, ctest
+# MAC_VERIFY_NO_SAMPLE=1 keeps trace from sampling the process, which pauses it for about two seconds.
 # Each step exits non-zero when its expectation is not met. Also runs on Linux for a dry run.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -53,6 +55,20 @@ lock-order)
     "$logs/lock_order" 30 30 24 0 500
     "$logs/lock_order" 30 30 0 24 500
     ;;
+build-fixed)
+    # Issue 44: the proposed fix (issue44_fix.patch) together with the probe. Reverted after the build.
+    git apply tests/protocol/verify/issue44_fix.patch
+    git apply tests/protocol/verify/issue44_probe.patch
+    bash tests/protocol/build_server_stress.sh . "$repo/build/protocol-fixed" tsan
+    bash tests/protocol/build_server_stress.sh . "$repo/build/protocol-fixed" plain
+    "${CXX:-clang++}" -std=c++20 -O1 -DTURN_MUTEX -I src/server tests/protocol/verify/lock_order.cpp -o "$logs/lock_order_fixed"
+    git apply -R tests/protocol/verify/issue44_probe.patch
+    git apply -R tests/protocol/verify/issue44_fix.patch
+    ;;
+lock-order-fixed)
+    # The same measurement as lock-order, on the arrival-ordered mutex of the proposed fix. Run build-fixed first.
+    "$logs/lock_order_fixed" 30 30 8 16 500
+    ;;
 sleeps)
     # The stub model simulates work with usleep. How long do those sleeps really take here?
     cat > "$logs/sleeps.cpp" <<'EOF2'
@@ -82,12 +98,14 @@ trace)
     plain) program="build/protocol-plain/server_stress_plain" ;;
     probe-tsan) program="build/protocol-probe/server_stress_tsan" ;;
     probe-plain) program="build/protocol-probe/server_stress_plain" ;;
+    fixed-tsan) program="build/protocol-fixed/server_stress_tsan" ;;
+    fixed-plain) program="build/protocol-fixed/server_stress_plain" ;;
     *) echo "unknown build: $kind" >&2; exit 2 ;;
     esac
     echo "== $kind build: $*"
     LUNAMICA_TURN_TRACE=1 MM_NIGHT_TRACE=1 "$program" "$@" > "$logs/$tag.out" 2> "$logs/$tag.err" &
     pid=$!
-    if [ "$(uname -s)" = Darwin ]; then
+    if [ "$(uname -s)" = Darwin ] && [ -z "${MAC_VERIFY_NO_SAMPLE:-}" ]; then
         sleep 45
         sample "$pid" 2 -file "$logs/$tag.sample.txt" > /dev/null 2>&1 || sudo sample "$pid" 2 -file "$logs/$tag.sample.txt" > /dev/null 2>&1 || echo "sample failed"
     fi

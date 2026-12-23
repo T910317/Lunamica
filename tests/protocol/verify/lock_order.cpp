@@ -6,6 +6,9 @@
 // mutex: no server code is involved.
 //
 //   lock_order <seconds> <hold-ms> <lock()-threads> <try_lock_for-threads> <try-timeout-ms>
+//
+// Built with -DTURN_MUTEX and -I src/server (with issue44_fix.patch applied), the same threads use the
+// arrival-ordered TurnMutex instead: lock(ticket) and lock_unless(ticket, ..., poll).
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -16,6 +19,10 @@
 #include <vector>
 #include <unistd.h>
 
+#ifdef TURN_MUTEX
+#include "turn_mutex.hpp"
+#endif
+
 using Clock = std::chrono::steady_clock;
 
 int main(int argc, char** argv) {
@@ -25,7 +32,11 @@ int main(int argc, char** argv) {
     }
     const int seconds = std::atoi(argv[1]), hold_ms = std::atoi(argv[2]);
     const int plain = std::atoi(argv[3]), polling = std::atoi(argv[4]), timeout_ms = std::atoi(argv[5]);
+#ifdef TURN_MUTEX
+    mi::server_detail::TurnMutex mutex;
+#else
     std::timed_mutex mutex;
+#endif
     std::atomic<bool> stop{false};
     std::vector<std::vector<double>> waits(static_cast<size_t>(plain + polling));
     std::vector<std::thread> threads;
@@ -34,11 +45,20 @@ int main(int argc, char** argv) {
         threads.emplace_back([&, i] {
             while (!stop.load()) {
                 const auto from = Clock::now();
+#ifdef TURN_MUTEX
+                const auto ticket = mutex.arrive();
+                if (i < plain) {
+                    mutex.lock(ticket);
+                } else {
+                    mutex.lock_unless(ticket, [] { return false; }, std::chrono::milliseconds(timeout_ms));
+                }
+#else
                 if (i < plain) {
                     mutex.lock();
                 } else {
                     while (!mutex.try_lock_for(std::chrono::milliseconds(timeout_ms))) {}
                 }
+#endif
                 waits[static_cast<size_t>(i)].push_back(std::chrono::duration<double>(Clock::now() - from).count());
                 ::usleep(static_cast<useconds_t>(hold_ms) * 1000);
                 mutex.unlock();
@@ -65,8 +85,14 @@ int main(int argc, char** argv) {
         std::printf("  %-22s threads=%d turns=%zu (per thread %zu to %zu) wait: median=%.2f s p90=%.2f s max=%.2f s\n",
                     name, count, all.size(), fewest, most, at(0.5), at(0.9), all.empty() ? 0.0 : all.back());
     };
+#ifdef TURN_MUTEX
+    std::printf("TurnMutex, %d s, each turn holds the lock %d ms, poll interval %d ms (ran %.1f s)\n", seconds, hold_ms, timeout_ms, ran);
+    report("lock(ticket)", 0, plain);
+    report("lock_unless(ticket)", plain, polling);
+#else
     std::printf("%d s, each turn holds the lock %d ms, try_lock_for timeout %d ms (ran %.1f s)\n", seconds, hold_ms, timeout_ms, ran);
     report("lock()", 0, plain);
     report("try_lock_for() loop", plain, polling);
+#endif
     return 0;
 }

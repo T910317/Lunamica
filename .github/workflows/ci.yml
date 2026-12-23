@@ -8,7 +8,7 @@ on:
       mode:
         description: verify runs every check. compare runs one round with and without pull request 38.
         type: choice
-        options: [verify, compare, diagnose, lock-order]
+        options: [verify, compare, diagnose, lock-order, fix]
         default: verify
 
 permissions:
@@ -78,6 +78,72 @@ jobs:
 
       - name: Who gets the mutex
         run: bash tests/protocol/verify/mac_verify.sh lock-order
+
+  fix:
+    # Issue 44: the same rounds with and without the proposed fix, alternating.
+    name: macos-15-intel (issue 44, with and without the fix)
+    if: ${{ inputs.mode == 'fix' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    env:
+      MAC_VERIFY_NO_SAMPLE: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Show tool versions
+        run: bash tests/protocol/verify/mac_verify.sh versions
+
+      - name: Build as it is, with the probe
+        run: bash tests/protocol/verify/mac_verify.sh build-probe
+
+      - name: Build with the fix and the probe
+        run: bash tests/protocol/verify/mac_verify.sh build-fixed
+
+      - name: The mutex alone, std::timed_mutex
+        if: ${{ !cancelled() }}
+        run: |
+          clang++ -std=c++20 -O1 tests/protocol/verify/lock_order.cpp -o build/lock_order
+          build/lock_order 30 30 8 16 500
+
+      - name: The mutex alone, with the fix
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh lock-order-fixed
+
+      - name: Round 1, as it is, with ThreadSanitizer
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh trace r1 probe-tsan 75 shorts=20
+
+      - name: Round 1, with the fix, with ThreadSanitizer
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh trace r2 fixed-tsan 75 shorts=20
+
+      - name: Round 2, as it is, with ThreadSanitizer
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh trace r3 probe-tsan 75 shorts=20
+
+      - name: Round 2, with the fix, with ThreadSanitizer
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh trace r4 fixed-tsan 75 shorts=20
+
+      - name: Round 3, as it is, without ThreadSanitizer
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh trace r5 probe-plain 75 shorts=20
+
+      - name: Round 3, with the fix, without ThreadSanitizer
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh trace r6 fixed-plain 75 shorts=20
+
+      - name: Without the local switches, as it is
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh trace r7 probe-tsan 75 plain shorts=20
+
+      - name: Without the local switches, with the fix
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh trace r8 fixed-tsan 75 plain shorts=20
 
   diagnose:
     # Issue 44: where do requests wait when twenty short clients are active?
