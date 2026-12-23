@@ -10,6 +10,11 @@ on:
         type: choice
         options: [verify, compare, diagnose, lock-order, fix]
         default: verify
+      runner:
+        description: Where the fix comparison runs. The other modes ignore this.
+        type: choice
+        options: [macos-15-intel, macos-15, macos-26]
+        default: macos-15-intel
 
 permissions:
   contents: read
@@ -81,9 +86,9 @@ jobs:
 
   fix:
     # Issue 44: the same rounds with and without the proposed fix, alternating.
-    name: macos-15-intel (issue 44, with and without the fix)
+    name: ${{ inputs.runner }} (issue 44, with and without the fix)
     if: ${{ inputs.mode == 'fix' }}
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 40
     env:
       MAC_VERIFY_NO_SAMPLE: "1"
