@@ -1889,6 +1889,28 @@ void test_qwen4_chat_tools() {
                                     false, "none", &policy) && !policy.required && tools.empty() &&
           msgs.size() == 1 && suppress && !policy.accepts("read","{}"),
           "none_does_not_inject_instructions_or_leave_previous_selection");
+    // Some clients send "parameters": null for a function without arguments. It means the same as leaving it out.
+    const auto null_params = mi::parse_json(R"({"messages":[{"role":"user","content":"list"}],
+        "tool_choice":"required","tools":[{"type":"function","function":{"name":"list","parameters":null}},
+                                          {"name":"bare","parameters":null},
+                                          {"type":"function","function":{"name":"read"}}]})");
+    check(parse_openai_chat_payload(null_params, msgs, images, tools, bp, effort, system_first, suppress, error,
+                                    false, "none", &policy) && tools.size() == 3 && policy.required &&
+          policy.accepts("list", "{}") && !policy.accepts("list", R"({"id":"A"})") &&
+          policy.accepts("bare", "{}") && !policy.accepts("bare", R"({"id":"A"})") &&
+          policy.accepts("read", "{}") && !policy.accepts("read", R"({"id":"A"})"),
+          "null_parameters_declare_a_function_without_arguments");
+    bool rejects_other_types = true;
+    for (const char* bad : {R"("object")", "[]", "0", "false"}) {
+        const auto req = mi::parse_json(std::string(R"({"messages":[{"role":"user","content":"list"}],
+            "tools":[{"type":"function","function":{"name":"list","parameters":)") + bad + "}}]}");
+        error.clear();
+        rejects_other_types = rejects_other_types &&
+            !parse_openai_chat_payload(req, msgs, images, tools, bp, effort, system_first, suppress, error,
+                                       false, "none", &policy) &&
+            error == "Expected distinct named functions with object parameter schemas";
+    }
+    check(rejects_other_types, "parameters_of_another_type_remain_rejected");
 }
 
 void test_yielded_prefill_stream() {
