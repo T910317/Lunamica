@@ -1195,6 +1195,7 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
         enum class Fault { None, Drained, Stuck };
         Fault fault = Fault::None;
         bool retired = false, fail_cleanup = false;
+        int fail_after = -1;  // throw once this many tokens have been decoded
         std::atomic<int>* observed_polls = nullptr;
         std::atomic<bool>* retire_while_queued = nullptr;
         bool reload_required() const noexcept override {
@@ -1240,6 +1241,10 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
         int position() const override { return pos; }
         const float* forward(const int* ids, int n, int* best, mi::StepStats*) override {
             ++forwards;
+            if (fail_after >= 0 && decoded >= fail_after) {
+                fail_after = -1;
+                throw std::runtime_error("synthetic decode fault");
+            }
             if (fault != Fault::None) {
                 retired = fault == Fault::Stuck;
                 fault = Fault::None;
@@ -1451,6 +1456,46 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
     const auto transient = run(false, false, short_body);
     check(transient.starts_with("HTTP/1.1 500") && transient.find(marker) == std::string::npos &&
           run(false, false, short_body).starts_with("HTTP/1.1 200"), "drained_error_allows_next_request");
+    // A fault after the stream opened ends it with exactly one error event and no second HTTP status,
+    // also when the cleanup that follows fails without retiring the engine.
+    const std::string open_stream = R"({"messages":[{"role":"user","content":"Hi"}],"max_tokens":8,"stream":true,"temperature":0})";
+    for (bool cleanup_fails : {false, true}) {
+        stub = PlainText{};
+        stub.fail_after = 3;
+        stub.fail_cleanup = cleanup_fails;
+        const auto wire = run(false, false, open_stream);
+        const auto delta = wire.rfind("\"content\":\"A\"");
+        const auto fault = wire.find("data: {\"error\":");
+        check(wire.starts_with("HTTP/1.1 200") && delta != std::string::npos && fault != std::string::npos &&
+              delta < fault && wire.find("data: ", fault + 1) == wire.find(done) && wire.ends_with(done) &&
+              wire.find("\"finish_reason\":\"") == std::string::npos &&
+              wire.find("HTTP/1.1", 1) == std::string::npos && wire.find(marker) == std::string::npos,
+              cleanup_fails ? "stream_fault_with_failed_cleanup_reports_one_error"
+                            : "stream_fault_after_output_reports_one_error");
+        const auto next = run(false, false, open_stream);
+        check(next.find("\"finish_reason\":\"length\"") != std::string::npos && next.ends_with(done) &&
+              next.find("\"error\"") == std::string::npos, "stream_fault_allows_next_request");
+
+        stub = PlainText{};
+        stub.fail_after = 3;
+        stub.fail_cleanup = cleanup_fails;
+        const auto messages = run(false, false,
+            R"({"model":"stub-q4","messages":[{"role":"user","content":"Hi"}],"max_tokens":8,"stream":true})", "/v1/messages");
+        const auto text = messages.rfind("event: content_block_delta\n");
+        const auto event = messages.find("event: error\n");
+        check(messages.starts_with("HTTP/1.1 200") && text != std::string::npos && event != std::string::npos &&
+              text < event && messages.find("event: ", event + 1) == std::string::npos &&
+              messages.find("\"type\":\"error\"") != std::string::npos && messages.ends_with("}\n\n") &&
+              messages.find("message_stop") == std::string::npos && messages.find("HTTP/1.1", 1) == std::string::npos,
+              cleanup_fails ? "messages_stream_fault_with_failed_cleanup_reports_one_error"
+                            : "messages_stream_fault_after_output_reports_one_error");
+    }
+    stub = PlainText{};
+    stub.fault = PlainText::Fault::Drained;
+    stub.fail_cleanup = true;
+    check(run(false, false, short_body).starts_with("HTTP/1.1 503") &&
+          run(false, false, short_body).starts_with("HTTP/1.1 200"), "failed_cleanup_before_headers_is_one_503");
+    stub = PlainText{};
     if (had_open) ::setenv(open_key, old_open.c_str(), 1);
     else ::unsetenv(open_key);
     if (had_flag) ::setenv(key, previous.c_str(), 1);
