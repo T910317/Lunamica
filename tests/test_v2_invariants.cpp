@@ -1943,6 +1943,160 @@ void test_paused_decode_stream() {
     check(wire == "data: [DONE]\n\n", "paused_stream_single_done");
 }
 
+// Polls `pred` for up to five seconds.
+template <typename Pred>
+bool budget_wait(Pred&& pred) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!pred()) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+// Reads one request from a socket pair on its own thread, against a shared body budget. The result fields are
+// valid once wait_done() returns true.
+struct BudgetReader {
+    int fds[2] = {-1, -1};
+    std::thread th;
+    std::atomic<bool> done{false};
+    bool body_ok = false;
+    int err_status = 0;
+    std::string err_msg;
+    std::string body;
+    size_t reserved = 0;
+
+    BudgetReader(std::atomic<size_t>& used, size_t limit) {
+        if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+            done.store(true, std::memory_order_release);
+            return;
+        }
+        th = std::thread([this, &used, limit] {
+            namespace sd = mi::server_detail;
+            std::string carry, method, path;
+            sd::RequestHeaders hdr;
+            sd::HttpBodyState state;
+            bool keep_alive = false;
+            if (sd::read_http_headers(fds[0], carry, method, path, hdr, state, err_status, err_msg, keep_alive)) {
+                body_ok = sd::read_http_body(fds[0], state, body, carry, err_status, err_msg, &used, limit,
+                                             &reserved);
+            }
+            done.store(true, std::memory_order_release);
+        });
+    }
+    BudgetReader(const BudgetReader&) = delete;
+    BudgetReader& operator=(const BudgetReader&) = delete;
+    ~BudgetReader() {
+        hang_up();
+        if (th.joinable()) th.join();
+        if (fds[0] >= 0) ::close(fds[0]);
+    }
+
+    void send(std::string_view bytes) {
+        size_t off = 0;
+        while (fds[1] >= 0 && off < bytes.size()) {
+            const ssize_t w = ::send(fds[1], bytes.data() + off, bytes.size() - off, 0);
+            if (w <= 0) break;
+            off += static_cast<size_t>(w);
+        }
+    }
+    void hang_up() {
+        if (fds[1] >= 0) {
+            ::close(fds[1]);
+            fds[1] = -1;
+        }
+    }
+    bool wait_done() {
+        return budget_wait([this] { return done.load(std::memory_order_acquire); });
+    }
+};
+
+// The shared body budget follows the bytes a request has delivered. A declared length alone claims nothing.
+void test_body_budget_follows_delivered_bytes() {
+    constexpr size_t kMiB = 1024u * 1024u;
+    const std::string head = "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n";
+    const std::string chunked_head = head + "Transfer-Encoding: chunked\r\n\r\n";
+    auto load = [](const std::atomic<size_t>& counter) { return counter.load(std::memory_order_acquire); };
+
+    // Two requests declare 64 MiB each and deliver two bytes. A third, small request still fits.
+    {
+        std::atomic<size_t> used{0};
+        const size_t limit = 128 * kMiB;
+        BudgetReader fixed(used, limit);
+        BudgetReader chunked(used, limit);
+        fixed.send(head + "Content-Length: 67108864\r\n\r\n{\"");
+        chunked.send(chunked_head + "4000000\r\n{\"");
+        budget_wait([&] { return load(used) >= 4; });
+        check(load(used) == 4, "body_budget_counts_delivered_bytes", static_cast<double>(load(used)));
+
+        const std::string small_body = R"({"model":"stub-ci"})";
+        BudgetReader small_req(used, limit);
+        small_req.send(head + "Content-Length: " + std::to_string(small_body.size()) + "\r\n\r\n" + small_body);
+        check(small_req.wait_done() && small_req.body_ok && small_req.body == small_body &&
+                  small_req.reserved == small_body.size(),
+              "body_budget_small_request_fits_beside_idle_declarations");
+
+        fixed.hang_up();
+        chunked.hang_up();
+        check(fixed.wait_done() && chunked.wait_done() && !fixed.body_ok && !chunked.body_ok &&
+                  fixed.reserved == 2 && chunked.reserved == 2 && load(used) == 4 + small_body.size(),
+              "body_budget_hangup_holds_delivered_bytes_only", static_cast<double>(load(used)));
+    }
+
+    // The limit holds as bytes arrive. A request that outgrows the remaining room ends with 503.
+    {
+        std::atomic<size_t> used{0};
+        const size_t limit = 1000;
+        const std::string declares_800 = head + "Content-Length: 800\r\n\r\n";
+        BudgetReader slow(used, limit);
+        slow.send(declares_800 + std::string(100, 'a'));
+        budget_wait([&] { return load(used) >= 100; });
+        BudgetReader fast(used, limit);
+        fast.send(declares_800 + std::string(800, 'b'));
+        check(fast.wait_done() && fast.body_ok && fast.reserved == 800 && load(used) == 900,
+              "body_budget_second_request_uses_undelivered_room", static_cast<double>(load(used)));
+
+        slow.send(std::string(700, 'a'));
+        check(slow.wait_done() && !slow.body_ok && slow.err_status == 503 && slow.reserved >= 100 &&
+                  slow.reserved <= 200 && load(used) == 800 + slow.reserved,
+              "body_budget_rejects_growth_past_limit", static_cast<double>(load(used)));
+
+        // A declared length that cannot fit is refused before its body is read.
+        BudgetReader late(used, limit);
+        late.send(head + "Content-Length: 300\r\n\r\n");
+        check(late.wait_done() && !late.body_ok && late.err_status == 503 && late.reserved == 0,
+              "body_budget_refuses_declared_length_without_room");
+    }
+
+    // Chunked bodies follow the same rule, chunk by chunk.
+    {
+        std::atomic<size_t> used{0};
+        const size_t limit = 1000;
+        {
+            BudgetReader whole(used, limit);
+            whole.send(chunked_head + "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n");
+            check(whole.wait_done() && whole.body_ok && whole.body == "hello world" && whole.reserved == 11 &&
+                      load(used) == 11,
+                  "body_budget_chunked_counts_payload_bytes", static_cast<double>(load(used)));
+        }
+        used.store(0, std::memory_order_release);
+
+        BudgetReader big(used, limit);
+        big.send(chunked_head + "320\r\n" + std::string(100, 'c'));
+        budget_wait([&] { return load(used) >= 100; });
+        used.fetch_add(850, std::memory_order_acq_rel); // stands for another request's delivered bytes
+        big.send(std::string(700, 'c'));
+        check(big.wait_done() && !big.body_ok && big.err_status == 503 && big.reserved >= 100 &&
+                  big.reserved <= 150 && load(used) == 850 + big.reserved,
+              "body_budget_chunked_rejects_growth_past_limit", static_cast<double>(load(used)));
+
+        BudgetReader refused(used, limit);
+        refused.send(chunked_head + "c8\r\n");
+        check(refused.wait_done() && !refused.body_ok && refused.err_status == 503 && refused.reserved == 0,
+              "body_budget_refuses_chunk_without_room");
+    }
+}
+
 void test_wave8b_pure_cpp_http_keepalive_and_tool_choice() {
     // Minimal CPU-only mock Model to exercise pure-C++20 server.cpp Keep-Alive & tool_choice on CI without Metal.
     class StubModel final : public mi::Model {
@@ -2234,6 +2388,7 @@ int main() {
     test_dense_cache_markers();
     test_qwen4_chat_tools();
     test_fc_registry_unique();
+    test_body_budget_follows_delivered_bytes();
     test_philox53_bounds_and_determinism();
     test_canot2_analytical_exactness();
     test_kh_and_reversible_penalties();
