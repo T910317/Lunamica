@@ -55,6 +55,9 @@ namespace {
 constexpr int kPrefillChunk = 256;        // tokens between two polls of the cancel hook
 constexpr int kPrefillChunkMicros = 1500;
 constexpr int kDecodeMicros = 400;
+// slow=N multiplies the stub's simulated work. macOS sleeps longer than asked for short intervals, so the
+// same program is a slower model there. On Linux, slow=N imitates that.
+int g_slow = 1;
 constexpr int kReplyTimeoutSeconds = 30;
 
 class StubModel final : public mi::Model {
@@ -78,7 +81,7 @@ public:
         cancelled_ = false;
         ++touched;
         if (n == 1) {
-            ::usleep(kDecodeMicros);
+            ::usleep(kDecodeMicros * g_slow);
             ++pos_;
         } else {
             for (int done = 0; done < n;) {
@@ -88,7 +91,7 @@ public:
                     break;
                 }
                 const int step = std::min(kPrefillChunk, n - done);
-                ::usleep(kPrefillChunkMicros);
+                ::usleep(kPrefillChunkMicros * g_slow);
                 done += step;
                 pos_ += step;
             }
@@ -242,15 +245,20 @@ int dial(int port) {
     return fd;
 }
 
+const auto kProgramStart = std::chrono::steady_clock::now();
+double since_start() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - kProgramStart).count(); }
+
 struct Reply {
     std::string wire;
     bool connected = false, timed_out = false, hung_up = false;
+    double began = 0, ended = 0;  // seconds since the program started
 };
 
 // One request on a fresh connection. hang_up_after > 0: close once that many body bytes have arrived.
 Reply exchange(int port, const char* method, const char* path, const std::string& body, size_t hang_up_after = 0) {
     Reply reply;
     const int fd = dial(port);
+    reply.began = reply.ended = since_start();
     if (fd < 0) return reply;
     reply.connected = true;
     std::string request = std::string(method) + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) +
@@ -279,6 +287,7 @@ Reply exchange(int port, const char* method, const char* path, const std::string
         }
     }
     ::close(fd);
+    reply.ended = since_start();
     return reply;
 }
 
@@ -303,10 +312,13 @@ std::string chat_body(const std::string& content, int max_tokens, bool stream, b
 struct Tally {
     std::mutex mtx;
     std::map<std::string, long> counts;
+    std::map<std::string, double> slowest;
     long failures = 0;
-    void add(const std::string& key, bool failure) {
+    void add(const std::string& key, bool failure, double seconds) {
         std::lock_guard<std::mutex> lock(mtx);
-        ++counts[(failure ? "FAIL  " : "      ") + key];
+        const std::string full = (failure ? "FAIL  " : "      ") + key;
+        ++counts[full];
+        slowest[full] = std::max(slowest[full], seconds);
         failures += failure;
     }
 };
@@ -324,8 +336,9 @@ int main(int argc, char** argv) {
         else if (arg == "control") control = true;
         else if (arg.rfind("shorts=", 0) == 0) shorts = std::atoi(arg.c_str() + 7);
         else if (arg.rfind("port=", 0) == 0) port = std::atoi(arg.c_str() + 5);
+        else if (arg.rfind("slow=", 0) == 0) g_slow = std::max(1, std::atoi(arg.c_str() + 5));
         else {
-            std::fprintf(stderr, "usage: server_stress <seconds> [plain] [shorts=N] [sparse] [control] [port=N]\n");
+            std::fprintf(stderr, "usage: server_stress <seconds> [plain] [shorts=N] [sparse] [control] [port=N] [slow=N]\n");
             return 64;
         }
     }
@@ -390,24 +403,31 @@ int main(int argc, char** argv) {
     auto record = [&](const std::string& kind, const Reply& reply, bool stream) {
         const bool late = closing.load();
         const std::string phase = late ? "[shutdown] " : "";
+        const double took = reply.ended - reply.began;
         if (!reply.connected) {
-            if (!late) tally.add(kind + ": connection refused while serving", true);
+            if (!late) tally.add(kind + ": connection refused while serving", true, took);
             return;
         }
-        if (reply.timed_out) return tally.add(phase + kind + ": no reply in 30 s", true);
-        if (reply.wire.empty()) return tally.add(phase + kind + ": closed without a reply", !late);
+        if (reply.timed_out) {
+            const std::string first = reply.wire.substr(0, std::min(reply.wire.find("\r\n"), size_t{40}));
+            std::printf("timeout: %s began at %.1f s and gave up at %.1f s; %zu bytes had arrived (%s)\n", kind.c_str(),
+                        reply.began, reply.ended, reply.wire.size(), first.empty() ? "nothing" : first.c_str());
+            std::fflush(stdout);
+            return tally.add(phase + kind + ": no reply in 30 s", true, took);
+        }
+        if (reply.wire.empty()) return tally.add(phase + kind + ": closed without a reply", !late, took);
         const std::string status = reply.wire.substr(0, std::min(reply.wire.find("\r\n"), size_t{12}));
         const bool ok = status.find(" 200") != std::string::npos;
         const bool refused_late = late && status.find(" 503") != std::string::npos;
-        if (reply.hung_up) return tally.add(phase + kind + ": " + status + ", client hung up", !ok && !refused_late);
-        if (!ok) return tally.add(phase + kind + ": " + status, !refused_late);
-        if (!stream) return tally.add(phase + kind + ": " + status, false);
+        if (reply.hung_up) return tally.add(phase + kind + ": " + status + ", client hung up", !ok && !refused_late, took);
+        if (!ok) return tally.add(phase + kind + ": " + status, !refused_late, took);
+        if (!stream) return tally.add(phase + kind + ": " + status, false, took);
         const bool error_event = reply.wire.find("\"error\"") != std::string::npos;
         const bool terminal = reply.wire.find("data: [DONE]") != std::string::npos ||
                               reply.wire.find("event: message_stop") != std::string::npos;
-        if (error_event) return tally.add(phase + kind + ": " + status + ", error event", !late);
+        if (error_event) return tally.add(phase + kind + ": " + status + ", error event", !late, took);
         tally.add(phase + kind + ": " + status + (terminal ? ", complete" : ", stream ended without a terminal event"),
-                  !terminal && !late);
+                  !terminal && !late, took);
     };
     // sparse: one client of each kind and gaps of seconds, so the server is idle long enough for keep-warm.
     auto idle = [&](std::mt19937& rng, unsigned jitter_ms) {
@@ -499,7 +519,7 @@ int main(int argc, char** argv) {
 
     long total = 0;
     for (const auto& [key, count] : tally.counts) {
-        std::printf("%8ld  %s\n", count, key.c_str());
+        std::printf("%8ld  %s  (slowest %.1f s)\n", count, key.c_str(), tally.slowest[key]);
         total += count;
     }
     std::printf("%8ld  requests, %s, %d short clients%s, %d s, shutdown took %.1f s\n", total,

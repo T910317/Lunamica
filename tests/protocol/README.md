@@ -1,6 +1,6 @@
 # Model-free checks of the handoff protocol
 
-These programs test the scheduling protocol and the snapshot retention rules without a model, Metal or Core ML. They are written for Linux and macOS with g++ or clang++ (C++20), and have only been built and run on Linux so far. They are not part of CI or of `scripts/check-lunamica.sh`.
+These programs test the scheduling protocol and the snapshot retention rules without a model, Metal or Core ML. They are written for Linux and macOS with g++ or clang++ (C++20). They were developed on Linux. `server_stress`, `handoff_stress` and `park_reload` have also been run on macOS 15 on an Intel runner, see [On macOS](#on-macos). None of them has been run on Apple Silicon. They are not part of CI or of `scripts/check-lunamica.sh`.
 
 ```sh
 bash tests/protocol/run.sh            # about two minutes, writes to build/protocol
@@ -38,12 +38,52 @@ build/protocol-tsan/server_stress_tsan 75                  # short requests inte
 build/protocol-tsan/server_stress_tsan 75 shorts=20        # more than eight requests waiting
 build/protocol-tsan/server_stress_tsan 45 plain shorts=8   # without the `lunamica local` switches
 build/protocol-tsan/server_stress_tsan 60 shorts=1 sparse  # keep-warm pings between requests
-build/protocol-tsan/server_stress_tsan 5 control           # must exit 66 with a data race report
+build/protocol-tsan/server_stress_tsan 5 control           # must report a data race: exit 66 on Linux, abort (134) on macOS
 ```
 
 Run `control` first. It reads one field of the stub without the model lock. If ThreadSanitizer stays silent there, a clean run of the other lines proves nothing. The last two lines of each run show how often the stub yielded a prefill, restored a snapshot and was pinged, so a run that never reached the handoff is visible.
 
-On Linux the accept loop takes the `poll` branch. The `kqueue` branch has only been read, not run: run these lines on macOS before relying on them there.
+Each line of the tally ends with the slowest request of its kind, and a request that got no reply in 30 s is listed with the time it began. `slow=N` multiplies the stub's simulated work.
+
+On Linux the accept loop takes the `poll` branch. The `kqueue` branch only runs on macOS.
+
+## On macOS
+
+`verify/mac_verify.sh <step>` wraps the lines above for a Mac, with the expectations checked by the script. It also runs on Linux as a dry run.
+
+```sh
+bash tests/protocol/verify/mac_verify.sh build
+bash tests/protocol/verify/mac_verify.sh control
+bash tests/protocol/verify/mac_verify.sh stress default 75
+bash tests/protocol/verify/mac_verify.sh slots       # needs sudo once, for two more loopback addresses
+bash tests/protocol/verify/mac_verify.sh handoff
+```
+
+`slots` starts the server and runs three clients against the connection slots. `silent.py` fills every slot with silent connections from one address and expects a second address to be served. `keepalive.py` lets a keep-alive connection go idle, takes every slot from another address, and expects the idle connection to be served when it sends its next request. `churn.py` keeps reopening silent connections from one address while another address sends ordinary requests. `ctest` runs the `lunamica_*` tests under the CI configuration and needs Apple Silicon, because the project does not build for x86_64.
+
+On 2026-12-23 these ran on GitHub's `macos-15-intel` runner (macOS 15.8.3, Apple clang 17). `slots`, `handoff` and three of the four `stress` lines passed with no ThreadSanitizer report. The `shorts=20` line failed: some requests got no reply in 30 s. That is issue 44.
+
+## Issue 44
+
+With the `lunamica local` switches on, a request that meets an open invitation waits with `lock()`, while first-time waiters poll with `try_lock_for(500 ms)`. On macOS the `lock()` side of a `std::timed_mutex` can be passed over for tens of seconds.
+
+```sh
+bash tests/protocol/verify/mac_verify.sh lock-order                  # the mutex alone, no server code
+bash tests/protocol/verify/mac_verify.sh build-probe
+bash tests/protocol/verify/mac_verify.sh trace r1 probe-tsan 75 shorts=20
+```
+
+`lock-order` builds `verify/lock_order.cpp`: eight threads wait with `lock()`, sixteen poll, each turn holds the lock for 30 ms. On Linux every thread gets the same number of turns. On the Intel runner the `lock()` threads got 3 to 49 turns in 30 s and waited up to 31 s.
+
+`build-probe` applies `verify/issue44_probe.patch` to `src/server/server.cpp` for the build and reverts it. The patch adds one `[probe44]` line per request: how long it waited, when it first held the lock, how long it was sent back, and how often it took the lock only to check and wait again. It changes no behaviour. `trace` prints those lines with the tally. On macOS it also samples the process after 45 s, which pauses it for about two seconds; `MAC_VERIFY_NO_SAMPLE=1` turns that off.
+
+To compare with a checkout that hands out the model lock in arrival order (`src/server/turn_mutex.hpp`):
+
+```sh
+bash tests/protocol/verify/mac_verify.sh build-fixed ../checkout-with-the-lock
+bash tests/protocol/verify/mac_verify.sh lock-order-fixed
+bash tests/protocol/verify/mac_verify.sh trace r2 fixed-tsan 75 shorts=20
+```
 
 ## Limits
 

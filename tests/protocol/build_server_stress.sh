@@ -51,5 +51,6 @@ done
 for pid in "${pids[@]}"; do wait "$pid"; done
 link=()
 if [ "$mode" = tsan ]; then link+=(-fsanitize=thread); fi
-"$cxx" "${link[@]}" "${objects[@]}" "${libs[@]}" -o "$out/server_stress_$mode"
+# The bash that ships with macOS (3.2) treats an empty array as unset under set -u.
+"$cxx" ${link[@]+"${link[@]}"} "${objects[@]}" "${libs[@]}" -o "$out/server_stress_$mode"
 echo "built $out/server_stress_$mode ($policy)"
