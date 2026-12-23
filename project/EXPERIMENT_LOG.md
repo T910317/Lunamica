@@ -593,6 +593,14 @@ Mini，Apple M4，兩層合成混合 6/8-bit g64、BF16、KV8、v5b、無 ANE、
 - 十二題改單各三種條件。自動選擇有一題同時夾文字和作廢代碼。加提醒後、提醒加可信狀態後皆 12/12。合成端驗證取消、過期、替換及解析期間切換，尚未接正式工具。
 - 繁中一般題兩種提醒皆 14/16，開低度思考各 11/16。第一第二人稱換班八題，原句直接回答 1/8、低度思考 6/8，完成中位 0.64、3.06 秒。暫不變更預設。正式導流未執行。
 
+## 未發布：不需要 Mac 的檢查拆成一支，CI 加 Linux 工作（issue #29）
+
+`check-lunamica.sh` 開頭那段 Rust 與 Python 檢查不需要 Mac，也不需要模型。這段搬到新的 `scripts/check-portable.sh`，原腳本改為先呼叫它，內容與順序不變。CI 新增一個 `ubuntu-latest` 工作執行同一支腳本，所以格式、clippy、模擬器重放、`benchmarks/lunamica` 與 `scripts` 下全部 Python 測試、`report.py` 對照，現在每次推送都會跑，不必等 macOS 機器。`pull_request` 的目標分支另外加上 `feature/**`。
+
+- Linux 容器（cargo 1.97、Python 3.13）對 `feature/beta1` 0dad08c 執行新腳本：格式與 clippy 通過，Rust 測試 69 項、重放 4 份、Python 141＋152 項、`report.py` 對照 2 份，全部通過。
+- macOS 工作的 ctest 清單沒有改。`lunamica_policy` 等四項與 `test_lunamica`、`test_luna_layout` 仍只在本機腳本執行，要在 Mac 上確認後再補。
+- 沒有在 Mac 上執行改過的 `check-lunamica.sh`。
+
 ## HT32　拒收後的等待與重新送出
 
 2026-12-14，詳見 [HT32](../docs/research/ht32/README.md)。隔離引擎沿用 `8a9651fee1a7d151886b5c1f3126677865b12b4b`。只增加純文字用戶端範例與測試。
