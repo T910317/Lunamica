@@ -453,6 +453,7 @@ public:
 
         struct Candidate {
             size_t len;
+            uint32_t num_images;
             std::string path;
         };
         std::vector<Candidate> candidates;
@@ -467,16 +468,23 @@ public:
             return best;
         };
 
-        auto try_load_candidate = [&](const std::string& cand_path) -> int {
+        auto try_load_candidate = [&](const Candidate& cand) -> int {
             std::vector<uint64_t> loaded_imgs;
-            if (model.load_state_from_file(cand_path, restored_tokens, loaded_imgs)) {
-                std::error_code tec;
-                std::filesystem::last_write_time(cand_path, std::filesystem::file_time_type::clock::now(), tec);
-                record_saved_ckpt(want_hash, restored_tokens, loaded_imgs, cand_path);
-                if (restored_image_hashes) *restored_image_hashes = std::move(loaded_imgs);
-                return static_cast<int>(restored_tokens.size());
+            if (!model.load_state_from_file(cand.path, restored_tokens, loaded_imgs)) return 0;
+            // The model opened the file again by name. Another process may have renamed a different one into
+            // place since it was checked, and callers continue the prompt from whatever state is loaded.
+            if (restored_tokens.size() != cand.len || loaded_imgs.size() != cand.num_images ||
+                !std::equal(restored_tokens.begin(), restored_tokens.end(), prompt_ids.begin()) ||
+                !std::equal(loaded_imgs.begin(), loaded_imgs.end(), req_image_hashes.begin())) {
+                model.reset();
+                restored_tokens.clear();
+                return 0;
             }
-            return 0;
+            std::error_code tec;
+            std::filesystem::last_write_time(cand.path, std::filesystem::file_time_type::clock::now(), tec);
+            record_saved_ckpt(want_hash, restored_tokens, loaded_imgs, cand.path);
+            if (restored_image_hashes) *restored_image_hashes = std::move(loaded_imgs);
+            return static_cast<int>(restored_tokens.size());
         };
 
         for (const auto& fe : files) {
@@ -488,7 +496,7 @@ public:
                 if (candidates.front().len >= fe.hint_len) {
                     for (const auto& cand : candidates) {
                         if (cand.len < fe.hint_len) break;
-                        int n_loaded = try_load_candidate(cand.path);
+                        int n_loaded = try_load_candidate(cand);
                         if (n_loaded > 0) return n_loaded;
                     }
                     candidates.erase(
@@ -570,12 +578,13 @@ public:
 
             // All unhinted files have been inspected and the remaining hinted files have `hint_len <= fe.hint_len`,
             // so a file whose hint is exact and at least as long as every pending candidate is the longest match.
+            Candidate cand{static_cast<size_t>(hdr.pos), cached_num_imgs, fe.path.string()};
             if (fe.has_hint && hdr.pos == fe.hint_len && hdr.pos >= max_candidate_len()) {
-                int n_loaded = try_load_candidate(fe.path.string());
+                int n_loaded = try_load_candidate(cand);
                 if (n_loaded > 0) return n_loaded;
                 continue;
             }
-            candidates.push_back({static_cast<size_t>(hdr.pos), fe.path.string()});
+            candidates.push_back(std::move(cand));
         }
 
         if (candidates.empty()) return 0;
@@ -583,7 +592,7 @@ public:
                   [](const Candidate& a, const Candidate& b) { return a.len > b.len; });
 
         for (const auto& cand : candidates) {
-            int n_loaded = try_load_candidate(cand.path);
+            int n_loaded = try_load_candidate(cand);
             if (n_loaded > 0) return n_loaded;
         }
         return 0;

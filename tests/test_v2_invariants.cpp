@@ -36,12 +36,15 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <set>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1067,6 +1070,94 @@ void test_wave5a_state_radix_and_io() {
 
 // Exercise the real stream writer/decoder without an inference backend. A forced
 // call with plain text must stay private while the client can still detect progress.
+// try_restore checks a cache file and then lets the model open it again by name. Another process can rename a
+// different file into place in between, so what was loaded must be compared with what was checked.
+void test_cache_file_swapped_before_load() {
+    namespace fs = std::filesystem;
+    struct CacheReader final : mi::Model {
+        mi::ModelInfo meta;
+        int pos = 0, loads = 0;
+        std::function<void()> before_load;
+        CacheReader() {
+            meta.arch = "fake";
+            meta.max_seq_len = 1024;
+        }
+        const mi::ModelInfo& info() const override { return meta; }
+        void reset() override { pos = 0; }
+        int position() const override { return pos; }
+        const float* forward(const int*, int, int*, mi::StepStats*) override { return nullptr; }
+        int forward_greedy(int, mi::StepStats*) override { return 0; }
+        bool load_state_from_file(const std::string& path, std::vector<int>& toks,
+                                  std::vector<uint64_t>& images) override {
+            ++loads;
+            if (before_load) std::exchange(before_load, nullptr)();
+            std::ifstream in(path, std::ios::binary);
+            mi::PrefixCacheHeader hdr{};
+            mi::MultimodalCacheMeta mm{};
+            in.read(reinterpret_cast<char*>(&hdr), sizeof(hdr));
+            toks.resize(hdr.pos);
+            in.read(reinterpret_cast<char*>(toks.data()), std::streamsize(toks.size() * sizeof(int)));
+            in.read(reinterpret_cast<char*>(&mm), sizeof(mm));
+            images.resize(mm.num_images);
+            in.read(reinterpret_cast<char*>(images.data()), std::streamsize(images.size() * sizeof(uint64_t)));
+            pos = int(hdr.pos);
+            return bool(in);
+        }
+    } model;
+    const fs::path dir = fs::temp_directory_path() / ("mometal_cache_swap_" + std::to_string(::getpid()));
+    fs::remove_all(dir);
+    mi::PrefixCacheManager cache(dir.string(), 0);
+    const uint64_t hash = mi::compute_model_hash(model.meta);
+    const auto write = [&](const fs::path& path, const std::vector<int>& toks, const std::vector<uint64_t>& images) {
+        mi::PrefixCacheHeader hdr{};
+        std::memcpy(hdr.magic, "MICACHE2", 8);
+        hdr.model_hash = hash;
+        hdr.pos = uint32_t(toks.size());
+        hdr.state_bytes = 8;
+        const mi::MultimodalCacheMeta mm{0, uint32_t(images.size())};
+        const fs::path tmp = path.string() + ".tmp";
+        std::ofstream out(tmp, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+        out.write(reinterpret_cast<const char*>(toks.data()), std::streamsize(toks.size() * sizeof(int)));
+        out.write(reinterpret_cast<const char*>(&mm), sizeof(mm));
+        out.write(reinterpret_cast<const char*>(images.data()), std::streamsize(images.size() * sizeof(uint64_t)));
+        out.write("statestate", 8);
+        out.close();
+        fs::rename(tmp, path);
+    };
+    std::vector<int> prompt(60);
+    for (size_t i = 0; i < prompt.size(); ++i) prompt[i] = int(i) + 1;
+    const std::vector<uint64_t> images = {7, 8};
+    const std::vector<int> longer(prompt.begin(), prompt.begin() + 50), shorter(prompt.begin(), prompt.begin() + 20);
+    const fs::path file = dir / mi::token_prefix_filename(hash, longer, images);
+    std::vector<int> got;
+    std::vector<uint64_t> got_images;
+    const auto restore = [&] {
+        model.reset();
+        model.loads = 0;
+        write(file, longer, images);
+        return cache.try_restore(model, prompt, got, images, &got_images);
+    };
+    check(restore() == 50 && got == longer && got_images == images && model.pos == 50, "cache_file_restored");
+
+    auto other = longer;
+    other[30] = 999;
+    const std::vector<std::pair<std::vector<int>, std::vector<uint64_t>>> swaps = {
+        {other, images}, {std::vector<int>(other.begin(), other.begin() + 40), images}, {longer, {7, 9}}, {longer, {7}}};
+    bool refused = true;
+    for (const auto& swap : swaps) {
+        model.before_load = [&] { write(file, swap.first, swap.second); };
+        refused = refused && restore() == 0 && model.loads == 1 && model.pos == 0 && got.empty() && got_images.empty();
+    }
+    check(refused, "swapped_cache_file_refused");
+
+    write(dir / mi::token_prefix_filename(hash, shorter, images), shorter, images);
+    model.before_load = [&] { write(file, other, images); };
+    check(restore() == 20 && got == shorter && model.loads == 2 && model.pos == 20,
+          "swapped_cache_file_falls_back_to_a_shorter_one");
+    fs::remove_all(dir);
+}
+
 void test_document_replacement() {
     struct Text {
         int position;
@@ -2654,6 +2745,7 @@ void test_lfm3_chat_template_and_fsm() {
 int main() {
     test_qwen4_chat_prefix();
     test_document_replacement();
+    test_cache_file_swapped_before_load();
     test_dense_cache_markers();
     test_qwen4_chat_tools();
     test_fc_registry_unique();
