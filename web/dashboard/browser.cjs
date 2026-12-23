@@ -80,6 +80,35 @@ const {
         console.log(width, await p.evaluate(() => document.body.scrollWidth));
         assert.equal(width, await p.evaluate(() => document.body.scrollWidth));
       }
+      // Strings from outside must stay text in every field the page shows: no new element, no new
+      // attribute and no script. The simulator never sends such strings, so the snapshot is edited here.
+      const leaked = await p.evaluate(async () => {
+        const bad = '"><img src=x onerror="window.__xss=1"> \' onmouseover="window.__xss=1" x="';
+        const next = JSON.parse(JSON.stringify(data));
+        next.models = next.models.map(m => [bad, bad, ...m.slice(2)]);
+        next.slots = next.slots.map(s => ({...s, id: bad, name: bad, ctx: bad, mode: bad,
+          estimateGB: bad, limit: bad, active: bad, queued: bad}));
+        next.events = [{time: bad, level: bad, src: bad, msg: bad}];
+        next.capacity = bad;
+        next.metrics = {...next.metrics, prefill: bad, decode: bad, usedGB: bad, hitPercent: bad};
+        next.diagnostics = {...next.diagnostics, checks: [[bad, true, bad]]};
+        busy = true; // hold back the periodic refresh while the edited snapshot is on screen
+        rev++;
+        apply(next);
+        check();
+        await new Promise(r => setTimeout(r, 300)); // time for an injected onerror to fire
+        const all = [...document.querySelectorAll('*')];
+        const result = {
+          images: document.querySelectorAll('img').length,
+          attributes: all.filter(e => e.hasAttribute('onmouseover') || e.hasAttribute('onerror') || e.hasAttribute('x')).length,
+          ran: window.__xss === 1,
+          shown: document.querySelector('#lines').textContent.includes('<img src=x')
+        };
+        busy = false;
+        return result;
+      });
+      console.log('hostile strings', JSON.stringify(leaked));
+      assert.deepEqual(leaked, {images: 0, attributes: 0, ran: false, shown: true});
       console.log(errors);
       assert(!errors.length);
       await p.close();

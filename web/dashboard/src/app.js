@@ -1,6 +1,9 @@
 const el = id => document.getElementById(id),
   put = (id, v) => el(id).textContent = v,
-  esc = s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
+  // Safe in element text and in quoted attribute values.
+  esc = s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;'),
+  // A value shown as a number. Anything that is not a finite number becomes 0, so it cannot carry markup.
+  num = v => typeof v === 'number' && Number.isFinite(v) ? v : 0,
   clock = () => new Date().toLocaleTimeString('en-GB', {
     hour12: false
   });
@@ -103,7 +106,7 @@ function holdLog() {
 }
 function sources() {
   let v = el('source').value;
-  el('source').innerHTML = '<option value="">全部槽位</option><option>HOST</option>' + slots.map(s => '<option>' + tag(s) + '</option>').join('');
+  el('source').innerHTML = '<option value="">全部槽位</option><option>HOST</option>' + slots.map(s => '<option>' + esc(tag(s)) + '</option>').join('');
   el('source').value = [...el('source').options].some(o => o.value === v) ? v : '';
   showLog();
 }
@@ -121,7 +124,7 @@ function selectSlot(i) {
 function render() {
   let s = cur();
   put('count', slots.filter(a => a.live).length + ' / ' + slots.length + ' 已載入');
-  el('slots').innerHTML = slots.map((a, i) => '<button class="slot ' + (i === sel ? 'current' : '') + '" onclick="selectSlot(' + i + ')"><div class="bar"><small>' + tag(a) + ' · ' + esc(a.name) + '</small><span class="pill ' + (a.live ? 'ok' : '') + '">' + (a.live ? a.active ? '● 推理中' : '● 待命' : '未載入') + '</span></div><div class="name">' + esc(models[a.m][0]) + ' <small>' + esc(models[a.m][1]) + '</small></div><div class="bar"><small>' + esc(a.ctx) + ' · ' + esc(a.mode) + '</small><small>' + (a.live ? gb(a) : 0) + ' GB</small></div><div class="track"><i style="width:' + 100 * active(a) / a.limit + '%"></i></div><small>執行 ' + active(a) + ' / ' + a.limit + '　排隊 ' + waiting(a) + '</small></button>').join('');
+  el('slots').innerHTML = slots.map((a, i) => '<button class="slot ' + (i === sel ? 'current' : '') + '" onclick="selectSlot(' + i + ')"><div class="bar"><small>' + esc(tag(a)) + ' · ' + esc(a.name) + '</small><span class="pill ' + (a.live ? 'ok' : '') + '">' + (a.live ? a.active ? '● 推理中' : '● 待命' : '未載入') + '</span></div><div class="name">' + esc(models[a.m][0]) + ' <small>' + esc(models[a.m][1]) + '</small></div><div class="bar"><small>' + esc(a.ctx) + ' · ' + esc(a.mode) + '</small><small>' + (a.live ? num(gb(a)) : 0) + ' GB</small></div><div class="track"><i style="width:' + num(100 * active(a) / a.limit) + '%"></i></div><small>執行 ' + num(active(a)) + ' / ' + num(a.limit) + '　排隊 ' + num(waiting(a)) + '</small></button>').join('');
   put('toggle', s.live ? '卸載' : '載入');
   el('send').disabled = !s.live;
   put('view', models[s.m][4] ? '專家即時調用' : 'Dense 層活動');
@@ -156,7 +159,7 @@ function showANE(a){
   put('aneInfo','忙碌 '+a.busyMs+' / 1000 ms')
   el('aneChart').innerHTML=Array.from({length:60},(_,i)=>{
     const p=aneHistory.find(x=>x.t===t-59+i)
-    return p ? '<i title="'+(59-i)+' 秒前 · '+p.value+'%"><span style="height:'+p.value+'%"></span></i>' : '<i class="empty"></i>'
+    return p ? '<i title="'+(59-i)+' 秒前 · '+num(p.value)+'%"><span style="height:'+num(p.value)+'%"></span></i>' : '<i class="empty"></i>'
   }).join('')
 }
 function stats() {
@@ -174,8 +177,8 @@ function stats() {
     if (!h.length) h.push(...Array(35).fill(val[i]));
     h.push(val[i]);
     if (h.length > 36) h.shift();
-    let p = h.map((v, j) => j * 10 + ',' + (32 - 28 * v / [2900, Math.max(300, ...h), cap(), 100][i])).join(' ');
-    return '<article><small>' + t + '</small><div><b>' + val[i].toLocaleString('en-US') + '</b><small>' + ['tok/s', 'tok/s', '/ ' + cap() + ' GB', '%'][i] + '</small></div><svg preserveAspectRatio="none" viewBox="0 0 350 35"><polygon points="0,35 ' + p + ' 350,35" fill="' + c + '" opacity=".08"/><polyline points="' + p + '" fill="none" stroke="' + c + '" stroke-width="1.7" vector-effect="non-scaling-stroke"/></svg></article>';
+    let p = h.map((v, j) => j * 10 + ',' + num(32 - 28 * v / [2900, Math.max(300, ...h), cap(), 100][i])).join(' ');
+    return '<article><small>' + t + '</small><div><b>' + num(val[i]).toLocaleString('en-US') + '</b><small>' + ['tok/s', 'tok/s', '/ ' + num(cap()) + ' GB', '%'][i] + '</small></div><svg preserveAspectRatio="none" viewBox="0 0 350 35"><polygon points="0,35 ' + p + ' 350,35" fill="' + c + '" opacity=".08"/><polyline points="' + p + '" fill="none" stroke="' + c + '" stroke-width="1.7" vector-effect="non-scaling-stroke"/></svg></article>';
   }).join('');
 }
 const canvas = el('map'),
