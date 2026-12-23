@@ -817,7 +817,8 @@ struct Qwen4ToolPolicy {
         const char* flag = std::getenv("LUNAMICA_QWEN4_TOOLS");
         return arch == "qwen4" && flag && std::string_view(flag) == "1";
     }
-    // Only the selected declarations count, including functions with no parameters.
+    // Only the selected declarations count, including functions with no parameters. A null "parameters" value
+    // declares a function with no parameters, the same as leaving the key out.
     bool select(const std::vector<std::string>& tools, bool force, std::string& error) {
         required = force;
         selected.clear();
@@ -830,7 +831,7 @@ struct Qwen4ToolPolicy {
             const Json& fn = tool["function"].is_object() ? tool["function"] : tool;
             const auto& name = fn["name"].as_string();
             if (name.empty() || (tool.contains("type") && tool["type"].as_string() != "function") ||
-                (fn.contains("parameters") && !fn["parameters"].is_object()) ||
+                (fn.contains("parameters") && !fn["parameters"].is_object() && !fn["parameters"].is_null()) ||
                 !selected.emplace(name, fn["parameters"]).second) {
                 error = "Expected distinct named functions with object parameter schemas";
                 return false;
