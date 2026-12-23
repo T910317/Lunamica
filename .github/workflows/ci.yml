@@ -1,6 +1,6 @@
 # Verification-only branch. The tree is the bundle of pull request 41. Its macOS job has been cancelled
 # unassigned several times, and GitHub reports capacity constraints for macOS arm64 runners. This file asks
-# two other runner pools for the same steps, to learn whether the tree passes there. It is not meant to be merged.
+# another runner pool for the same steps, to learn whether the tree passes there. It is not meant to be merged.
 name: CI
 
 on:
@@ -17,7 +17,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15-intel]
+        # The Intel runner cannot build this project: src/ane does not compile for x86_64.
+        os: [macos-26]
 
     steps:
       - name: Checkout
