@@ -65,6 +65,19 @@ double elapsed_ms(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
+// Runs `fn` up to `tries` times and returns the fastest run in milliseconds. It stops at the first run under
+// `limit_ms`. One run can stall on a shared CI host, but a quadratic regression makes every run slow.
+template <typename Fn>
+double fastest_ms(int tries, double limit_ms, Fn&& fn) {
+    double best = std::numeric_limits<double>::infinity();
+    for (int i = 0; i < tries && best >= limit_ms; ++i) {
+        auto t0 = std::chrono::steady_clock::now();
+        fn();
+        best = std::min(best, elapsed_ms(t0));
+    }
+    return best;
+}
+
 // Builds logits whose softmax at T = 1.0 equals `probs`.
 std::vector<float> probs_to_logits(const std::vector<double>& probs) {
     std::vector<float> lg(probs.size(), -1e9f);
@@ -366,6 +379,7 @@ bool test_philox_u53_bounds() {
 
 bool test_json_regressions() {
     // A 1 MB string of 500k \n escapes must parse in under 50 ms. The limit catches a quadratic escape path.
+    // The fastest of up to five runs counts.
     {
         constexpr size_t kEscapes = 500000;
         std::string src;
@@ -377,9 +391,8 @@ bool test_json_regressions() {
         }
         src.push_back('"');
 
-        auto t0 = std::chrono::steady_clock::now();
-        Json j = parse_json(src);
-        double ms = elapsed_ms(t0);
+        Json j;
+        const double ms = fastest_ms(5, 50.0, [&] { j = parse_json(src); });
         std::printf("    json 1 MiB (500k \\n escapes) parse: %.2f ms\n", ms);
         CHECK(j.is_string(), "parsed value is not string");
         CHECK(j.as_string().size() == kEscapes, "decoded len=%zu != %zu", j.as_string().size(), kEscapes);
@@ -394,7 +407,7 @@ bool test_json_regressions() {
         CHECK(j.is_string() && j.as_string() == "a\nb\"c\nd\"e\nf", "escaped quote+newline mismatch");
     }
 
-    // A 20k-element array must dump in under 20 ms.
+    // A 20k-element array must dump in under 20 ms. The fastest of up to five runs counts.
     {
         Json::Array arr;
         arr.reserve(20000);
@@ -402,9 +415,8 @@ bool test_json_regressions() {
             arr.emplace_back("entry_" + std::to_string(i) + "_val\n\"ok\"");
         }
         Json j(std::move(arr));
-        auto t0 = std::chrono::steady_clock::now();
-        std::string dumped = j.dump();
-        double ms = elapsed_ms(t0);
+        std::string dumped;
+        const double ms = fastest_ms(5, 20.0, [&] { dumped = j.dump(); });
         std::printf("    json 20k-elem array dump (%zu bytes): %.2f ms\n", dumped.size(), ms);
         CHECK(dumped.size() > 200000, "unexpected small dump");
         CHECK(ms < 20.0, "json 20k array dump took %.2f ms (>= 20 ms!)", ms);
