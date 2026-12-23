@@ -3,6 +3,7 @@
 #include <condition_variable>
 #include <chrono>
 
+#include "conn_ledger.hpp"
 #include "prefix_cache.hpp"
 #include "timed_order.hpp"
 #include "guest_prefixes.hpp"
@@ -122,6 +123,7 @@ struct ServerState {
     std::vector<int> state_tokens;
     std::vector<uint64_t> state_image_hashes;
     std::atomic<int> active_conns{0};
+    ConnLedger conn_ledger; // who holds each slot counted in active_conns
     std::atomic<size_t> inflight_body_bytes{0};
     std::atomic<int> urgent_requests{0};
     std::atomic<int> cached_position{0};
