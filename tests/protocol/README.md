@@ -63,6 +63,8 @@ bash tests/protocol/verify/mac_verify.sh handoff
 
 On 2026-12-23 these ran on GitHub's `macos-15-intel` runner (macOS 15.8.3, Apple clang 17). `slots`, `handoff` and three of the four `stress` lines passed with no ThreadSanitizer report. The `shorts=20` line failed: some requests got no reply in 30 s. That is issue 44.
 
+The `shorts=20` line also ran on GitHub's Apple Silicon runner (`macos-15`, arm64) that day. It failed the same way, with waits of up to 75 s in a 75 s round. There ThreadSanitizer reported a data race in about one round in four and ended those runs with 134. Every report was the same. A connection thread writes `errno` in `parse_strict_u64_dec` (`http_codec.hpp`), and the earlier access is a read of `errno` in `send_all_timeout` by an SSE writer thread that has already finished. `errno` belongs to one thread and the reader is gone, so the two never share it. It reads as the record of a finished thread surviving on memory that a new thread took over; ThreadSanitizer's own code was not consulted. The report did not appear on the Intel runner or on Linux. A run that ends with 134 and shows only this report is not a finding. `trace` prints the first report so that it can be told apart.
+
 ## Issue 44
 
 With the `lunamica local` switches on, a request that meets an open invitation waits with `lock()`, while first-time waiters poll with `try_lock_for(500 ms)`. On macOS the `lock()` side of a `std::timed_mutex` can be passed over for tens of seconds.
@@ -73,7 +75,7 @@ bash tests/protocol/verify/mac_verify.sh build-probe
 bash tests/protocol/verify/mac_verify.sh trace r1 probe-tsan 75 shorts=20
 ```
 
-`lock-order` builds `verify/lock_order.cpp`: eight threads wait with `lock()`, sixteen poll, each turn holds the lock for 30 ms. On Linux every thread gets the same number of turns. On the Intel runner the `lock()` threads got 3 to 49 turns in 30 s and waited up to 31 s.
+`lock-order` builds `verify/lock_order.cpp`: eight threads wait with `lock()`, sixteen poll, each turn holds the lock for 30 ms. On Linux every thread gets the same number of turns. On the Intel runner the `lock()` threads got 3 to 49 turns in 30 s and waited up to 31 s. On the Apple Silicon runner they got 3 to 42 turns and waited up to 31 s.
 
 `build-probe` applies `verify/issue44_probe.patch` to `src/server/server.cpp` for the build and reverts it. The patch adds one `[probe44]` line per request: how long it waited, when it first held the lock, how long it was sent back, and how often it took the lock only to check and wait again. It changes no behaviour. `trace` prints those lines with the tally. On macOS it also samples the process after 45 s, which pauses it for about two seconds; `MAC_VERIFY_NO_SAMPLE=1` turns that off.
 

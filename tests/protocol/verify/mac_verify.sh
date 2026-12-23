@@ -121,7 +121,10 @@ trace)
     grep -E '^\[(turn-trace|probe44)\]' "$logs/$tag.err" || true
     echo "== other scheduling traces, counted"
     grep -vE '^\[(turn-trace|probe44)\]' "$logs/$tag.err" | grep '^\[' | sed -E 's/[0-9]+(\.[0-9]+)?/N/g' | cut -c1-70 | sort | uniq -c | sort -rn | head -30
-    echo "== ThreadSanitizer reports: $(reports "$logs/$tag.err")"
+    n="$(reports "$logs/$tag.err")"
+    echo "== ThreadSanitizer reports: $n"
+    # A count alone cannot be read. Print the report.
+    if [ "$n" != 0 ]; then show_reports "$logs/$tag.err"; fi
     if [ -s "$logs/$tag.sample.txt" ]; then
         echo "== threads after 45 seconds (call graph, first 900 lines)"
         awk '/^Call graph:/{on=1} /^Total number in stack/{on=0} on' "$logs/$tag.sample.txt" | cut -c1-240 | head -900

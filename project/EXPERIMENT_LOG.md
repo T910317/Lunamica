@@ -673,6 +673,8 @@ Mini，Apple M4，兩層合成混合 6/8-bit g64、BF16、KV8、v5b、無 ANE、
 
 同日加上 `server_stress`。五個 host 原始檔原樣編譯，只把模型換成替身：預填分段詢問取消並回報部分位置，快照還原最長的已存前綴。真的 accept loop 在 loopback 上同時服務長文串流、短題、帶工具的短題、中途斷線、`/v1/messages`、狀態端點與半截連線，最後在請求進行中送 `SIGTERM`。Linux、clang 18 ThreadSanitizer、連結 Rust 規則庫，四輪分別是 `lunamica local` 的開關全開、二十個短題排隊、不開開關、稀疏流量加 keep-warm。合計 48,771 個請求，其中 9,832 個是生成請求，725 個由客戶端中途掛斷；預填讓出 920 次，快照還原 781 次，keep-warm 39 次。沒有競爭警告、30 秒逾時、缺結尾事件的串流或關機前的非 200 回應。對照組不拿模型鎖讀替身的一個欄位，ThreadSanitizer 回報 6 則。Linux 走 `poll` 分支，macOS 的 `kqueue` 分支沒有跑。替身不做運算，磁碟快取、影像、MTP、DFlash 與工具解析都沒有碰到，不代表模型實測。
 
+同日晚間 `server_stress` 第一次在 GitHub 的 Apple 晶片 runner（`macos-15`，arm64，macOS 15.8.3）上執行，只跑了二十個短題用戶端的設定，開與不開 `lunamica local` 的開關都有。結果與 Intel runner 相同：開著開關時，未修改的程式 11 輪都有請求 30 秒沒有回應（issue #44）。ThreadSanitizer 在 22 輪中的 6 輪各回報 1 則資料競爭，內容都相同：新的連線執行緒在 `parse_strict_u64_dec` 寫 `errno`，先前的存取是已經結束的 SSE 寫出執行緒在 `send_all_timeout` 讀 `errno`。`errno` 每條執行緒各有一份，讀取的執行緒也已結束，判讀為偵測器在執行緒記憶體重用時的誤報，沒有讀 ThreadSanitizer 的實作確認。Intel runner 與 Linux 沒有出現。`mac_verify.sh trace` 原本只印回報數量，改為一併印出內容。README 的其餘三行尚未在 Apple 晶片上執行。
+
 ## 混合精度前置檢查（issue #3）
 
 - 新增 `scripts/quant_audit.py`：只讀標頭的逐張量精度盤點，拒絕不完整 scales/biases 與不支援分組，標出載入器會悄悄重量化的 `mlp.shared_expert_gate`（8-bit → Q4）。說明見 [混合精度載入前檢查](../docs/mixed-precision-audit.md)。
