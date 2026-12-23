@@ -4,7 +4,7 @@
 # Steps: versions, build, build-plain, build-probe, build-base <checkout>, control, stress <tag> <harness args...>,
 #        slots, compare <rounds> <harness args...>, sleeps, lock-order,
 #        trace <tag> <tsan|plain|probe-tsan|probe-plain|fixed-tsan|fixed-plain> <harness args...>,
-#        build-fixed, lock-order-fixed, handoff, ctest
+#        build-fixed, lock-order-fixed, hunt <rounds> <harness args...>, handoff, ctest
 # MAC_VERIFY_NO_SAMPLE=1 keeps trace from sampling the process, which pauses it for about two seconds.
 # Each step exits non-zero when its expectation is not met. Also runs on Linux for a dry run.
 set -uo pipefail
@@ -125,6 +125,31 @@ trace)
         echo "== threads after 45 seconds (call graph, first 900 lines)"
         awk '/^Call graph:/{on=1} /^Total number in stack/{on=0} on' "$logs/$tag.sample.txt" | cut -c1-240 | head -900
     fi
+    ;;
+hunt)
+    # A rare ThreadSanitizer report: the unfixed and the fixed build side by side, several times, so that the
+    # machine is busier than in trace. Prints every report in full. Run build-probe and build-fixed first.
+    rounds="${1:?rounds}"
+    shift
+    round=1
+    while [ "$round" -le "$rounds" ]; do
+        for kind in probe fixed; do
+            (
+                LUNAMICA_TURN_TRACE=1 MM_NIGHT_TRACE=1 "build/protocol-$kind/server_stress_tsan" "$@" \
+                    > "$logs/hunt-$kind-$round.out" 2> "$logs/hunt-$kind-$round.err"
+                code=$?
+                echo "round $round $kind: exit code $code, ThreadSanitizer reports $(reports "$logs/hunt-$kind-$round.err"), $(grep 'server_stress:' "$logs/hunt-$kind-$round.out"), $(grep 'requests,' "$logs/hunt-$kind-$round.out" | sed 's/^ *//')"
+            ) &
+        done
+        wait
+        for kind in probe fixed; do
+            if [ "$(reports "$logs/hunt-$kind-$round.err")" != 0 ]; then
+                echo "== reports, round $round $kind"
+                awk '/WARNING: ThreadSanitizer/{on=1} on' "$logs/hunt-$kind-$round.err" | grep -vE '^\[' | cut -c1-260 | head -300
+            fi
+        done
+        round=$((round + 1))
+    done
     ;;
 build-base)
     # The same client program against the server sources of another checkout, for a with/without comparison.

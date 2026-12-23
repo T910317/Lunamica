@@ -8,10 +8,10 @@ on:
       mode:
         description: verify runs every check. compare runs one round with and without pull request 38.
         type: choice
-        options: [verify, compare, diagnose, lock-order, fix]
+        options: [verify, compare, diagnose, lock-order, fix, hunt]
         default: verify
       runner:
-        description: Where the fix comparison runs. The other modes ignore this.
+        description: Where fix and hunt run. The other modes ignore this.
         type: choice
         options: [macos-15-intel, macos-15, macos-26]
         default: macos-15-intel
@@ -20,6 +20,31 @@ permissions:
   contents: read
 
 jobs:
+  hunt:
+    # A rare ThreadSanitizer report seen on Apple Silicon: many rounds, two at a time, every report printed.
+    name: ${{ inputs.runner }} (ThreadSanitizer hunt)
+    if: ${{ inputs.mode == 'hunt' }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Show tool versions
+        run: bash tests/protocol/verify/mac_verify.sh versions
+
+      - name: Build as it is, with the probe
+        run: bash tests/protocol/verify/mac_verify.sh build-probe
+
+      - name: Build with the fix and the probe
+        run: bash tests/protocol/verify/mac_verify.sh build-fixed
+
+      - name: Rounds, the two builds side by side
+        run: bash tests/protocol/verify/mac_verify.sh hunt 8 60 shorts=20
+
   compare:
     # One round of the whole-server stress lost two requests to a 30 second timeout on the Intel runner.
     # This runs that round several times against feature/beta1 and against this branch, in turn.
