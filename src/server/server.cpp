@@ -4381,7 +4381,7 @@ void handle_connection(ServerState& st, int fd, bool allow_keep_alive = false,
 
 void validate_cors_origin_config(const ServerConfig& cfg) {
     if (cors_requires_key(cfg.cors_origin, cfg.api_key))
-        throw std::runtime_error("A wildcard CORS origin requires an API key");
+        throw std::runtime_error("A wildcard or null CORS origin requires an API key");
     for (unsigned char c : cfg.cors_origin) {
         if (c == '\r' || c == '\n' || c == '\0') {
             throw std::runtime_error("cors_origin must not contain CR, LF, or NUL characters");
