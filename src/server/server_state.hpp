@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -79,13 +80,17 @@ struct ServerState {
     std::string model_id;
     const bool gemma4;
     PrefixCacheManager disk_cache;
-    // Granted in arrival order. See turn_mutex.hpp.
-    TurnMutex infer_mtx;
-    using InferenceLock = TurnLock;
+    // std::timed_mutex unless LUNAMICA_TURN_ORDER=1 asks for arrival order. Read once, here. See turn_mutex.hpp.
+    ModelMutex infer_mtx{turn_order_requested()};
+    using InferenceLock = TicketLock<ModelMutex>;
+
+    static bool turn_order_requested() {
+        const char* value = std::getenv("LUNAMICA_TURN_ORDER");
+        return value && std::strcmp(value, "1") == 0;
+    }
 
     // Do not time out a healthy queue. A stalled owner can still hold its
     // device resources when the per-batch watchdog retires the instance.
-    // The request keeps its place in line while it checks for that.
     InferenceLock wait_for_inference() {
         InferenceLock lock(infer_mtx, infer_mtx.arrive());
         lock.lock_unless([&] { return model.reload_required(); });

@@ -85,6 +85,8 @@ bash tests/protocol/verify/mac_verify.sh lock-order-fixed
 bash tests/protocol/verify/mac_verify.sh trace r2 fixed-tsan 75 shorts=20
 ```
 
+The checkout may be this one. The arrival-ordered lock is compiled in but off, so the same program serves both sides: `LUNAMICA_TURN_ORDER=1` in the environment turns it on, and `trace` sets that for `fixed-tsan` and `fixed-plain`.
+
 ## Limits
 
 - The stub model does no work. Timing, memory pressure and device faults are not modelled.

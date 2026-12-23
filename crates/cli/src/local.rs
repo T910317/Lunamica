@@ -19,7 +19,7 @@ const HELP: &str = "lunamica local --model DIR [--adapter PEFT_DIR] [--mode gpu|
                 [--context 32768|65536|131072|196608] [--port 8089] [--documents]
                 [--ht35 census|shadow/128/32/0:7|split/128/32/0:7]
                 [--ht35-down-tg 64|128|256] [--ht35-tail] [--ht35-wide] [--ht35-skip-unused]
-                [--ht35-proj-workers 1|2|3]
+                [--ht35-proj-workers 1|2|3] [--turn-order]
 --ht35-tail specializes small GPU tiles. --ht35-wide specializes BM64 GPU work.
 Both require mixed weights and the original adapter.
 --ht35-skip-unused omits only unused terminal FFNs during eligible text
@@ -32,6 +32,8 @@ cancelled prediction for 30 seconds will stop with exit code 124.
 Format: mode/rows/min/layer:expert[,layer:expert][@gain].
 Rows: 64..512 by 16 or 1024/1536/2048. Optional power-of-two gain exponent: 3,5,7.
 --documents enables up to four in-memory checkpoints for single-turn lookups.
+--turn-order serves waiting requests in arrival order. It removes very long
+waits under heavy load, but most short requests wait longer. Default: off.
 Qwen4 MoE MLX affine g64, loopback only. Default: GPU, 32K, KV16.
 Original 4-bit: GPU or baseline, omit --adapter. Mixed 6/8-bit: optional
 compatible lm_head PEFT (tested with v3.2), required for ANE.
@@ -62,6 +64,7 @@ struct Local {
     wide: bool,
     skip_unused: bool,
     workers: Option<String>,
+    turn_order: bool,
 }
 
 impl Local {
@@ -71,6 +74,7 @@ impl Local {
         let mut tail = false;
         let mut wide = false;
         let mut skip_unused = false;
+        let mut turn_order = false;
         while let Some(flag) = args.next() {
             let key = flag.to_str().ok_or_else(|| invalid(HELP))?;
             if key == "--ht35-tail" && !tail {
@@ -83,6 +87,10 @@ impl Local {
             }
             if key == "--ht35-skip-unused" && !skip_unused {
                 skip_unused = true;
+                continue;
+            }
+            if key == "--turn-order" && !turn_order {
+                turn_order = true;
                 continue;
             }
             if key == "--documents" && !documents {
@@ -126,6 +134,11 @@ impl Local {
         };
         if mode == Mode::Baseline && documents {
             return Err(invalid("純 GPU 基準已關閉文件快照，請移除 --documents。"));
+        }
+        if mode == Mode::Baseline && turn_order {
+            return Err(invalid(
+                "純 GPU 基準沿用原本的排隊方式，請移除 --turn-order。",
+            ));
         }
         if mode == Mode::Ane && adapter.is_none() {
             return Err(invalid(
@@ -193,6 +206,7 @@ impl Local {
             wide,
             skip_unused,
             workers,
+            turn_order,
         })
     }
 
@@ -244,6 +258,9 @@ impl Local {
         }
         if self.skip_unused {
             cmd.env("LUNAMICA_HT35_FINAL", "1");
+        }
+        if self.turn_order {
+            cmd.env("LUNAMICA_TURN_ORDER", "1");
         }
         if let Some(w) = &self.workers {
             cmd.env("LUNAMICA_HT35_PROJ_WORKERS", w);
@@ -679,6 +696,22 @@ mod tests {
                 if mode == "ane" { Some("3") } else { None }
             );
         }
+    }
+
+    #[test]
+    fn arrival_order_is_explicit() {
+        for mode in ["gpu", "ane"] {
+            let base = ["--model", "x", "--adapter", "b", "--mode", mode];
+            let (_, env) = options(&base);
+            assert!(!env.contains_key("LUNAMICA_TURN_ORDER"));
+            let mut asked = base.to_vec();
+            asked.push("--turn-order");
+            let (_, env) = options(&asked);
+            assert_eq!(env["LUNAMICA_TURN_ORDER"], "1");
+            asked.push("--turn-order");
+            assert!(read(&asked).is_err());
+        }
+        assert!(read(&["--model", "x", "--mode", "baseline", "--turn-order"]).is_err());
     }
 
     #[test]

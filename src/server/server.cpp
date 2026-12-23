@@ -4513,6 +4513,8 @@ void run_http_server(Model& model, const Tokenizer& tok, const ServerConfig& cfg
     };
     auto worker_gate = std::make_shared<WorkerGate>();
     auto st = std::make_shared<ServerState>(model, tok, cfg, model_id);
+    if (st->infer_mtx.arrival_order())
+        std::fprintf(stderr, "[mometal] Waiting requests are served in arrival order (LUNAMICA_TURN_ORDER=1)\n");
     auto idle_pool = std::make_shared<IdleKeepAlivePool>();
     if (st->disk_cache.enabled()) {
         std::fprintf(stderr, "[mometal] Disk prefix cache enabled: %s (min %d tokens)\n",

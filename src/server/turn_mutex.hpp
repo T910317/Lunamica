@@ -1,6 +1,6 @@
 #pragma once
 
-// The model lock, handed out in arrival order.
+// The model lock, and an optional version of it that is handed out in arrival order.
 //
 // std::timed_mutex does not say who gets the lock next. On macOS a thread waiting in lock() can be passed over
 // for tens of seconds while other threads poll with try_lock_for(). A request that met an open invitation waited
@@ -101,20 +101,69 @@ private:
     bool locked_ = false;
 };
 
-// Owns a TurnMutex the way std::unique_lock does, and remembers the request's ticket. A condition variable that
-// releases and re-takes this lock puts the request back in its original place in line.
-class TurnLock {
+// The lock that serializes the model. Arrival order removes the very long waits of issue 44, but most short
+// requests then wait longer because they no longer overtake older ones. Which one suits a deployment depends on
+// its traffic, so the order is chosen when the server starts and the default stays std::timed_mutex.
+class ModelMutex {
 public:
-    TurnLock(TurnMutex& mutex, TurnMutex::Ticket ticket) noexcept : mutex_(&mutex), ticket_(ticket) {}
-    TurnLock(TurnMutex& mutex, std::try_to_lock_t) : mutex_(&mutex), ticket_(mutex.arrive()), owns_(mutex.try_lock()) {}
-    TurnLock(TurnLock&& other) noexcept : mutex_(other.mutex_), ticket_(other.ticket_), owns_(other.owns_) {
+    using Ticket = TurnMutex::Ticket;
+
+    explicit ModelMutex(bool arrival_order) : arrival_order_(arrival_order) {}
+
+    bool arrival_order() const noexcept { return arrival_order_; }
+
+    // Without arrival order a ticket has no meaning.
+    Ticket arrive() noexcept { return arrival_order_ ? turns_.arrive() : 0; }
+
+    void lock(Ticket ticket) {
+        if (arrival_order_) turns_.lock(ticket);
+        else timed_.lock();
+    }
+
+    // Returns false, without the lock, once cancelled() returns true.
+    template <class Cancelled>
+    bool lock_unless(Ticket ticket, Cancelled&& cancelled,
+                     std::chrono::milliseconds poll = std::chrono::milliseconds(500)) {
+        if (arrival_order_) return turns_.lock_unless(ticket, cancelled, poll);
+        while (!cancelled()) {
+            if (timed_.try_lock_for(poll)) return true;
+        }
+        return false;
+    }
+
+    // A caller without a ticket arrives now.
+    void lock() { lock(arrive()); }
+
+    bool try_lock() { return arrival_order_ ? turns_.try_lock() : timed_.try_lock(); }
+
+    void unlock() {
+        if (arrival_order_) turns_.unlock();
+        else timed_.unlock();
+    }
+
+private:
+    const bool arrival_order_;
+    std::timed_mutex timed_;
+    TurnMutex turns_;
+};
+
+// Owns a TurnMutex or a ModelMutex the way std::unique_lock does, and remembers the request's ticket. With arrival
+// order, a condition variable that releases and re-takes this lock puts the request back in its original place.
+template <class Mutex>
+class TicketLock {
+public:
+    using Ticket = typename Mutex::Ticket;
+
+    TicketLock(Mutex& mutex, Ticket ticket) noexcept : mutex_(&mutex), ticket_(ticket) {}
+    TicketLock(Mutex& mutex, std::try_to_lock_t) : mutex_(&mutex), ticket_(mutex.arrive()), owns_(mutex.try_lock()) {}
+    TicketLock(TicketLock&& other) noexcept : mutex_(other.mutex_), ticket_(other.ticket_), owns_(other.owns_) {
         other.mutex_ = nullptr;
         other.owns_ = false;
     }
-    TurnLock(const TurnLock&) = delete;
-    TurnLock& operator=(const TurnLock&) = delete;
-    TurnLock& operator=(TurnLock&&) = delete;
-    ~TurnLock() {
+    TicketLock(const TicketLock&) = delete;
+    TicketLock& operator=(const TicketLock&) = delete;
+    TicketLock& operator=(TicketLock&&) = delete;
+    ~TicketLock() {
         if (owns_) mutex_->unlock();
     }
 
@@ -134,9 +183,11 @@ public:
     bool owns_lock() const noexcept { return owns_; }
 
 private:
-    TurnMutex* mutex_;
-    TurnMutex::Ticket ticket_;
+    Mutex* mutex_;
+    Ticket ticket_;
     bool owns_ = false;
 };
+
+using TurnLock = TicketLock<TurnMutex>;
 
 }  // namespace mi::server_detail

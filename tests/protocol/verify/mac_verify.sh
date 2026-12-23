@@ -103,8 +103,9 @@ trace)
     plain) program="build/protocol-plain/server_stress_plain" ;;
     probe-tsan) program="build/protocol-probe/server_stress_tsan" ;;
     probe-plain) program="build/protocol-probe/server_stress_plain" ;;
-    fixed-tsan) program="build/protocol-fixed/server_stress_tsan" ;;
-    fixed-plain) program="build/protocol-fixed/server_stress_plain" ;;
+    # The arrival-ordered lock is off unless it is asked for.
+    fixed-tsan) program="build/protocol-fixed/server_stress_tsan"; export LUNAMICA_TURN_ORDER=1 ;;
+    fixed-plain) program="build/protocol-fixed/server_stress_plain"; export LUNAMICA_TURN_ORDER=1 ;;
     *) echo "unknown build: $kind" >&2; exit 2 ;;
     esac
     echo "== $kind build: $*"

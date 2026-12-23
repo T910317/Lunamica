@@ -1281,8 +1281,18 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
     mi::ServerConfig cfg{};
     cfg.model_id = "stub-q4";
     cfg.enable_keep_warm = false;
-    {
+    // The same waits with std::timed_mutex, the default, and with the arrival-ordered lock.
+    constexpr auto order_key = "LUNAMICA_TURN_ORDER";
+    const auto* order_flag = std::getenv(order_key);
+    const std::string previous_order = order_flag ? order_flag : "";
+    const bool had_order = order_flag != nullptr;
+    for (const char* requested : {"", "0", "1"}) {
+        if (*requested) ::setenv(order_key, requested, 1);
+        else ::unsetenv(order_key);
+        const bool ordered = std::strcmp(requested, "1") == 0;
         mi::server_detail::ServerState shared(stub, tok, cfg, cfg.model_id);
+        check(shared.infer_mtx.arrival_order() == ordered,
+              ordered ? "arrival_order_on_request" : "arrival_order_off_by_default");
         for (bool retire : {true, false}) {
             std::atomic<int> polls{0};
             std::atomic<bool> stopped{false};
@@ -1305,14 +1315,31 @@ void test_held_tool_stream(const mi::Tokenizer& tok) {
             stub.observed_polls = nullptr;
             if (retire) {
                 check(blocked && status == std::future_status::ready && !acquired,
-                      "retirement_interrupts_already_queued_request");
+                      ordered ? "retirement_interrupts_queued_request_in_arrival_order"
+                              : "retirement_interrupts_already_queued_request");
             } else {
                 check(blocked && status == std::future_status::timeout && acquired,
-                      "healthy_request_waits_across_poll_intervals");
+                      ordered ? "healthy_request_waits_in_arrival_order"
+                              : "healthy_request_waits_across_poll_intervals");
             }
         }
         check(shared.wait_for_inference().owns_lock(), "ordinary_model_lock_granted");
+        {
+            // The two try_lock users in server.cpp: they must fail while the model is busy and succeed when it is not.
+            // They run on another thread: trying a std::timed_mutex that the caller already holds is undefined.
+            const auto idle_work_gets_it = [&] {
+                return std::async(std::launch::async, [&] {
+                    return mi::server_detail::ServerState::InferenceLock(shared.infer_mtx, std::try_to_lock).owns_lock();
+                }).get();
+            };
+            auto busy = shared.wait_for_inference();
+            check(busy.owns_lock() && !idle_work_gets_it(), "idle_work_skips_a_busy_model");
+            busy.unlock();
+            check(idle_work_gets_it(), "idle_work_takes_a_free_model");
+        }
     }
+    if (had_order) ::setenv(order_key, previous_order.c_str(), 1);
+    else ::unsetenv(order_key);
     {
         // The model lock goes to the oldest ticket in line, not to whoever the platform wakes first (issue 44).
         using mi::server_detail::TurnLock;

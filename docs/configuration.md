@@ -75,6 +75,7 @@ Note: `mometal serve` is single-lane (optimized for low-latency local/agentic us
 - `MOMETAL_STRICT_MATH=1`: Compile Metal kernels with `MTLMathModeSafe` instead of relaxed math.
 - `MI_ALLOW_LOCAL_IMAGE_PATHS=1`: Allow loading local filesystem image paths in multimodal API requests (`data:` base64 URIs always work).
 - `HF_HUB_CACHE` / `HF_HOME`: Respected when resolving `org/repo` model specs.
+- `LUNAMICA_TURN_ORDER=1`: Serve waiting requests in arrival order (`lunamica local --turn-order`). Removes very long waits under heavy concurrent load, but most short requests wait longer. Default: off.
 
 ### Profiling, Debugging & Reference Tests
 - `MOMETAL_PROFILE=1`: Per-stage timing diagnostics on Qwen3.8/Inkling.
