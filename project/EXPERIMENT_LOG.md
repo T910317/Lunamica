@@ -614,7 +614,7 @@ Mini，Apple M4，兩層合成混合 6/8-bit g64、BF16、KV8、v5b、無 ANE、
 `check-lunamica.sh` 開頭那段 Rust 與 Python 檢查不需要 Mac，也不需要模型。這段搬到新的 `scripts/check-portable.sh`，原腳本改為先呼叫它，內容與順序不變。CI 新增一個 `ubuntu-latest` 工作執行同一支腳本，所以格式、clippy、模擬器重放、`benchmarks/lunamica` 與 `scripts` 下全部 Python 測試、`report.py` 對照，現在每次推送都會跑，不必等 macOS 機器。`pull_request` 的目標分支另外加上 `feature/**`。
 
 - Linux 容器（cargo 1.97、Python 3.13）對 `feature/beta1` 0dad08c 執行新腳本：格式與 clippy 通過，Rust 測試 69 項、重放 4 份、Python 141＋152 項、`report.py` 對照 2 份，全部通過。
-- macOS 工作的 ctest 清單沒有改。`lunamica_policy` 等四項與 `test_lunamica`、`test_luna_layout` 仍只在本機腳本執行，要在 Mac 上確認後再補。
+- macOS 工作的 ctest 規則改成和 `check-lunamica.sh` 相同的 `lunamica_.*`，補上 `lunamica_policy`、`lunamica_layout`、`lunamica_ane_policy`、`lunamica_cli` 四項。這些程式原本就會編譯，只是沒有執行。同樣的四項在 Linux、clang 18 手動編譯後都通過，其中 `test_lunamica` 比對 515,375 組。
 - 沒有在 Mac 上執行改過的 `check-lunamica.sh`。
 
 ## HT32　拒收後的等待與重新送出

@@ -28,7 +28,7 @@ jobs:
         run: cmake --build build -j"$(sysctl -n hw.ncpu)"
 
       - name: Run pure-C++20 host & invariant tests
-        run: ctest --test-dir build -R '^(test_host_core|test_host_speculation|test_v2_invariants|python_syntax|lunamica_test_model_catalog|lunamica_test_gemma4_tokenizer|lunamica_test_gemma4_requests)$' --no-tests=error --output-on-failure
+        run: ctest --test-dir build -R '^(test_host_core|test_host_speculation|test_v2_invariants|python_syntax|lunamica_.*)$' --no-tests=error --output-on-failure
 
       - name: Test local publication checks without a model
         run: python3 -B -m unittest discover -s scripts -p 'test_review_outgoing.py'
