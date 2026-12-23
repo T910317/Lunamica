@@ -207,7 +207,7 @@ int main() {
     }
 
     // Restores interleaved with saves and LRU evictions through the indexed manager, as a server does.
-    // The index patches its own writes and deletes into the listing instead of rescanning.
+    // Every save changes the directory, but only the files that are new since the last restore are looked up.
     {
         const fs::path d2 = dir.string() + "_saves";
         fs::remove_all(d2);
@@ -231,13 +231,76 @@ int main() {
         size_t n_files = 0;
         for (const auto& e : fs::directory_iterator(d2)) n_files += e.path().extension() == ".micache";
         const auto st = saver.index_stats();
-        std::printf("save interleaved: %d/400 hits, %zu files left, %llu scans, %llu patches, %llu reuses\n", hits,
-                    n_files, static_cast<unsigned long long>(st.scans), static_cast<unsigned long long>(st.patches),
-                    static_cast<unsigned long long>(st.reuses));
+        std::printf("save interleaved: %d/400 hits, %zu files left, %llu scans, %llu reuses, %llu lookups\n", hits,
+                    n_files, static_cast<unsigned long long>(st.scans), static_cast<unsigned long long>(st.reuses),
+                    static_cast<unsigned long long>(st.lookups));
         CHECK(hits > 0);
         CHECK(n_files < 400);   // evictions happened
-        CHECK(st.scans <= 3);   // own writes and deletes are patched in, not rescanned
+        CHECK(st.lookups <= 400);  // at most one per save, not one per file on every restore
         fs::remove_all(d2);
+    }
+
+    // Another process changes the directory between two of this process's own saves, so one directory mtime
+    // covers both. The index must still see what the other process did, now and after more own saves.
+    {
+        const fs::path d3 = dir.string() + "_shared";
+        fs::remove_all(d3);
+        fs::create_directories(d3);
+        mi::PrefixCacheManager saver(d3.string(), 0);
+        mi::PrefixCacheManager plain(d3.string(), 0);
+        saver.set_index_enabled(true);
+        plain.set_index_enabled(false);
+        auto cut = [&](size_t root, long n) { return std::vector<int>(roots[root].begin(), roots[root].begin() + n); };
+        auto file = [&](const std::vector<int>& toks) { return d3 / mi::token_prefix_filename(mh, toks); };
+        auto same = [&](size_t root, int want) {
+            const Result a = restore(plain, model, cut(root, 4000));
+            const Result b = restore(saver, model, cut(root, 4000));
+            CHECK(a.n == want);
+            CHECK(b.n == want);
+            CHECK(a.toks == b.toks);
+        };
+        for (long n = 100; n <= 1000; n += 100) saver.save(model, cut(0, n));
+        same(0, 1000);
+
+        // Added.
+        write_cache(file(cut(1, 200)), mh, cut(1, 200), 64);
+        saver.save(model, cut(0, 1100));
+        same(1, 200);
+        saver.save(model, cut(0, 1200));
+        same(1, 200);
+        same(0, 1200);
+
+        // Replaced under the same name: first with tokens that do not match, then with the right ones again.
+        auto other = cut(1, 200);
+        other[5] ^= 1;
+        write_cache(file(cut(1, 200)), mh, other, 64);
+        saver.save(model, cut(0, 1300));
+        same(1, 0);
+        write_cache(file(cut(1, 200)), mh, cut(1, 200), 64);
+        saver.save(model, cut(0, 1400));
+        same(1, 200);
+
+        // Deleted: the listing must not keep the entry.
+        fs::remove(file(cut(1, 200)));
+        saver.save(model, cut(0, 1500));
+        same(1, 0);
+        same(0, 1500);
+
+        // A directory mtime in the future is never trusted, so changes still show up.
+        const auto future = fs::file_time_type::clock::now() + std::chrono::hours(1);
+        fs::last_write_time(d3, future);
+        same(2, 0);
+        write_cache(file(cut(2, 300)), mh, cut(2, 300), 64);
+        fs::last_write_time(d3, future);
+        same(2, 300);
+
+        // Neither path follows a symlink.
+        const fs::path elsewhere = dir.string() + "_target";
+        write_cache(elsewhere, mh, cut(3, 400), 64);
+        fs::create_symlink(elsewhere, file(cut(3, 400)));
+        same(3, 0);
+        fs::remove(elsewhere);
+        fs::remove_all(d3);
     }
 
     // micache_prefix_hashes matches a direct hash of each prefix.
