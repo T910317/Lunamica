@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Verification-only driver. Runs the model-free whole-server checks that need the macOS event loop.
 #   bash tests/protocol/verify/mac_verify.sh <step>
-# Steps: versions, build, control, stress <tag> <harness args...>, slots, handoff, ctest
+# Steps: versions, build, build-base <checkout>, control, stress <tag> <harness args...>, slots,
+#        compare <rounds> <harness args...>, handoff, ctest
 # Each step exits non-zero when its expectation is not met. Also runs on Linux for a dry run.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -31,13 +32,48 @@ versions)
 build)
     bash tests/protocol/build_server_stress.sh . "$out" tsan
     ;;
+build-base)
+    # The same client program against the server sources of another checkout, for a with/without comparison.
+    # An absolute output directory: the build script runs cargo from inside the other checkout.
+    bash tests/protocol/build_server_stress.sh "${1:?checkout}" "$repo/$out-base" tsan
+    ;;
+compare)
+    # Alternates the base build and this branch's build. Reports only; a difference is for a person to read.
+    rounds="${1:?rounds}"
+    shift
+    summary=""
+    round=1
+    while [ "$round" -le "$rounds" ]; do
+        for side in base branch; do
+            if [ "$side" = base ]; then program="$out-base/server_stress_tsan"; else program="$bin"; fi
+            tag="compare-$side-$round"
+            echo "== round $round, $side: server_stress_tsan $*"
+            "$program" "$@" > "$logs/$tag.out" 2> "$logs/$tag.err"
+            code=$?
+            cat "$logs/$tag.out"
+            n="$(reports "$logs/$tag.err")"
+            if [ "$n" != 0 ]; then show_reports "$logs/$tag.err"; fi
+            failed="$(grep -c '^ *[0-9]*  FAIL' "$logs/$tag.out" || true)"
+            line="round $round $side: exit code $code, ThreadSanitizer reports $n, failing kinds $failed, $(grep 'requests,' "$logs/$tag.out" | sed 's/^ *//')"
+            echo "$line"
+            summary="$summary$line
+"
+        done
+        round=$((round + 1))
+    done
+    echo "== summary"
+    printf '%s' "$summary"
+    ;;
 control)
     "$bin" 5 control > "$logs/control.out" 2> "$logs/control.err"
     code=$?
     tail -3 "$logs/control.out"
     n="$(reports "$logs/control.err")"
-    echo "control: exit code $code, ThreadSanitizer reports $n (expected: 66 and at least 1)"
-    [ "$code" = 66 ] && grep -q 'WARNING: ThreadSanitizer: data race' "$logs/control.err"
+    # ThreadSanitizer leaves with its own exit code 66 on Linux. On macOS it aborts by default, which a shell
+    # reports as 134.
+    echo "control: exit code $code, ThreadSanitizer reports $n (expected: 66 or 134, and at least 1)"
+    show_reports "$logs/control.err" | head -24
+    { [ "$code" = 66 ] || [ "$code" = 134 ]; } && grep -q 'WARNING: ThreadSanitizer: data race' "$logs/control.err"
     ;;
 stress)
     tag="${1:?tag}"
@@ -45,7 +81,7 @@ stress)
     echo "== server_stress_tsan $*"
     "$bin" "$@" > "$logs/$tag.out" 2> "$logs/$tag.err"
     code=$?
-    tail -6 "$logs/$tag.out"
+    cat "$logs/$tag.out"
     n="$(reports "$logs/$tag.err")"
     echo "$tag: exit code $code, ThreadSanitizer reports $n (expected: 0 and 0)"
     if [ "$n" != 0 ]; then show_reports "$logs/$tag.err"; fi
@@ -66,7 +102,7 @@ slots)
     python3 "$here/churn.py" "$port" stub 40 20 || fail=1
     wait "$server"
     code=$?
-    tail -6 "$logs/slots.out"
+    cat "$logs/slots.out"
     n="$(reports "$logs/slots.err")"
     echo "slots: harness exit code $code, ThreadSanitizer reports $n, client scripts failed=$fail (expected: 0, 0, 0)"
     if [ "$n" != 0 ]; then show_reports "$logs/slots.err"; fi

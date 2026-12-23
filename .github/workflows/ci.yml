@@ -4,12 +4,59 @@ name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: verify runs every check. compare runs one round with and without pull request 38.
+        type: choice
+        options: [verify, compare]
+        default: verify
 
 permissions:
   contents: read
 
 jobs:
+  compare:
+    # One round of the whole-server stress lost two requests to a 30 second timeout on the Intel runner.
+    # This runs that round several times against feature/beta1 and against this branch, in turn.
+    name: macos-15-intel (with and without pull request 38)
+    if: ${{ inputs.mode == 'compare' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout feature/beta1 beside it
+        uses: actions/checkout@v4
+        with:
+          ref: feature/beta1
+          path: base
+          persist-credentials: false
+
+      - name: Show tool versions
+        run: |
+          bash tests/protocol/verify/mac_verify.sh versions
+          git -C base log --oneline -1
+
+      - name: Build the stress program for this branch
+        run: bash tests/protocol/verify/mac_verify.sh build
+
+      - name: Build the same program against feature/beta1
+        run: bash tests/protocol/verify/mac_verify.sh build-base base
+
+      - name: Twenty short clients, with the local switches, four rounds each
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh compare 4 75 shorts=20
+
+      - name: Twenty short clients, without the local switches, two rounds each
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh compare 2 75 plain shorts=20
+
   mac-verify:
+    if: ${{ inputs.mode != 'compare' }}
     # GitHub reports capacity constraints for macOS arm64 runners, so the same checks are asked of three
     # runner pools. The event loop under test is the same on each. Whichever is picked up gives the result.
     name: ${{ matrix.os }} (verification only)
