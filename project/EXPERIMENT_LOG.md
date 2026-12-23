@@ -581,7 +581,7 @@ Mini，Apple M4，兩層合成混合 6/8-bit g64、BF16、KV8、v5b、無 ANE、
 
 ## 未發布：寫明排程模擬器沒有涵蓋的範圍（issue #22）
 
-`lunamica-sim` 只呼叫 `luna_first_v1`、`luna_second_v1`、`luna_short_v1` 三個規則函式，模擬一次預填讓位一次。`lunamica local` 在非 baseline 模式另外開啟 `SHORT3`、`REPEAT_YIELD`、`INTERACTIVE`、`HOLD_PARKED` 等十五個旗標，伺服器實際用到 `lunamica_policy.h` 宣告的 29 個函式中的 26 個。同一切點連續接待多筆、一次預填多次讓位、額度、互動客人與停靠，模擬器都不重放。[重現說明](../benchmarks/lunamica/README.md) 加一段寫明這個範圍，並說明真正的鎖是每 500 毫秒重試的 `std::timed_mutex`，不保證先到先服務。
+`lunamica-sim` 只呼叫 `luna_first_v1`、`luna_second_v1`、`luna_short_v1` 三個規則函式，模擬一次預填讓位一次。`lunamica local` 在非 baseline 模式另外開啟 `SHORT3`、`REPEAT_YIELD`、`INTERACTIVE`、`HOLD_PARKED` 等十五個和排程有關的旗標，伺服器實際用到 `lunamica_policy.h` 宣告的 29 個函式中的 26 個。同一切點連續接待多筆、一次預填多次讓位、額度、互動客人與停靠，模擬器都不重放。[重現說明](../benchmarks/lunamica/README.md) 加一段寫明這個範圍，並說明真正的鎖是每 500 毫秒重試的 `std::timed_mutex`，不保證先到先服務。
 
 - 只改文件，沒有改模擬器或排程。函式數目、旗標清單與鎖的型別都是對照 `feature/beta1` 0dad08c 的原始碼逐項確認。
 - 把這些流程接進模擬器仍是後續工作，見 issue #22 的第 2、3 項。
