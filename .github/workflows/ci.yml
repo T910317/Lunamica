@@ -78,6 +78,10 @@ jobs:
       - name: Build without ThreadSanitizer
         run: bash tests/protocol/verify/mac_verify.sh build-plain
 
+      - name: How long the stub model's sleeps take on this machine
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh sleeps
+
       - name: Twenty short clients, without ThreadSanitizer
         if: ${{ !cancelled() }}
         run: bash tests/protocol/verify/mac_verify.sh trace plain-build plain 75 shorts=20

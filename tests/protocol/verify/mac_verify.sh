@@ -35,6 +35,24 @@ build)
 build-plain)
     bash tests/protocol/build_server_stress.sh . "$repo/build/protocol-plain" plain
     ;;
+sleeps)
+    # The stub model simulates work with usleep. How long do those sleeps really take here?
+    cat > "$logs/sleeps.cpp" <<'EOF2'
+#include <chrono>
+#include <cstdio>
+#include <unistd.h>
+int main() {
+    for (int micros : {400, 1500}) {
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < 1000; ++i) ::usleep(micros);
+        const double took = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+        std::printf("usleep(%d) took %.0f microseconds on average\n", micros, took / 1000);
+    }
+}
+EOF2
+    "${CXX:-clang++}" -std=c++20 -O1 "$logs/sleeps.cpp" -o "$logs/sleeps"
+    "$logs/sleeps"
+    ;;
 trace)
     # One round with the server's own scheduling traces on, and a look at where its threads are after 45 seconds.
     # Reports only.
