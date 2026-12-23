@@ -1,19 +1,18 @@
+# Verification-only branch. This file replaces the CI workflow here so that one macOS runner can be
+# asked for the model-free checks that need the macOS event loop. It is not meant to be merged.
 name: CI
 
 on:
-  push:
-    branches: [main, develop, 'feature/**', 'research/**']
-  pull_request:
-    branches: [main, develop]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build-and-test:
-    name: macOS 15 (Apple Silicon)
+  mac-verify:
+    name: macOS 15 (verification only)
     runs-on: macos-15
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
@@ -21,30 +20,48 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+      - name: Show tool versions
+        run: bash tests/protocol/verify/mac_verify.sh versions
 
-      - name: Build
-        run: cmake --build build -j"$(sysctl -n hw.ncpu)"
+      - name: Build the whole-server stress program with ThreadSanitizer
+        run: bash tests/protocol/verify/mac_verify.sh build
 
-      - name: Run pure-C++20 host & invariant tests
-        run: ctest --test-dir build -R '^(test_host_core|test_host_speculation|test_v2_invariants|python_syntax|lunamica_test_model_catalog|lunamica_test_gemma4_tokenizer|lunamica_test_gemma4_requests)$' --no-tests=error --output-on-failure
+      - name: ThreadSanitizer control (must report a race and exit 66)
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh control
 
-      - name: Test local publication checks without a model
-        run: python3 -B -m unittest discover -s scripts -p 'test_review_outgoing.py'
+      - name: Connection slots with silent, idle keep-alive and churning clients (PR 38)
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh slots 18441
 
-      - name: Check recorded HT35 results when present
-        run: |
-          if test -f docs/research/ht35/verify.py; then
-            python3 -B docs/research/ht35/verify.py
-            python3 -B docs/research/ht35/test_trace.py
-          fi
+      - name: Whole-server stress, short requests interrupt long prefills
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh stress default 75
 
-      - name: Verify recorded HT36 loader controls
-        run: python3 -B docs/research/ht36-loader/verify.py
+      - name: Whole-server stress, more than eight requests waiting
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh stress shorts20 75 shorts=20
 
-      - name: Check macOS client selection, cancellation and stream errors
-        run: bash scripts/check-macos.sh "$RUNNER_TEMP/lunamica-client"
+      - name: Whole-server stress, without the local switches
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh stress plain 45 plain shorts=8
 
-      - name: Test Rust launcher and scheduling policies
-        run: cargo test --workspace --locked --offline
+      - name: Whole-server stress, keep-warm pings between requests
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh stress sparse 60 shorts=1 sparse
+
+      - name: Handoff protocol and retired-instance waiters (issue 23)
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh handoff
+
+      - name: The lunamica_* tests under the CI configuration (issue 29, item 2)
+        if: ${{ !cancelled() }}
+        run: bash tests/protocol/verify/mac_verify.sh ctest
+
+      - name: Keep the logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-logs
+          path: build/verify-logs
+          if-no-files-found: ignore
