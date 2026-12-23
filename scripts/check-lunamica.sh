@@ -3,17 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 output="${1:-build}"
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-cargo test --workspace --locked --offline
-for trace in benchmarks/lunamica/traces/*.trace ; do
-    cargo run -q -p lunamica-sim --locked --offline -- "$trace" --json > /dev/null
-done
-python3 -m unittest discover -s benchmarks/lunamica
-python3 -B -m unittest discover -s scripts -p 'test_*.py'
-for sample in docs/research/abc*/ ; do
-    python3 benchmarks/lunamica/report.py "$sample" | diff -u "$sample/summary.json" -
-done
+bash scripts/check-portable.sh
 cmake -S . -B "$output" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLUNAMICA_RUST=ON
 cmake --build "$output" --parallel "${JOBS:-4}" --target lunamica test_lunamica test_luna_layout test_host_core test_host_speculation test_v2_invariants test_model_catalog test_gemma4_tokenizer test_gemma4_requests
 ctest --test-dir "$output" --output-on-failure --no-tests=error -R '^(test_host_core|test_host_speculation|test_v2_invariants|python_syntax|lunamica_.*)$'

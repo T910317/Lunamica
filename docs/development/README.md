@@ -8,7 +8,7 @@
 | research / experiment | 研究路線與可關閉的試作 |
 | upstream-sync | 核對來源和整合上游，不直接推到上游 |
 
-[桌面程式打包與驗收](macos.md) · [本機啟動及回退](local.md) · [v0.2.0-alpha.1 實測](../research/alpha1/README.md)
+[桌面程式打包與驗收](macos.md) · [本機啟動及回退](local.md) · [和 OpenAI 相容端點的差異](api-compat.md) · [v0.2.0-alpha.1 實測](../research/alpha1/README.md)
 
 ## 驗收順序
 
