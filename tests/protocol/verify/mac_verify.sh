@@ -58,7 +58,7 @@ slots)
         sudo ifconfig lo0 alias 127.0.0.2 up
         sudo ifconfig lo0 alias 127.0.0.3 up
     fi
-    "$bin" 75 "port=$port" > "$logs/slots.out" 2> "$logs/slots.err" &
+    "$bin" 120 "port=$port" > "$logs/slots.out" 2> "$logs/slots.err" &
     server=$!
     fail=0
     python3 "$here/silent.py" "$port" stub 32 || fail=1
