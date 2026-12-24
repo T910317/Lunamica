@@ -31,6 +31,10 @@ cmake -S . -B build-cpp -DLUNAMICA_RUST=OFF -DCMAKE_BUILD_TYPE=Release
 cmake --build build-cpp --target mometal --parallel 4
 ```
 
+## 排程模擬器（`crates/sim`）
+
+`lunamica-sim` 提供免模型的固定速率重播，支援先到先服務與 `--seed`／`--seeds` 任意取鎖順序。`v5b`、`dual8`、`off` 保留單次讓位模型，只呼叫 `luna_first_v1`、`luna_second_v1`、`luna_short_v1`，不含 SHORT3 之後的多次讓位、額度、互動客人與停靠。`local` profile 對應 `lunamica local` 非基準模式的排程控制流，呼叫 19 個 Rust 決策函式並輸出停靠客人最長等待與長文累計暫停，但仍省略 `TOOL_PREFIX`／`TOOL_SPAN`／`COLD_GUEST` 隱式系統切點、實際鎖競爭與 500 ms 重試、8 ms 同伴等待、2 秒邀請逾時、快照成本與驅逐、推測解碼批次與提早停止 token；`OLDEST_GUEST`／`ADVANCE_TURNS` 與 `lunamica local` 一樣維持關閉。詳細限制見[基準指引](benchmarks/lunamica/README.md)。
+
 ## 後續設計
 
 先拆開請求佇列與執行器，再拆快取索引及配置。以可取消的狀態機管理公平性、記憶體預算和快取淘汰。CPU、GPU、ANE 的分工須用分層計時與正確性驗證支持。獨立後端、新量化與 Swift 管理介面仍在規劃階段。

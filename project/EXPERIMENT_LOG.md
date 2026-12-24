@@ -595,6 +595,17 @@ Mini，Apple M4，兩層合成混合 6/8-bit g64、BF16、KV8、v5b、無 ANE、
 - 四項新測試：同一個 seed 結果相同；任何順序都讓每個請求恰好服務一次、總工作量不變、長文仍只讓位一次；搜尋結果確實是範圍內最久的；排隊中取消的等待時間。
 - 時間是固定速率的估計。找到的是反例，不是上限，也不代表發生的機率。issue #44 在 macOS 上量到的是特定等法長時間輪不到，不是均勻隨機。issue #22 第 2 項（`local` 預設排程）仍未模擬。
 
+## 未發布：排程模擬器新增 `local` profile 涵蓋多次讓位、額度與停靠（issue #22）
+
+在 `origin/feature/beta1`（`f40f64e`，已含 PR #42 與 #47）基底上，將 `lunamica local` 非基準模式的排程流程接進 `crates/sim`：新增 `Profile::Local`（納入 `Profile::ALL`），維持 `v5b`、`dual8`、`off` 既有行為與文字輸出不變。原暫存於 `develop` 基底上的 #42／#47 移植已另存本機備份分支 `backup/lunamica-sim-local-pre-beta1`。
+
+- 新增 `ProgressWindow`（`grant`／`recheck`／`advance`／`retry`／`sweep_due`）、`bounded_handoffs`（SHORT3／EXTRA_SHORT／MIXED_DRAIN）、`ticket_matches`、`luna_park_v2` 與 `luna_tool_turn_v1` 控制流，呼叫 `crates/policy` 中 19 個策略函式。
+- 新增 `parked_ms`／`longest parked wait`／`longest_parked_wait`／`longest_parked_wait_ms`、`interactive` 與 `most_yielded_ms`，並將 `yielded_ms` 改為跨多輪累計暫停。
+- 更新 `crates/sim/src/main.rs`、`benchmarks/lunamica/README.md` 與 `ARCHITECTURE.md`，新增範例軌跡 `benchmarks/lunamica/traces/local-parked.trace` 與 8 組單元測試（涵蓋多次讓位、112 token 與 2 秒停靠、優先順序、工具角色、`MIXED_DRAIN`／`MIXED_SPARE`、burst／backlog／`timed_text`／`last_loan`、停靠中取消，以及 `ProgressWindow::advance` 與 `ticket_matches`）。
+- 範例 `local-parked.trace` 在 `--profile local` 下：`long` 於 6,144、12,288 兩切點共接待 `s0..s3` 與 `i0`（累計暫停 4,227.0 ms），`i0` 於 112 token 停靠並等待 9,819.4 ms，`i1` 因撞到 4.5 秒混合額度上限而排到長文結束後執行（排隊 13,073.2 ms）。
+- 仍省略 `TOOL_PREFIX`／`TOOL_SPAN`／`COLD_GUEST` 隱式系統切點、實際鎖競爭、8 ms 同伴等待、2 秒邀請逾時、快照成本與驅逐、推測批次與提早停止 token；`OLDEST_GUEST`／`ADVANCE_TURNS` 維持關閉（對齊 `lunamica local`）。
+- 驗證（Linux x86_64、`rustc 1.100.1`、`clippy 0.1.100`）：`bash scripts/check-portable.sh` 通過（`cargo fmt --check`、`cargo clippy -D warnings`、`cargo test` 81 項全過、6 份 trace JSON 輸出、Python 141＋152 項測試與報表 diff）。未跑 macOS／C++ 測試。
+
 ## HT30　減少自動工具的回合末快照
 
 2026-12-14。實驗版 `bbb6b60b0ac5a3be09223bdcd5f2a27dfd804e07`。詳見 [HT30](../docs/research/ht30/README.md)。

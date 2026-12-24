@@ -3,12 +3,13 @@ use lunamica_sim::{parse_trace, try_simulate, worst_order, Config, Profile};
 use std::{env, fs, process::ExitCode};
 
 const HELP: &str = "lunamica-sim — model-free scheduling replay
-  lunamica-sim TRACE [--profile v5b|dual8|off|all] [--prefill-tps N] [--decode-tps N]
+  lunamica-sim TRACE [--profile v5b|dual8|off|local|all] [--prefill-tps N] [--decode-tps N]
                [--seed N | --seeds N] [--json]
 
 Times are synthetic: fixed prefill and decode rates, one model lock. Waiters get the lock
 in arrival order. --seed N lets any waiter have it next, in an order fixed by N. --seeds N
 tries seeds 0 to N-1 and reports the one in which a request is queued longest.
+local replays lunamica local's multi-handoff, loan, interactive-guest, parking and tool turns.
 Use it for ordering, handoff and starvation counter-examples, never as a speed result.";
 
 fn run() -> Result<(), String> {
@@ -48,7 +49,9 @@ fn run() -> Result<(), String> {
             "--profile" => {
                 profiles = match args.next().as_deref() {
                     Some("all") => Profile::ALL.to_vec(),
-                    Some(p) => vec![Profile::parse(p).ok_or("expected v5b, dual8, off or all")?],
+                    Some(p) => {
+                        vec![Profile::parse(p).ok_or("expected v5b, dual8, off, local or all")?]
+                    }
                     None => return Err("--profile expects a value".into()),
                 }
             }

@@ -1,0 +1,10 @@
+# One long prompt, short priority questions and interactive requests (limit > 64).
+# Under --profile local, priority runs first, i0 parks at 112 tokens and waits for
+# the long request, i1 hits the 4.5 s mixed budget cutoff, and yielded_ms accumulates.
+0     arrive long   prompt=16000 limit=256
+800   arrive i0     prompt=200   limit=256
+800   arrive s0     prompt=180   limit=32
+800   arrive s1     prompt=180   limit=32
+800   arrive i1     prompt=200   limit=256
+1000  arrive s2     prompt=180   limit=32
+1000  arrive s3     prompt=180   limit=32
