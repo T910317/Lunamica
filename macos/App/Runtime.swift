@@ -448,6 +448,7 @@ final class Runtime: ObservableObject {
         let table = readingTable
         let settings: ReplySettings = table ? .lookup : chatSettings
         let lines: [ChatLine]
+        var dropped = 0
         if table {
             guard allowsLookup, let request = lookup.request() else {
                 notice = "請先貼上文件並輸入問題。"
@@ -460,11 +461,14 @@ final class Runtime: ObservableObject {
             guard !input.isEmpty else { return }
             draft = ""
             chat.append(ChatLine(isUser: true, text: input))
-            lines = chat
+            let recent = LocalAPI.recentHistory(chat, context: model.context_length ?? options.contextK * 1024,
+                                                reply: settings.limit)
+            lines = recent.lines
+            dropped = recent.dropped
             chat.append(ChatLine(isUser: false, text: ""))
         }
         reachedLimit = false
-        notice = ""
+        notice = dropped > 0 ? "對話較長，最早的 \(dropped) 則訊息已不再送給模型。" : ""
         replying = true
         since = Date()
         reply = Task {
