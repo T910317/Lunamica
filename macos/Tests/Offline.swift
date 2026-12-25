@@ -154,6 +154,18 @@ struct Offline {
         try check(obj["reasoning_effort"] as? String == "none" && template["enable_thinking"] == false, "reasoning")
         try check(obj["stream"] as? Bool == true && obj["model"] as? String == "lunamica-qwen4", "model and stream")
 
+        let all = LocalAPI.recentHistory(lines, context: 32_768, reply: 2048)
+        try check(all.dropped == 0 && all.lines.map(\.id) == lines.map(\.id), "short history kept")
+        let long = (0..<7).map { ChatLine(isUser: $0 % 2 == 0, text: String(repeating: "字", count: 200)) }
+        // 600 bytes count as 308 tokens each. A 1,280-token budget fits the last four, then drops
+        // the reply that would open the history, so three lines remain and start with a question.
+        let kept = LocalAPI.recentHistory(long, context: 3584, reply: 2048)
+        try check(kept.dropped == 4 && kept.lines.map(\.id) == long.suffix(3).map(\.id) &&
+                  kept.lines.first?.isUser == true, "oldest turns dropped")
+        let huge = LocalAPI.recentHistory(long, context: 512, reply: 2048)
+        try check(huge.dropped == 6 && huge.lines.map(\.id) == [long[6].id], "newest message always sent")
+        try check(LocalAPI.recentHistory([], context: 512, reply: 24).lines.isEmpty, "empty history")
+
         try check(obj["max_tokens"] as? Int == 2048 && obj["temperature"] as? Double == 0.25, "ordinary chat")
         let probeBody = try LocalAPI.chatBody(model: "fixture", lines: lines,
                                              settings: ReplySettings(limit: 4, temperature: 0))
@@ -234,6 +246,14 @@ struct Offline {
         ] {
             try rejects("invalid stream") { _ = try parse(bad) }
         }
-        print("PASS app defaults, local launch, rollback, chat history, 14 fragmented SSE cases, 8 bad streams")
+        // A late engine failure keeps its reason instead of reading as an incomplete reply.
+        do {
+            _ = try parse(frames[4] + "\n" + #"data: {"error":{"message":"out of memory","type":"server_error"}}"# +
+                          "\ndata: [DONE]\n")
+            throw Failure(test: "stream error")
+        } catch LocalFailure.message(let text) {
+            try check(text.hasSuffix("out of memory"), "stream error reason")
+        }
+        print("PASS app defaults, local launch, rollback, chat history, trimming, 14 fragmented SSE cases, 8 bad streams, 1 engine error")
     }
 }
