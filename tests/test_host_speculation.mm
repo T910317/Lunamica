@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -1382,16 +1383,20 @@ bool test_bayes_risk_m1_gate_and_online_temp_calibrator() {
 bool test_prefix_cache_true_lru() {
     namespace fs = std::filesystem;
 
+    // Creates a new directory under TMPDIR, or /tmp if TMPDIR is unset or empty. Removes only that directory.
     struct TempDirGuard {
-        fs::path root;
-        explicit TempDirGuard(fs::path p) : root(std::move(p)) {
-            std::error_code ec;
-            fs::remove_all(root, ec);
-            fs::create_directories(root, ec);
+        std::string path;
+        int error = 0; // errno if the directory could not be created
+        TempDirGuard() {
+            const char* tmpdir = std::getenv("TMPDIR");
+            path = (fs::path(tmpdir && *tmpdir ? tmpdir : "/tmp") / "mometal_test_lru_XXXXXX").string();
+            if (!::mkdtemp(path.data())) error = errno;
         }
+        TempDirGuard(const TempDirGuard&) = delete;
+        TempDirGuard& operator=(const TempDirGuard&) = delete;
         ~TempDirGuard() {
             std::error_code ec;
-            fs::remove_all(root, ec);
+            if (!error) fs::remove_all(path, ec);
         }
     };
 
@@ -1467,8 +1472,10 @@ bool test_prefix_cache_true_lru() {
         int pos_ = 0;
     };
 
-    const fs::path base_tmp = fs::path("/tmp") / ("mometal_test_lru_" + std::to_string(static_cast<long>(getpid())));
-    TempDirGuard tmp_guard(base_tmp);
+    const TempDirGuard tmp_guard;
+    CHECK(!tmp_guard.error, "cannot create temporary directory %s: %s", tmp_guard.path.c_str(),
+          std::strerror(tmp_guard.error));
+    const fs::path base_tmp = tmp_guard.path;
 
     LruStubModel model;
     constexpr size_t kTokLen = 64u;

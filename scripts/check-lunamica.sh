@@ -11,8 +11,13 @@ for trace in benchmarks/lunamica/traces/*.trace ; do
 done
 python3 -m unittest discover -s benchmarks/lunamica
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
+# Write each report to a file first. A sandbox may not let diff read from a pipe.
+reports="$(mktemp -d "${TMPDIR:-/tmp}/lunamica-reports.XXXXXXXX")"
+trap 'rm -rf -- "$reports"' EXIT
 for sample in docs/research/abc*/ ; do
-    python3 benchmarks/lunamica/report.py "$sample" | diff -u "$sample/summary.json" -
+    report="$(mktemp "$reports/report.XXXXXXXX")"
+    python3 benchmarks/lunamica/report.py "$sample" > "$report"
+    diff -u "$sample/summary.json" "$report"
 done
 cmake -S . -B "$output" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLUNAMICA_RUST=ON
 cmake --build "$output" --parallel "${JOBS:-4}" --target lunamica test_lunamica test_luna_layout test_host_core test_host_speculation test_v2_invariants
